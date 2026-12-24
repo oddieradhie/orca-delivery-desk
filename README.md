@@ -23,7 +23,7 @@ Repositori: https://github.com/oddieradhie/orca-delivery-desk
   - Mode **Bot**: pilih bot terlebih dahulu, lalu pilih chat aktif milik bot (chat tertutup disembunyikan), `Home Chat` (hanya jika dipilih eksplisit), atau `Chat baru`.
   - Mode **Agent**: pilih agent terpasang dan workspace melalui API/CLI resmi.
   - **Cuplikan log tersamarkan** bersifat *opt-in* (nonaktif secara bawaan).
-  - Menyimpan tautan chat/workspace per tiket **hanya** setelah pengiriman terkonfirmasi berhasil.
+  - Menyimpan tautan chat/workspace per tiket setelah CLI mengonfirmasi sukses. Bukti ID receipt (`messageId`/`recipients`) ditampilkan terpisah; tautan baru tanpa ID tidak digabung otomatis dan tujuan Home/agent/workspace wajib dipilih eksplisit.
   - **Deteksi kemampuan runtime**: jika `bot chats new` belum tersedia atau `orchestration send --chat new` ditolak tanpa identitas pengirim (mis. Orca `1.4.316`), plugin **tidak** mereset Home Chat, **tidak** menebak tujuan, **tidak** mengaku terkirim, serta menyediakan alasan jelas dan tombol **Salin prompt**.
 
 ## Arsitektur & Konfigurasi
@@ -77,6 +77,8 @@ Tidak ada dependensi runtime npm dan tidak memerlukan langkah *build*.
 
 ```bash
 # Menjalankan seluruh suite pengujian sintetis (tanpa jaringan eksternal)
+# Uji interaksi panel memakai chrome-headless-shell Playwright/Chromium lokal bila tersedia;
+# set CHROME_HEADLESS_SHELL bila lokasinya berbeda.
 npm test
 
 # Validasi manifest dan struktur plugin dengan CLI Orca

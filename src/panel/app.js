@@ -3,6 +3,7 @@
 
   const PROVIDER_IDS = ['kerjan', 'gitlab', 'jenkins'];
   const PROVIDER_NAMES = { kerjan: 'Kerjan', gitlab: 'GitLab', jenkins: 'Jenkins' };
+  const SEND_REQUEST_TIMEOUT_MS = 25_000;
 
   const PATHS = {
     inbox: 'M3 13l3-9h12l3 9v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z M3 13h5l2 3h4l2-3h5',
@@ -86,6 +87,11 @@
     settingsDraft: null,
     secretInputs: { kerjan: '', gitlab: '', jenkins: '' },
     lastResult: null,
+    sending: false,
+    botChatsRequestId: 0,
+    destRequestId: 0,
+    refreshPending: false,
+    refreshInFlight: false,
     loading: true,
     loadError: null
   };
@@ -151,12 +157,14 @@
     return window.orca || null;
   }
 
-  async function req(name, input) {
+  async function req(name, input, options) {
     const orca = getOrca();
     if (!orca || !orca.plugin || typeof orca.plugin.request !== 'function') {
       throw new Error('Bridge worker Orca tidak tersedia pada tampilan ini.');
     }
-    const res = await orca.plugin.request(name, input);
+    const res = options
+      ? await orca.plugin.request(name, input, options)
+      : await orca.plugin.request(name, input);
     if (res && typeof res === 'object' && 'output' in res) return res.output;
     return res;
   }
@@ -437,6 +445,7 @@
       '</div>' +
       '<h2>' + esc(title) + '</h2>' +
       '<div class="s">' + esc((ticket && ticket.repo) || (activeEv && activeEv.repo) || 'Sumber belum terhubung ke repo') + '</div>' +
+      (snap.truncated && snap.truncatedNotice ? '<div class="hint-box warn">' + esc(snap.truncatedNotice) + '</div>' : '') +
       corrWarning +
       (activeEv ? renderEventCard(activeEv) : '') +
       timeline +
@@ -703,14 +712,19 @@
     const body =
       '<b>' + esc(ticket.key + ' · ' + ticket.title) + '</b>' +
       '<div class="note group">Tautan chat atau workspace yang berhasil terhubung ke tiket ini.</div>' +
-      (links.map((l) =>
-        '<div class="chat">' +
-        '<span class="icon">' + icon(l.kind === 'agent' ? 'agent' : 'bot', 17) + '</span>' +
-        '<div class="grow"><b>' + esc(l.targetName) + '</b>' +
-        '<div class="cut s">' + esc(l.kind === 'bot' ? (l.chatTitle || l.chatId || 'Chat') : (l.workspaceName || 'Workspace')) + '</div></div>' +
-        '<button type="button" class="icon" title="Hapus tautan" aria-label="Hapus tautan" data-action="remove-link" data-key="' + esc(ticket.key) + '" data-link-id="' + esc(l.id) + '">' + icon('trash', 14) + '</button>' +
-        '</div>'
-      ).join('') || '<div class="empty">Belum ada chat terkait.</div>');
+      (links.map((l) => {
+        const sub = l.kind === 'bot'
+          ? (l.chatTitle || l.chatId || 'Chat') + (l.messageId ? ' · ' + l.messageId : '') + (l.targetConfirmed === false ? ' (ID tujuan belum terkonfirmasi)' : '')
+          : [l.workspaceName || 'Workspace', l.workspaceHost, l.workspaceBranch, l.workspacePath].filter(Boolean).join(' · ');
+        return (
+          '<div class="chat">' +
+          '<span class="icon">' + icon(l.kind === 'agent' ? 'agent' : 'bot', 17) + '</span>' +
+          '<div class="grow"><b>' + esc(l.targetName) + '</b>' +
+          '<div class="cut s">' + esc(sub) + '</div></div>' +
+          '<button type="button" class="icon" title="Hapus tautan" aria-label="Hapus tautan" data-action="remove-link" data-key="' + esc(ticket.key) + '" data-link-id="' + esc(l.id) + '">' + icon('trash', 14) + '</button>' +
+          '</div>'
+        );
+      }).join('') || '<div class="empty">Belum ada chat terkait.</div>');
     openDrawer(
       'links',
       'Chat terkait',
@@ -719,62 +733,78 @@
     );
   }
 
+  function formatWorkspaceLabel(w) {
+    if (!w) return '';
+    return [w.name, w.hostId || 'local', w.branch || 'tanpa branch', w.path].filter(Boolean).join(' · ');
+  }
+
+  function makeRequestId() {
+    return 'req-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+  }
+
   async function startCompose() {
     const ev = currentEvent();
     const ticket = currentTicket();
     const snap = state.snapshot;
     if (!ev || !snap) return;
 
+    // L4 & L5: Never pre-select Home Chat, Agent, or Workspace — user chooses explicitly!
+    state.sending = false;
+    state.destinations = null;
+    state.botChatsState = { loading: false, ok: false, chats: [], canCreateNew: false, reason: '', newChatReason: '' };
     state.draft = {
       mode: 'bot',
       botName: '',
       botId: '',
-      chatMode: 'existing',
+      chatMode: '', // explicit selection required
+      confirmHome: false,
       chatId: '',
       chatTitle: (ticket ? ticket.key + ' · ' + ticket.title : ev.title).slice(0, 80),
       agentId: '',
       agentName: '',
       workspaceId: '',
       workspaceName: '',
+      workspaceHost: '',
+      workspacePath: '',
+      workspaceBranch: null,
       action: ev.provider === 'jenkins' && ev.stateTone === 'red' ? 'Analisis kegagalan' : 'Tinjau pembaruan',
       includeMr: Boolean(ticket && ticket.mr),
       includeBuild: Boolean(ticket && ticket.build),
       includeLog: false, // ALWAYS opt-in default OFF
       subject: ((ticket ? ticket.key + ' · ' : '') + ev.title).slice(0, 120),
-      message: ''
+      message: '',
+      sendRequestId: makeRequestId()
     };
     renderComposeDrawer();
 
+    const destReqId = ++state.destRequestId;
     try {
       const dest = await req('delivery.listDestinations');
+      // L6: Discard stale destinations response if drawer closed/reopened
+      if (destReqId !== state.destRequestId) return;
       state.destinations = dest;
-      if (state.draft) {
-        if (!state.draft.botName && dest.bots.length > 0) {
-          state.draft.botName = dest.bots[0].name;
-          state.draft.botId = dest.bots[0].id;
-          void loadBotChats(dest.bots[0].name);
-        }
-        if (!state.draft.agentId && dest.agents.length > 0) {
-          state.draft.agentId = dest.agents[0].id;
-          state.draft.agentName = dest.agents[0].name;
-        }
-        if (!state.draft.workspaceId && dest.workspaces.length > 0) {
-          state.draft.workspaceId = dest.workspaces[0].id;
-          state.draft.workspaceName = dest.workspaces[0].name;
-        }
-        if (state.drawerKind === 'compose') renderComposeDrawer();
-      }
+      if (state.drawerKind === 'compose') renderComposeDrawer();
     } catch (err) {
+      if (destReqId !== state.destRequestId) return;
       toast('Gagal memuat tujuan Orca: ' + (err.message || err));
     }
   }
 
   async function loadBotChats(botName) {
-    if (!botName) return;
+    const myReqId = ++state.botChatsRequestId;
+    if (!botName) {
+      state.botChatsState = { loading: false, ok: false, chats: [], canCreateNew: false, reason: '', newChatReason: '' };
+      if (state.drawerKind === 'compose') renderComposeDrawer();
+      return;
+    }
     state.botChatsState = { loading: true, ok: false, chats: [], canCreateNew: false, reason: '', newChatReason: '' };
     if (state.drawerKind === 'compose') renderComposeDrawer();
     try {
       const res = await req('delivery.listBotChats', { botName });
+      // L6: Discard stale out-of-order response if user switched bot or reopened compose!
+      if (myReqId !== state.botChatsRequestId || !state.draft || state.draft.botName !== botName) {
+        return;
+      }
       state.botChatsState = {
         loading: false,
         ok: Boolean(res.ok),
@@ -783,17 +813,11 @@
         reason: res.reason || '',
         newChatReason: res.newChatReason || ''
       };
-      if (state.draft && state.draft.chatMode === 'existing') {
-        const firstActive = state.botChatsState.chats.find((c) => !c.home) || state.botChatsState.chats[0];
-        if (firstActive) {
-          state.draft.chatId = firstActive.id;
-          state.draft.chatTitle = firstActive.title;
-          state.draft.chatMode = firstActive.home ? 'home' : 'existing';
-        } else {
-          state.draft.chatId = '';
-        }
-      }
+      // L4: Keep chat unselected so user explicitly chooses active chat, Home Chat, or Chat baru
     } catch (err) {
+      if (myReqId !== state.botChatsRequestId || !state.draft || state.draft.botName !== botName) {
+        return;
+      }
       state.botChatsState = {
         loading: false,
         ok: false,
@@ -821,21 +845,26 @@
 
     let targetFields = '';
     if (d.mode === 'bot') {
-      const botOptions = bots.length
-        ? bots.map((b) => '<option value="' + esc(b.name) + '"' + (b.name === d.botName ? ' selected' : '') + '>' + esc(b.name) + (b.paused ? ' (jeda)' : '') + '</option>').join('')
-        : '<option value="">Tidak ada bot terdeteksi</option>';
+      const botOptions = [
+        '<option value=""' + (!d.botName ? ' selected' : '') + '>— Pilih bot —</option>'
+      ].concat(
+        bots.map((b) => '<option value="' + esc(b.name) + '"' + (b.name === d.botName ? ' selected' : '') + '>' + esc(b.name) + (b.paused ? ' (jeda)' : '') + '</option>')
+      );
 
-      const chatOpts = ['<option value="__new__"' + (d.chatMode === 'new' ? ' selected' : '') + '>＋ Chat baru' + (!state.botChatsState.canCreateNew ? ' (tidak didukung otomatis)' : '') + '</option>'];
+      const chatOpts = [
+        '<option value=""' + (!d.chatMode ? ' selected' : '') + '>— Pilih chat tujuan —</option>',
+        '<option value="__new__"' + (d.chatMode === 'new' ? ' selected' : '') + '>＋ Chat baru' + (!state.botChatsState.canCreateNew ? ' (tidak didukung otomatis)' : '') + '</option>'
+      ];
       for (const c of state.botChatsState.chats) {
         const val = c.home ? '__home__' : c.id;
         const selected = (c.home && d.chatMode === 'home') || (!c.home && d.chatMode === 'existing' && d.chatId === c.id);
-        chatOpts.push('<option value="' + esc(val) + '"' + (selected ? ' selected' : '') + '>' + esc(c.title + (c.home ? ' (Home Chat)' : '')) + '</option>');
+        chatOpts.push('<option value="' + esc(val) + '"' + (selected ? ' selected' : '') + '>' + esc(c.title + (c.home ? ' (Home Chat — eksplisit)' : '')) + '</option>');
       }
 
       targetFields =
         '<div class="formrow">' +
-        '<label class="field"><span>Bot</span><select id="composeBot">' + botOptions + '</select></label>' +
-        '<label class="field" style="flex:1.3"><span>Chat tujuan</span><select id="composeChat"' + (state.botChatsState.loading ? ' disabled' : '') + '>' +
+        '<label class="field"><span>Bot</span><select id="composeBot">' + botOptions.join('') + '</select></label>' +
+        '<label class="field" style="flex:1.3"><span>Chat tujuan</span><select id="composeChat"' + (state.botChatsState.loading || !d.botName ? ' disabled' : '') + '>' +
         (state.botChatsState.loading ? '<option>Memuat chat…</option>' : chatOpts.join('')) +
         '</select></label></div>' +
         (d.chatMode === 'new'
@@ -844,27 +873,34 @@
         (state.botChatsState.reason ? '<div class="hint-box warn">' + esc(state.botChatsState.reason) + '</div>' : '') +
         (d.chatMode === 'new' && state.botChatsState.newChatReason ? '<div class="hint-box warn">' + esc(state.botChatsState.newChatReason) + '</div>' : '');
     } else {
-      const agentOptions = agents.length
-        ? agents.map((a) => '<option value="' + esc(a.id) + '"' + (a.id === d.agentId ? ' selected' : '') + '>' + esc(a.name) + '</option>').join('')
-        : '<option value="">Tidak ada agent terdeteksi</option>';
-      const wsOptions = workspaces.length
-        ? workspaces.map((w) => '<option value="' + esc(w.id) + '"' + (w.id === d.workspaceId ? ' selected' : '') + '>' + esc(w.name + (w.branch ? ' (' + w.branch + ')' : '')) + '</option>').join('')
-        : '<option value="">Tidak ada workspace terdeteksi</option>';
+      const agentOptions = [
+        '<option value=""' + (!d.agentId ? ' selected' : '') + '>— Pilih agent —</option>'
+      ].concat(
+        agents.map((a) => '<option value="' + esc(a.id) + '"' + (a.id === d.agentId ? ' selected' : '') + '>' + esc(a.name) + '</option>')
+      );
+      const wsOptions = [
+        '<option value=""' + (!d.workspaceId ? ' selected' : '') + '>— Pilih workspace —</option>'
+      ].concat(
+        workspaces.map((w) => '<option value="' + esc(w.id) + '"' + (w.id === d.workspaceId ? ' selected' : '') + '>' + esc(formatWorkspaceLabel(w)) + '</option>')
+      );
 
       targetFields =
-        '<div class="formrow">' +
-        '<label class="field"><span>Agent</span><select id="composeAgent">' + agentOptions + '</select></label>' +
-        '<label class="field" style="flex:1.3"><span>Workspace</span><select id="composeWorkspace">' + wsOptions + '</select></label></div>';
+        '<label class="field"><span>Agent</span><select id="composeAgent">' + agentOptions.join('') + '</select></label>' +
+        '<label class="field"><span>Workspace (nama · host · branch · path)</span><select id="composeWorkspace">' + wsOptions.join('') + '</select></label>';
     }
 
     const capNotes = caps && caps.notes && caps.notes.length
       ? '<div class="hint-box">' + caps.notes.map((n) => '<div>• ' + esc(n) + '</div>').join('') + '</div>'
       : '';
 
+    const canPreview = d.mode === 'bot'
+      ? Boolean(d.botName && d.chatMode && (d.chatMode !== 'existing' || d.chatId))
+      : Boolean(d.agentId && d.workspaceId);
+
     const body =
       '<div class="focus"><div class="mono">' + esc((ticket ? ticket.key : (ev.ticketKey || 'LEPAS')) + ' · ' + PROVIDER_NAMES[ev.provider]) + '</div>' +
       '<strong class="cut">' + esc(ev.title) + '</strong></div>' +
-      (snap.mode === 'demo' ? '<div class="hint-box warn">Mode demo aktif. Langkah kirim hanya melakukan simulasi lokal dan tidak mengirim pesan nyata ke Orca.</div>' : '') +
+      (snap.mode === 'demo' ? '<div class="hint-box warn">Mode demo aktif. Tujuan bersifat sintetis dan langkah kirim hanya melakukan simulasi lokal.</div>' : '') +
       '<div class="switch group">' +
       '<button type="button" class="' + (d.mode === 'bot' ? 'on' : '') + '" data-action="compose-mode" data-mode="bot">' + icon('bot', 15) + 'Bot</button>' +
       '<button type="button" class="' + (d.mode === 'agent' ? 'on' : '') + '" data-action="compose-mode" data-mode="agent">' + icon('agent', 15) + 'Agent</button>' +
@@ -880,11 +916,11 @@
       (ev.logSnippet ? '<label class="check"><input type="checkbox" data-draft-check="includeLog"' + (d.includeLog ? ' checked' : '') + '> Cuplikan log tersamarkan (opt-in)</label>' : '') +
       '</div></div>' +
       capNotes +
-      '<p class="note break">Tidak ada pengiriman otomatis. Anda dapat mengedit isi pesan sebelum mengirim.</p>';
+      '<p class="note break">Tidak ada pengiriman otomatis. Anda wajib memilih tujuan secara eksplisit dan dapat mengedit pesan sebelum mengirim.</p>';
 
     const footer =
       '<button type="button" class="btn" data-action="close-layer">Batal</button>' +
-      '<button type="button" class="btn primary" data-action="compose-preview">Tinjau pesan ' + icon('arrow', 14) + '</button>';
+      '<button type="button" class="btn primary" data-action="compose-preview"' + (canPreview ? '' : ' disabled') + '>Tinjau pesan ' + icon('arrow', 14) + '</button>';
 
     openDrawer('compose', 'Kirim ke Orca', body, footer);
   }
@@ -913,25 +949,37 @@
     if (!d.message) d.message = buildDraftMessage();
 
     const targetSummary = d.mode === 'bot'
-      ? (d.botName || 'Bot belum dipilih') + ' → ' + (d.chatMode === 'new' ? (d.chatTitle || 'Chat baru') : d.chatMode === 'home' ? 'Home Chat' : (d.chatTitle || d.chatId || 'Chat belum dipilih'))
+      ? (d.botName || 'Bot belum dipilih') + ' → ' + (d.chatMode === 'new' ? (d.chatTitle || 'Chat baru') : d.chatMode === 'home' ? 'Home Chat (eksplisit)' : (d.chatTitle || d.chatId || 'Chat belum dipilih'))
       : (d.agentName || d.agentId || 'Agent belum dipilih') + ' → ' + (d.workspaceName || d.workspaceId || 'Workspace belum dipilih');
+
+    const wsIdentity = d.mode === 'agent'
+      ? '<div class="hint-box">' +
+        '<div><b>Host:</b> ' + esc(d.workspaceHost || 'tidak diketahui') + '</div>' +
+        '<div><b>Branch:</b> ' + esc(d.workspaceBranch || 'tanpa branch') + '</div>' +
+        '<div><b>Path:</b> <span class="mono">' + esc(d.workspacePath || '-') + '</span></div>' +
+        '</div>'
+      : '';
 
     const newChatBlocked = d.mode === 'bot' && d.chatMode === 'new' && snap.mode !== 'demo' && !state.botChatsState.canCreateNew;
 
     const body =
       '<div class="line">' + icon(d.mode === 'agent' ? 'agent' : 'bot', 18) +
       '<b class="cut">' + esc(targetSummary) + '</b></div>' +
+      wsIdentity +
       (newChatBlocked
         ? '<div class="hint-box warn">' + esc(state.botChatsState.newChatReason || 'Pembuatan chat baru tidak didukung pada runtime ini. Gunakan chat aktif atau Salin prompt.') + '</div>'
         : '') +
-      '<label class="field group"><span>Subjek</span><input id="previewSubject" maxlength="140" value="' + esc(d.subject) + '"></label>' +
-      '<label class="field group"><span>Isi pesan · dapat diedit</span><textarea id="previewMsg" rows="10">' + esc(d.message) + '</textarea></label>' +
+      '<label class="field group"><span>Subjek</span><input id="previewSubject" maxlength="140" value="' + esc(d.subject) + '"' + (state.sending ? ' disabled' : '') + '></label>' +
+      '<label class="field group"><span>Isi pesan · dapat diedit</span><textarea id="previewMsg" rows="10"' + (state.sending ? ' disabled' : '') + '>' + esc(d.message) + '</textarea></label>' +
       '<p class="note group">' + (snap.mode === 'demo' ? 'Mode demo: tombol kirim hanya menyimpan simulasi lokal.' : 'Pengiriman menggunakan API/CLI resmi Orca tanpa shell. Jika runtime menolak, Home Chat tidak diubah.') + '</p>';
 
     const footer =
-      '<button type="button" class="btn" data-action="back-compose">Kembali</button>' +
+      '<button type="button" class="btn" data-action="back-compose"' + (state.sending ? ' disabled' : '') + '>Kembali</button>' +
       '<button type="button" class="btn" data-action="copy-preview">' + icon('copy', 14) + 'Salin prompt</button>' +
-      '<button type="button" class="btn primary" data-action="send-confirm">' + icon('send', 14) + (snap.mode === 'demo' ? 'Simulasi kirim' : 'Kirim sekarang') + '</button>';
+      '<button type="button" class="btn primary" data-action="send-confirm"' + (state.sending ? ' disabled' : '') + '>' +
+      icon(state.sending ? 'refresh' : 'send', 14) +
+      (state.sending ? 'Mengirim…' : (snap.mode === 'demo' ? 'Simulasi kirim' : 'Kirim sekarang')) +
+      '</button>';
 
     openDrawer('preview', 'Pratinjau pesan', body, footer);
   }
@@ -940,22 +988,34 @@
     state.lastResult = result;
     const badge =
       result.status === 'sent'
-        ? tag('Terkirim & tertaut', 'green')
+        ? tag(result.targetConfirmed === false ? 'Terkirim (tanpa bukti ID)' : 'Terkirim & terkonfirmasi', result.targetConfirmed === false ? 'amber' : 'green')
         : result.status === 'demo_simulated'
           ? tag('Simulasi demo', 'amber')
           : result.status === 'unsupported'
             ? tag('Tidak didukung runtime', 'amber')
-            : tag('Belum terkirim', 'red');
+            : tag(result.uncertain ? 'Hasil tidak pasti' : 'Belum terkirim', 'red');
 
     const title =
       result.status === 'sent'
         ? 'Berhasil dikirim'
         : result.status === 'demo_simulated'
           ? 'Simulasi selesai'
-          : 'Tidak terkirim';
+          : result.uncertain
+            ? 'Hasil tidak pasti'
+            : 'Tidak terkirim';
+
+    const receiptLine =
+      result.messageId || (result.recipients && result.recipients.length) || (result.status === 'sent' && result.targetConfirmed === false)
+        ? '<div class="hint-box">' +
+          (result.messageId ? '<div><b>Receipt messageId:</b> <span class="mono">' + esc(result.messageId) + '</span></div>' : '') +
+          (result.recipients && result.recipients.length ? '<div><b>Penerima:</b> ' + esc(result.recipients.join(', ')) + '</div>' : '') +
+          (result.status === 'sent' && result.targetConfirmed === false ? '<div>Bukti ID chat tujuan tidak dikembalikan oleh receipt CLI.</div>' : '') +
+          '</div>'
+        : '';
 
     const body =
       '<div class="line">' + badge + (result.link ? '<b class="cut">' + esc(result.link.targetName) + '</b>' : '') + '</div>' +
+      receiptLine +
       (result.reason ? '<div class="hint-box ' + (result.ok ? '' : 'warn') + '">' + esc(result.reason) + '</div>' : '') +
       '<div class="bubble">' + esc(result.copyPrompt) + '</div>';
 
@@ -1221,6 +1281,7 @@
     if (action === 'compose-preview') {
       if (!state.draft) return;
       state.draft.message = buildDraftMessage();
+      state.draft.sendRequestId = makeRequestId();
       renderPreviewDrawer();
       return;
     }
@@ -1241,7 +1302,8 @@
     }
 
     if (action === 'send-confirm') {
-      if (!state.draft || !state.snapshot) return;
+      // M4: Strictly guard against double-clicks / duplicate concurrent sends!
+      if (state.sending || !state.draft || !state.snapshot) return;
       const ev = currentEvent();
       const ticket = currentTicket();
       const msg = (($('previewMsg') && $('previewMsg').value) || state.draft.message).trim();
@@ -1250,6 +1312,11 @@
         toast('Isi pesan terlebih dahulu.');
         return;
       }
+      state.draft.message = msg;
+      state.draft.subject = subject;
+      state.sending = true;
+      renderPreviewDrawer();
+
       const payload = {
         mode: state.draft.mode,
         ticketKey: ticket ? ticket.key : (ev && ev.ticketKey ? ev.ticketKey : 'UMUM'),
@@ -1257,17 +1324,58 @@
         targetId: state.draft.mode === 'bot' ? (state.draft.botId || state.draft.botName) : state.draft.agentId,
         targetName: state.draft.mode === 'bot' ? state.draft.botName : (state.draft.agentName || state.draft.agentId),
         chatMode: state.draft.mode === 'bot' ? state.draft.chatMode : undefined,
+        confirmHome: state.draft.mode === 'bot' ? Boolean(state.draft.confirmHome) : undefined,
         chatId: state.draft.mode === 'bot' && state.draft.chatMode === 'existing' ? state.draft.chatId : undefined,
         chatTitle: state.draft.mode === 'bot' ? state.draft.chatTitle : undefined,
         workspaceId: state.draft.mode === 'agent' ? state.draft.workspaceId : undefined,
         workspaceName: state.draft.mode === 'agent' ? state.draft.workspaceName : undefined,
+        workspaceHost: state.draft.mode === 'agent' ? state.draft.workspaceHost : undefined,
+        workspacePath: state.draft.mode === 'agent' ? state.draft.workspacePath : undefined,
+        workspaceBranch: state.draft.mode === 'agent' ? state.draft.workspaceBranch : undefined,
         subject: subject || 'Pembaruan Delivery Desk',
         message: msg,
-        demoMode: state.snapshot.mode === 'demo'
+        demoMode: state.snapshot.mode === 'demo',
+        requestId: state.draft.sendRequestId
       };
-      const result = await req('delivery.sendToOrca', payload);
-      state.snapshot = await req('delivery.getState');
-      render();
+
+      const copyPrompt = (subject ? subject + '\n\n' : '') + msg;
+      let result;
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      let deadlineHit = false;
+      const deadlineTimer = setTimeout(function () {
+        deadlineHit = true;
+        if (controller) controller.abort();
+      }, SEND_REQUEST_TIMEOUT_MS);
+      try {
+        // M4: honor deadline/abort, pass timeout to Orca host; never auto-retry.
+        result = await req('delivery.sendToOrca', payload, {
+          signal: controller ? controller.signal : undefined,
+          timeoutMs: SEND_REQUEST_TIMEOUT_MS
+        });
+      } catch (err) {
+        const timedOut = deadlineHit || (err && (err.code === 'timeout' || err.name === 'TimeoutError')) ||
+          /timeout|batas waktu|deadline/i.test(String((err && err.message) || err || ''));
+        // M4: Treat timeout/thrown error as uncertain — NO auto-retry!
+        result = {
+          ok: false,
+          status: 'failed',
+          uncertain: true,
+          reason: timedOut
+            ? 'Pengiriman melewati batas waktu. Hasil tidak pasti — periksa tujuan sebelum mencoba lagi; tidak ada pengiriman ulang otomatis.'
+            : 'Pengiriman gagal atau dibatalkan (' + ((err && err.message) || err) + '). Hasil tidak pasti — periksa tujuan sebelum mencoba lagi; tidak ada pengiriman ulang otomatis.',
+          copyPrompt
+        };
+      } finally {
+        clearTimeout(deadlineTimer);
+        state.sending = false;
+      }
+
+      try {
+        state.snapshot = await req('delivery.getState');
+        render();
+      } catch {
+        // Keep prior snapshot if refresh fails
+      }
       renderSendResultDrawer(result);
     }
   }
@@ -1335,21 +1443,29 @@
         state.draft.botName = botName;
         state.draft.botId = found ? found.id : botName;
         state.draft.chatId = '';
-        state.draft.chatMode = 'existing';
+        state.draft.chatMode = '';
+        state.draft.confirmHome = false;
         void loadBotChats(botName);
         return;
       }
       if (el.id === 'composeChat' && state.draft) {
         const val = el.value;
-        if (val === '__new__') {
+        if (!val) {
+          state.draft.chatMode = '';
+          state.draft.confirmHome = false;
+          state.draft.chatId = '';
+        } else if (val === '__new__') {
           state.draft.chatMode = 'new';
+          state.draft.confirmHome = false;
           state.draft.chatId = '';
         } else if (val === '__home__') {
           state.draft.chatMode = 'home';
+          state.draft.confirmHome = true;
           state.draft.chatId = '';
           state.draft.chatTitle = 'Home Chat';
         } else {
           state.draft.chatMode = 'existing';
+          state.draft.confirmHome = false;
           state.draft.chatId = val;
           const hit = state.botChatsState.chats.find((c) => c.id === val);
           state.draft.chatTitle = hit ? hit.title : val;
@@ -1361,14 +1477,19 @@
         const id = el.value;
         const hit = state.destinations && state.destinations.agents.find((a) => a.id === id);
         state.draft.agentId = id;
-        state.draft.agentName = hit ? hit.name : id;
+        state.draft.agentName = hit ? hit.name : '';
+        renderComposeDrawer();
         return;
       }
       if (el.id === 'composeWorkspace' && state.draft) {
         const id = el.value;
         const hit = state.destinations && state.destinations.workspaces.find((w) => w.id === id);
         state.draft.workspaceId = id;
-        state.draft.workspaceName = hit ? hit.name : id;
+        state.draft.workspaceName = hit ? hit.name : '';
+        state.draft.workspaceHost = hit ? (hit.hostId || 'local') : '';
+        state.draft.workspacePath = hit ? (hit.path || '') : '';
+        state.draft.workspaceBranch = hit ? (hit.branch || null) : null;
+        renderComposeDrawer();
         return;
       }
       if (el.id === 'composeAction' && state.draft) {
@@ -1398,6 +1519,40 @@
     }
   }
 
+  function applyIncomingSnapshot(snap) {
+    if (!snap) return;
+    state.snapshot = snap;
+    const focusedSearch = document.activeElement && document.activeElement.id === 'searchInput';
+    const selStart = focusedSearch ? document.activeElement.selectionStart : null;
+    render();
+    if (focusedSearch) {
+      const inp = $('searchInput');
+      if (inp) {
+        inp.focus();
+        if (selStart !== null) inp.setSelectionRange(selStart, selStart);
+      }
+    }
+  }
+
+  async function refreshSnapshotCoalesced() {
+    if (state.refreshInFlight) {
+      state.refreshPending = true;
+      return;
+    }
+    state.refreshInFlight = true;
+    try {
+      do {
+        state.refreshPending = false;
+        const snap = await req('delivery.getState');
+        applyIncomingSnapshot(snap);
+      } while (state.refreshPending);
+    } catch {
+      // Ignore transient refresh failure; next signal/poll updates UI
+    } finally {
+      state.refreshInFlight = false;
+    }
+  }
+
   function init() {
     bindEvents();
     const orca = getOrca();
@@ -1407,20 +1562,12 @@
       });
     }
     if (orca && orca.plugin && typeof orca.plugin.on === 'function') {
+      // M2: Handle lightweight change signal by fetching bounded snapshot
+      orca.plugin.on('delivery.changed', () => {
+        void refreshSnapshotCoalesced();
+      });
       orca.plugin.on('delivery.state', (snap) => {
-        if (!snap) return;
-        state.snapshot = snap;
-        // Preserve active search input focus when background state arrives
-        const focusedSearch = document.activeElement && document.activeElement.id === 'searchInput';
-        const selStart = focusedSearch ? document.activeElement.selectionStart : null;
-        render();
-        if (focusedSearch) {
-          const inp = $('searchInput');
-          if (inp) {
-            inp.focus();
-            if (selStart !== null) inp.setSelectionRange(selStart, selStart);
-          }
-        }
+        applyIncomingSnapshot(snap);
       });
       orca.plugin.on('delivery.notify', (payload) => {
         if (payload && Array.isArray(payload.events) && payload.events.length > 0) {

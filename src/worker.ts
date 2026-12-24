@@ -7,7 +7,10 @@ import type {
   ProviderId,
   SecretSaveResult,
   SecretStatus,
-  SettingsUpdateResult
+  SendToOrcaResult,
+  SettingsUpdateResult,
+  StateChangedSignal,
+  TicketOrcaLink
 } from './protocol'
 import {
   ALLOWED_INTERVALS,
@@ -17,13 +20,22 @@ import {
   DEFAULT_SETTINGS,
   SECRET_KEYS
 } from './protocol'
-import { createDemoDataset, createDemoFollowUpEvent } from './core/demo'
+import {
+  createDemoBotChats,
+  createDemoDataset,
+  createDemoDestinations,
+  createDemoFollowUpEvent
+} from './core/demo'
 import { OrcaBridge } from './core/orcaBridge'
 import { PollingCoordinator, type ProviderRunner } from './core/poller'
 import { sanitizeErrorMessage, validateServiceUrl } from './core/security'
 import {
   DEMO_STORAGE_KEY,
   LIVE_STORAGE_KEY,
+  boundBotChatsForResult,
+  boundDestinationsForResult,
+  boundNotifyEventsForPost,
+  boundSnapshotForResult,
   createEmptyModeState,
   normalizeLoadedState,
   trimForPersistence,
@@ -64,22 +76,61 @@ function coerceSettings(raw: Record<string, unknown> | null | undefined): Delive
   }
 }
 
+function makeSendDedupKey(input: {
+  ticketKey: string
+  eventId: string
+  mode: string
+  targetId: string
+  targetName: string
+  chatMode?: string
+  chatId?: string
+  workspaceId?: string
+  subject: string
+  message: string
+}): string {
+  return [
+    input.mode,
+    input.ticketKey.toUpperCase(),
+    input.eventId,
+    input.targetId || input.targetName,
+    input.chatMode ?? '',
+    input.chatId ?? '',
+    input.workspaceId ?? '',
+    input.subject.trim(),
+    String(input.message.trim().length),
+    input.message.trim().slice(0, 64)
+  ].join('|')
+}
+
+export function mergeTicketLink(existing: TicketOrcaLink[], next: TicketOrcaLink): TicketOrcaLink[] {
+  // L3: Only deduplicate when a real receipt messageId exists. A new link without an ID is
+  // always appended so it is never merged into (or overwrite) an existing link.
+  if (!next.messageId) return [...existing, next]
+  return [...existing.filter((l) => l.messageId !== next.messageId), next]
+}
+
+const SEND_DEADLINE_MS = 24_000
+
 export default function activate(orca: OrcaWorkerApi): void {
   if (activeDeactivate) {
     activeDeactivate()
   }
 
   let disposed = false
+  let revision = 0
   let settings: DeliverySettings = { ...DEFAULT_SETTINGS }
   let liveState: PersistedModeState = createEmptyModeState()
   let demoState: PersistedModeState = createEmptyModeState()
-  let demoSeq = 0
   let nextPollAt: number | null = null
   let recentNotifications: ActivityEvent[] = []
   let secretProtection: 'os-keyring' | 'unavailable' = 'unavailable'
   const poller = new PollingCoordinator()
   const bridge = new OrcaBridge({ host: orca.host })
   const secretCache: Record<ProviderId, string | null> = { kerjan: null, gitlab: null, jenkins: null }
+
+  // M4: Prevent duplicate sends from double-clicks / retries within worker
+  const inFlightSends = new Map<string, Promise<SendToOrcaResult>>()
+  const recentSendRequests = new Map<string, { at: number; result: SendToOrcaResult }>()
 
   const currentModeState = (): PersistedModeState => (settings.demoMode ? demoState : liveState)
 
@@ -136,11 +187,12 @@ export default function activate(orca: OrcaWorkerApi): void {
     const mode = settings.demoMode ? 'demo' : 'live'
     const state = currentModeState()
     const unreadCount = state.events.filter((e) => e.unread).length
-    return {
+    return boundSnapshotForResult({
       version: APP_VERSION,
       versionLabel: APP_VERSION_LABEL,
       brand: APP_BRAND,
       mode,
+      revision,
       settings: { ...settings },
       paused: state.paused,
       polling: poller.isRunning(),
@@ -153,7 +205,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       providers: state.providerHealth,
       secretStatus: currentSecretStatus(),
       recentNotifications: recentNotifications.slice(0, 5)
-    }
+    })
   }
 
   const updateStatusBar = async (): Promise<void> => {
@@ -185,10 +237,19 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }
 
+  // M2: Always emit lightweight change signal (<< 256 KiB post cap) so panel fetches bounded snapshot cleanly
   const broadcastState = async (): Promise<void> => {
-    const snapshot = buildSnapshot()
+    revision += 1
+    const state = currentModeState()
+    const signal: StateChangedSignal = {
+      mode: settings.demoMode ? 'demo' : 'live',
+      revision,
+      unreadCount: state.events.filter((e) => e.unread).length,
+      lastPollAt: state.lastPollAt,
+      polling: poller.isRunning()
+    }
     try {
-      orca.panels.post('delivery.state', snapshot)
+      orca.panels.post('delivery.changed', signal)
     } catch {
       // No open panels
     }
@@ -198,10 +259,13 @@ export default function activate(orca: OrcaWorkerApi): void {
   const emitNotifications = async (newEvents: ActivityEvent[]): Promise<void> => {
     if (newEvents.length === 0) return
     recentNotifications = [...newEvents, ...recentNotifications].slice(0, 8)
-    try {
-      orca.panels.post('delivery.notify', { events: newEvents.slice(0, 5) })
-    } catch {
-      // No open panels
+    const bounded = boundNotifyEventsForPost(newEvents)
+    if (bounded.length > 0) {
+      try {
+        orca.panels.post('delivery.notify', { events: bounded })
+      } catch {
+        // No open panels
+      }
     }
     if (settings.desktopNotifications && !settings.demoMode && orca.host.has('notifications.show')) {
       const top = newEvents[0]
@@ -279,10 +343,22 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (disposed) return buildSnapshot()
     if (settings.demoMode) {
       ensureDemoSeeded()
-      if (manual || demoSeq === 0) {
-        const nextEv = createDemoFollowUpEvent(demoSeq)
-        if (nextEv && !demoState.events.some((e) => e.id === nextEv.id)) {
-          demoSeq += 1
+      // L8: Continue persisted demoSeq across worker restarts (skip already-present IDs too).
+      if (manual || demoState.demoSeq === 0) {
+        let nextEv: ActivityEvent | null = null
+        let advanced = false
+        for (let attempt = 0; attempt < 10; attempt++) {
+          const candidate = createDemoFollowUpEvent(demoState.demoSeq)
+          if (!candidate) break
+          if (!demoState.events.some((e) => e.id === candidate.id)) {
+            nextEv = candidate
+            break
+          }
+          demoState.demoSeq += 1
+          advanced = true
+        }
+        if (nextEv) {
+          demoState.demoSeq += 1
           demoState.events = [nextEv, ...demoState.events]
           if (nextEv.ticketKey === 'DEMO-102' && nextEv.stateLabel === 'Disetujui') {
             demoState.tickets = demoState.tickets.map((t) =>
@@ -296,6 +372,7 @@ export default function activate(orca: OrcaWorkerApi): void {
           await emitNotifications([nextEv])
         } else {
           demoState.lastPollAt = Date.now()
+          if (advanced) await persistModeState('demo')
         }
       }
       scheduleNextPoll()
@@ -356,7 +433,6 @@ export default function activate(orca: OrcaWorkerApi): void {
       ensureDemoSeeded()
     }
 
-    // Initialize disabled/unconfigured health states cleanly for live mode
     const runners = makeRunners()
     for (const p of ['kerjan', 'gitlab', 'jenkins'] as const) {
       if (!runners[p].isEnabled(settings)) {
@@ -378,10 +454,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   const initPromise = loadAll()
-
-  const ensureReady = async () => {
-    await initPromise
-  }
+  const ensureReady = async () => { await initPromise }
 
   // Commands
   orca.commands.register('delivery-desk.refresh', async () => {
@@ -490,7 +563,6 @@ export default function activate(orca: OrcaWorkerApi): void {
     const patch = (input ?? {}) as Partial<DeliverySettings>
     const next = coerceSettings({ ...settings, ...patch })
 
-    // Validate enabled provider URLs before persisting
     const urlChecks: Array<{ enabled: boolean; url: string; label: string }> = [
       { enabled: next.kerjanEnabled, url: next.kerjanUrl, label: 'URL Kerjan MCP' },
       { enabled: next.gitlabEnabled, url: next.gitlabUrl, label: 'URL GitLab' },
@@ -627,35 +699,89 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   })
 
-  orca.panels.handle('delivery.listDestinations', async () => {
+  // L7: In Demo mode, NEVER read real host bots, chats, agents, or workspaces!
+  orca.panels.handle('delivery.listDestinations', async (_input, ctx) => {
     await ensureReady()
-    return bridge.listDestinations()
+    if (settings.demoMode) return createDemoDestinations()
+    return boundDestinationsForResult(await bridge.listDestinations({ signal: ctx?.signal }))
   })
 
-  orca.panels.handle('delivery.listBotChats', async (input) => {
+  orca.panels.handle('delivery.listBotChats', async (input, ctx) => {
     await ensureReady()
-    return bridge.listBotChats(String(input?.botName ?? ''))
+    const botName = String(input?.botName ?? '')
+    if (settings.demoMode) return createDemoBotChats(botName)
+    return boundBotChatsForResult(await bridge.listBotChats(botName, { signal: ctx?.signal }))
   })
 
-  orca.panels.handle('delivery.sendToOrca', async (input) => {
+  orca.panels.handle('delivery.sendToOrca', async (input, ctx) => {
     await ensureReady()
     const effectiveDemo = Boolean(settings.demoMode || input?.demoMode)
-    const result = await bridge.sendToOrca({ ...input, demoMode: effectiveDemo })
-    if (result.ok && result.link) {
-      const targetState = effectiveDemo ? demoState : liveState
-      const key = result.link.ticketKey.toUpperCase()
-      const existing = targetState.links[key] ?? []
-      // Deduplicate same bot+chat or agent+workspace link
-      const filtered = existing.filter((l) => {
-        if (l.kind !== result.link!.kind) return true
-        if (l.kind === 'bot') return l.targetName !== result.link!.targetName || l.chatId !== result.link!.chatId
-        return l.targetId !== result.link!.targetId || l.workspaceId !== result.link!.workspaceId
-      })
-      targetState.links[key] = [...filtered, result.link]
-      await persistModeState(effectiveDemo ? 'demo' : 'live')
-      await broadcastState()
+    const requestId = input?.requestId?.trim()
+    const reqKey = requestId || makeSendDedupKey(input)
+
+    // M4: Coalesce concurrent double-clicks / duplicate requestId into the same in-flight send.
+    const inflight = inFlightSends.get(reqKey)
+    if (inflight) return inflight
+
+    const now = Date.now()
+    // Prune stale request cache (> 2 minutes)
+    for (const [k, v] of recentSendRequests) {
+      if (now - v.at > 120_000) recentSendRequests.delete(k)
     }
-    return result
+    if (requestId) {
+      const prior = recentSendRequests.get(requestId)
+      if (prior) return prior.result
+    }
+
+    const run = (async (): Promise<SendToOrcaResult> => {
+      const controller = new AbortController()
+      let deadlineHit = false
+      const parentSignal = ctx?.signal
+      const onParentAbort = () => controller.abort()
+      if (parentSignal?.aborted) controller.abort()
+      parentSignal?.addEventListener('abort', onParentAbort, { once: true })
+      const deadlineTimer = setTimeout(() => {
+        deadlineHit = true
+        controller.abort()
+      }, SEND_DEADLINE_MS)
+      try {
+        const result = await bridge.sendToOrca(
+          { ...input, demoMode: effectiveDemo },
+          { signal: controller.signal }
+        )
+        let finalResult = result
+        if (deadlineHit && !result.ok) {
+          finalResult = {
+            ...result,
+            ok: false,
+            status: 'failed',
+            uncertain: true,
+            reason:
+              'Pengiriman melewati batas waktu. Hasil tidak pasti — periksa tujuan sebelum mencoba lagi; tidak ada pengiriman ulang otomatis.',
+            copyPrompt: result.copyPrompt || input.message
+          }
+        }
+        if (requestId) {
+          recentSendRequests.set(requestId, { at: Date.now(), result: finalResult })
+        }
+        if (finalResult.ok && finalResult.link) {
+          const targetState = effectiveDemo ? demoState : liveState
+          const key = finalResult.link.ticketKey.toUpperCase()
+          const existing = targetState.links[key] ?? []
+          targetState.links[key] = mergeTicketLink(existing, finalResult.link)
+          await persistModeState(effectiveDemo ? 'demo' : 'live')
+          await broadcastState()
+        }
+        return finalResult
+      } finally {
+        clearTimeout(deadlineTimer)
+        parentSignal?.removeEventListener('abort', onParentAbort)
+        inFlightSends.delete(reqKey)
+      }
+    })()
+
+    inFlightSends.set(reqKey, run)
+    return run
   })
 
   orca.panels.handle('delivery.removeLink', async (input) => {
@@ -672,7 +798,6 @@ export default function activate(orca: OrcaWorkerApi): void {
     return buildSnapshot()
   })
 
-  // Listen to external setting changes from Orca Settings UI
   orca.settings.onDidChange(() => {
     void (async () => {
       try {

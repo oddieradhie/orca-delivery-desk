@@ -1,6 +1,9 @@
 import type { ActivityEvent, BadgeTone, DeliverySettings, ProviderFetchResult, TicketRecord } from '../protocol'
+import { APP_BRAND, APP_VERSION } from '../protocol'
 import { redactSecrets, truncateText, validateExternalLink, validateServiceUrl } from '../core/security'
 import { safeFetchText } from './http'
+
+const MCP_PROTOCOL_VERSION = '2025-03-26'
 
 export interface KerjanProviderOptions {
   settings: DeliverySettings
@@ -26,23 +29,46 @@ export function validateKerjanConfig(settings: DeliverySettings, hasToken: boole
   return { ok: true }
 }
 
-export function parseMcpResponseBody(text: string, contentType: string | null): unknown {
+// L2: Proper multiline SSE event framing (blank-line delimiters, join multiple data: lines with \n, skip comments)
+export function parseMcpResponseBody(text: string, contentType: string | null, expectedId?: number): unknown {
   const trimmed = text.trim()
   if (!trimmed) return null
-  if (contentType?.includes('text/event-stream') || trimmed.startsWith('event:') || trimmed.startsWith('data:')) {
-    const dataLines = trimmed
-      .split(/\r?\n/)
-      .filter((line) => line.startsWith('data:'))
-      .map((line) => line.slice(5).trim())
-      .filter((line) => line && line !== '[DONE]')
-    for (let i = dataLines.length - 1; i >= 0; i--) {
+  const isSse =
+    contentType?.toLowerCase().includes('text/event-stream') ||
+    /^(?:event|data|id|retry):/m.test(trimmed) ||
+    trimmed.startsWith(':')
+
+  if (isSse) {
+    const blocks = text.replace(/\r\n/g, '\n').split(/\n\n+/)
+    const messages: unknown[] = []
+    for (const block of blocks) {
+      const dataLines: string[] = []
+      for (const line of block.split('\n')) {
+        if (!line || line.startsWith(':')) continue
+        if (line.startsWith('data:')) {
+          const val = line.slice(5)
+          dataLines.push(val.startsWith(' ') ? val.slice(1) : val)
+        }
+      }
+      if (dataLines.length === 0) continue
+      const joined = dataLines.join('\n').trim()
+      if (!joined || joined === '[DONE]') continue
       try {
-        return JSON.parse(dataLines[i])
+        messages.push(JSON.parse(joined))
       } catch {
         continue
       }
     }
-    throw new Error('Respons SSE MCP tidak memuat JSON yang valid.')
+    if (messages.length === 0) {
+      throw new Error('Respons SSE MCP tidak memuat JSON yang valid.')
+    }
+    if (expectedId !== undefined) {
+      const match = messages.find(
+        (m) => m && typeof m === 'object' && (m as RawRecord).id === expectedId
+      )
+      if (match) return match
+    }
+    return messages[messages.length - 1]
   }
   return JSON.parse(trimmed)
 }
@@ -165,35 +191,83 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
 
   const extraSecrets = [token]
   let sessionId: string | null = null
+  let negotiatedVersion: string = MCP_PROTOCOL_VERSION
   let rpcId = 1
 
-  const callTool = async (name: string, args: Record<string, unknown>): Promise<unknown> => {
+  const baseHeaders = (): Record<string, string> => {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       Accept: 'application/json, text/event-stream',
-      Authorization: `Bearer ${token}`
+      Authorization: `Bearer ${token}`,
+      'MCP-Protocol-Version': negotiatedVersion
     }
     if (sessionId) headers['Mcp-Session-Id'] = sessionId
+    return headers
+  }
 
+  const sendRpc = async (method: string, params?: Record<string, unknown>): Promise<unknown> => {
+    const id = rpcId++
     const res = await safeFetchText(urlCheck.url!, {
       method: 'POST',
-      headers,
+      headers: baseHeaders(),
       body: JSON.stringify({
         jsonrpc: '2.0',
-        id: rpcId++,
-        method: 'tools/call',
-        params: { name, arguments: args }
+        id,
+        method,
+        ...(params !== undefined ? { params } : {})
       }),
       expectedOrigin: urlCheck.origin!,
       timeoutMs: options.timeoutMs ?? 12_000,
       extraSecrets,
       fetchImpl: options.fetchImpl
     })
-
     const nextSession = res.headers.get('mcp-session-id')
     if (nextSession) sessionId = nextSession
+    return parseMcpResponseBody(res.text, res.headers.get('content-type'), id)
+  }
 
-    const parsed = parseMcpResponseBody(res.text, res.headers.get('content-type'))
+  const sendNotification = async (method: string): Promise<void> => {
+    try {
+      const res = await safeFetchText(urlCheck.url!, {
+        method: 'POST',
+        headers: baseHeaders(),
+        body: JSON.stringify({ jsonrpc: '2.0', method }),
+        expectedOrigin: urlCheck.origin!,
+        timeoutMs: options.timeoutMs ?? 8_000,
+        extraSecrets,
+        fetchImpl: options.fetchImpl
+      })
+      const nextSession = res.headers.get('mcp-session-id')
+      if (nextSession) sessionId = nextSession
+    } catch {
+      // Some lightweight MCP servers do not return 200/202 for notifications
+    }
+  }
+
+  // L2: Full MCP handshake (initialize -> capture version & session id -> notifications/initialized)
+  const initRes = (await sendRpc('initialize', {
+    protocolVersion: MCP_PROTOCOL_VERSION,
+    capabilities: {},
+    clientInfo: {
+      name: APP_BRAND.toLowerCase().replace(/\s+/g, '-'),
+      version: APP_VERSION
+    }
+  })) as RawRecord | null
+  if (!initRes || typeof initRes !== 'object') {
+    throw new Error('Respons initialize MCP tidak valid.')
+  }
+  if (initRes.error && typeof initRes.error === 'object') {
+    const errObj = initRes.error as RawRecord
+    throw new Error(`Kesalahan initialize MCP: ${String(errObj.message ?? errObj.code ?? 'ditolak')}`)
+  }
+  const result = initRes.result as RawRecord | undefined
+  if (typeof result?.protocolVersion === 'string' && result.protocolVersion.trim()) {
+    negotiatedVersion = result.protocolVersion.trim()
+  }
+  await sendNotification('notifications/initialized')
+
+  const callTool = async (name: string, args: Record<string, unknown>): Promise<unknown> => {
+    const parsed = await sendRpc('tools/call', { name, arguments: args })
     return unwrapToolPayload(parsed)
   }
 
@@ -214,22 +288,32 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
 
     let detail: RawRecord = item
     try {
-      const detailPayload = await callTool('get_ticket', { ticket_key: baseKey, key: baseKey })
+      // L2: get_ticket hanya menerima satu key tiket (tidak menambah argumen lain)
+      const detailPayload = await callTool('get_ticket', { key: baseKey })
       if (detailPayload && typeof detailPayload === 'object') {
         const dp = detailPayload as RawRecord
         detail = dp.ticket && typeof dp.ticket === 'object' ? (dp.ticket as RawRecord) : dp
       }
     } catch {
-      // Keep list summary when detail call fails for one ticket (graceful degradation)
+      // Keep list summary when detail call fails for one ticket
     }
 
     const title = truncateText(
-      redactSecrets(pickString(detail, ['title', 'summary', 'name']) || pickString(item, ['title', 'summary', 'name']) || baseKey, extraSecrets),
+      redactSecrets(
+        pickString(detail, ['title', 'summary', 'name']) || pickString(item, ['title', 'summary', 'name']) || baseKey,
+        extraSecrets
+      ),
       180
     )
-    const state = pickString(detail, ['status', 'state', 'stage']) || pickString(item, ['status', 'state', 'stage']) || 'Terbuka'
-    const repo = pickString(detail, ['repo', 'repository', 'service', 'component', 'project']) || pickString(item, ['repo', 'repository', 'project'])
-    const url = normalizeTicketUrl(pickString(detail, ['url', 'web_url', 'link']) || pickString(item, ['url', 'web_url', 'link']), urlCheck.url)
+    const state =
+      pickString(detail, ['status', 'state', 'stage']) || pickString(item, ['status', 'state', 'stage']) || 'Terbuka'
+    const repo =
+      pickString(detail, ['repo', 'repository', 'service', 'component', 'project']) ||
+      pickString(item, ['repo', 'repository', 'project'])
+    const url = normalizeTicketUrl(
+      pickString(detail, ['url', 'web_url', 'link']) || pickString(item, ['url', 'web_url', 'link']),
+      urlCheck.url
+    )
     const updatedAt = parseTimestamp(detail.updated_at ?? detail.updatedAt ?? item.updated_at ?? item.updatedAt, now)
 
     tickets.push({
@@ -247,7 +331,10 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
       const c = comments[i]
       const cid = pickString(c, ['id', 'comment_id']) || `${updatedAt}-${i}`
       const author = pickString(c, ['author', 'user', 'created_by', 'name']) || 'Tim'
-      const body = truncateText(redactSecrets(pickString(c, ['body', 'text', 'content', 'comment', 'message']), extraSecrets), 1000)
+      const body = truncateText(
+        redactSecrets(pickString(c, ['body', 'text', 'content', 'comment', 'message']), extraSecrets),
+        1000
+      )
       if (!body) continue
       const ts = parseTimestamp(c.created_at ?? c.createdAt ?? c.updated_at ?? c.timestamp, updatedAt)
       events.push({
@@ -297,7 +384,6 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
       })
     }
 
-    // If neither comments nor status history exist, still expose the ticket snapshot as an event
     if (comments.length === 0 && history.length === 0) {
       const desc = truncateText(redactSecrets(pickString(detail, ['description', 'summary']) || title, extraSecrets), 800)
       events.push({

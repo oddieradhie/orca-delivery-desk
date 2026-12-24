@@ -1,6 +1,7 @@
 import type { ActivityEvent, CorrelationInfo, TicketRecord } from '../protocol'
 
-const TICKET_KEY_REGEX = /\b([A-Z][A-Z0-9]{1,9}-\d{1,6})\b/g
+// L1: Match ticket keys case-insensitively and normalize to UPPERCASE
+const TICKET_KEY_REGEX = /\b([A-Za-z][A-Za-z0-9]{1,9}-\d{1,6})\b/g
 const SHA_HEX_REGEX = /^[0-9a-f]{7,40}$/i
 
 export function extractTicketKeys(text: string): string[] {
@@ -9,28 +10,30 @@ export function extractTicketKeys(text: string): string[] {
   for (const match of input.matchAll(TICKET_KEY_REGEX)) {
     const key = match[1].toUpperCase()
     // Skip common non-ticket prefixes like HTTP-200, UTF-8, ISO-8601, SHA-256
-    if (/^(HTTP|UTF|ISO|SHA|TLS|SSL|RFC|CVE|ERR|MD|AES|RSA)-\d+$/.test(key)) continue
+    if (/^(HTTP|UTF|ISO|SHA|TLS|SSL|RFC|CVE|ERR|MD|AES|RSA|V|RC)-\d+$/i.test(key)) continue
     found.add(key)
   }
   return Array.from(found)
 }
 
-export function normalizeRepoName(raw: string | undefined | null): string {
+export function normalizeRepoPath(raw: string | undefined | null): string {
   const s = String(raw ?? '').trim().toLowerCase()
   if (!s) return ''
-  // Remove protocol, query, trailing slash, .git suffix, and keep last segment as repo slug
-  const withoutGit = s.replace(/\.git$/i, '').replace(/\/+$/, '')
-  const cleaned = withoutGit
+  return s
+    .replace(/[?#].*$/, '')
+    .replace(/\/+$/, '')
+    .replace(/\.git$/i, '')
     .replace(/^https?:\/\/[^/]+\//, '')
     .replace(/^ssh:\/\/[^/]+\//, '')
     .replace(/^git@[^:]+:/, '')
-    .replace(/\?.*$/, '')
     .replace(/^\/+|\/+$/g, '')
-  const parts = cleaned.split('/').filter(Boolean)
-  if (parts.length === 0) return ''
-  // For Jenkins multibranch paths like folder/repo/branch, callers can pass branch stripped,
-  // and last segment is normalized repo name.
-  return parts[parts.length - 1]
+}
+
+export function normalizeRepoName(raw: string | undefined | null): string {
+  const path = normalizeRepoPath(raw)
+  if (!path) return ''
+  const parts = path.split('/').filter(Boolean)
+  return parts.length > 0 ? parts[parts.length - 1] : ''
 }
 
 export function normalizeSha(raw: string | undefined | null): string {
@@ -48,11 +51,48 @@ export function shaMatches(a: string | undefined | null, b: string | undefined |
   return na.slice(0, minLen) === nb.slice(0, minLen)
 }
 
-export function repoMatches(a: string | undefined | null, b: string | undefined | null): boolean {
-  const ra = normalizeRepoName(a)
-  const rb = normalizeRepoName(b)
-  if (!ra || !rb) return false
-  return ra === rb
+export type RepoCompareResult = 'match' | 'mismatch' | 'ambiguous' | 'unknown'
+
+// L1: Preserve full namespaced repo paths; never silently treat `team-a/api` and `team-b/api` as equal,
+// and never guess when a bare repo name matches multiple distinct namespaced paths.
+export function compareRepos(
+  a: string | undefined | null,
+  b: string | undefined | null,
+  knownNamespacedPaths: ReadonlySet<string> = new Set()
+): RepoCompareResult {
+  const pa = normalizeRepoPath(a)
+  const pb = normalizeRepoPath(b)
+  if (!pa || !pb) return 'unknown'
+  if (pa === pb) return 'match'
+
+  const aHasNs = pa.includes('/')
+  const bHasNs = pb.includes('/')
+  // Different explicit namespaces never match
+  if (aHasNs && bHasNs) return 'mismatch'
+
+  const bare = aHasNs ? pb : pa
+  const namespaced = aHasNs ? pa : pb
+  const nsBase = normalizeRepoName(namespaced)
+  if (nsBase !== bare) return 'mismatch'
+
+  // Check whether bare name is ambiguous across multiple known namespaced repos
+  const matchingNs = new Set<string>([namespaced])
+  for (const known of knownNamespacedPaths) {
+    const kp = normalizeRepoPath(known)
+    if (kp.includes('/') && normalizeRepoName(kp) === bare) {
+      matchingNs.add(kp)
+    }
+  }
+  if (matchingNs.size > 1) return 'ambiguous'
+  return 'match'
+}
+
+export function repoMatches(
+  a: string | undefined | null,
+  b: string | undefined | null,
+  knownNamespacedPaths: ReadonlySet<string> = new Set()
+): boolean {
+  return compareRepos(a, b, knownNamespacedPaths) === 'match'
 }
 
 export interface CorrelateInput {
@@ -70,11 +110,15 @@ export interface CorrelateOutput {
 
 export function correlateData(input: CorrelateInput): CorrelateOutput {
   const ticketMap = new Map<string, TicketRecord>()
-  const mrByTicket = new Map<string, { repo: string; sha?: string; iid: number; targetBranch: string; reviewLabel: string; reviewTone: TicketRecord['tone']; url?: string; timestamp: number }>()
-  const buildByTicket = new Map<string, { repo: string; sha?: string; number: number; jobName: string; branch?: string; resultLabel: string; resultTone: TicketRecord['tone']; url?: string; timestamp: number }>()
+  const knownNamespacedPaths = new Set<string>()
+  const collectNs = (repo: string | undefined | null) => {
+    const p = normalizeRepoPath(repo)
+    if (p.includes('/')) knownNamespacedPaths.add(p)
+  }
 
   for (const t of input.rawTickets) {
     const key = t.key.toUpperCase()
+    collectNs(t.repo)
     ticketMap.set(key, {
       ...t,
       key,
@@ -87,8 +131,35 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
       }
     })
   }
+  for (const ev of input.rawEvents) collectNs(ev.repo)
 
-  // First pass: index known ticket keys and MR SHAs so builds can also match via SHA
+  const mrByTicket = new Map<
+    string,
+    {
+      repo: string
+      sha?: string
+      iid: number
+      targetBranch: string
+      reviewLabel: string
+      reviewTone: TicketRecord['tone']
+      url?: string
+      timestamp: number
+    }
+  >()
+  const buildByTicket = new Map<
+    string,
+    {
+      sha?: string
+      number: number
+      jobName: string
+      branch?: string
+      resultLabel: string
+      resultTone: TicketRecord['tone']
+      url?: string
+      timestamp: number
+    }
+  >()
+
   const mrEventsBySha: Array<{ sha: string; repo: string; ticketKey: string }> = []
   for (const ev of input.rawEvents) {
     if (ev.provider === 'gitlab' && ev.kind === 'mr') {
@@ -134,31 +205,44 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
         const ticket = ticketMap.get(resolvedKey)
         const matchedBy: Array<'key' | 'repo' | 'sha'> = ['key']
         const mismatches: string[] = []
+        const ambiguousReasons: string[] = []
 
         if (ticket) {
           if (ticket.repo && rawEv.repo) {
-            if (repoMatches(ticket.repo, rawEv.repo)) {
+            const cmp = compareRepos(ticket.repo, rawEv.repo, knownNamespacedPaths)
+            if (cmp === 'match') {
               matchedBy.push('repo')
-            } else {
-              mismatches.push(`Repo berbeda (tiket: ${normalizeRepoName(ticket.repo)}, sumber: ${normalizeRepoName(rawEv.repo)})`)
+            } else if (cmp === 'ambiguous') {
+              ambiguousReasons.push(
+                `Nama repo "${normalizeRepoName(rawEv.repo)}" ambigu terhadap beberapa namespace`
+              )
+            } else if (cmp === 'mismatch') {
+              mismatches.push(
+                `Repo berbeda (tiket: ${normalizeRepoPath(ticket.repo)}, sumber: ${normalizeRepoPath(rawEv.repo)})`
+              )
             }
           }
           if (rawEv.provider === 'jenkins' && ticket.mr?.sha && rawEv.sha) {
             if (shaMatches(ticket.mr.sha, rawEv.sha)) {
               matchedBy.push('sha')
             } else {
-              mismatches.push(`SHA berbeda (MR: ${normalizeSha(ticket.mr.sha).slice(0, 7)}, build: ${normalizeSha(rawEv.sha).slice(0, 7)})`)
+              mismatches.push(
+                `SHA berbeda (MR: ${normalizeSha(ticket.mr.sha).slice(0, 7)}, build: ${normalizeSha(rawEv.sha).slice(0, 7)})`
+              )
             }
           }
         }
 
-        // Cross-check Jenkins build against already-known MR on same ticket
         if (rawEv.provider === 'jenkins') {
           const existingMr = mrByTicket.get(resolvedKey)
           if (existingMr) {
-            if (existingMr.repo && rawEv.repo && !repoMatches(existingMr.repo, rawEv.repo)) {
-              const msg = `Repo build (${normalizeRepoName(rawEv.repo)}) tidak cocok dengan MR (${normalizeRepoName(existingMr.repo)})`
+            const cmp = compareRepos(existingMr.repo, rawEv.repo, knownNamespacedPaths)
+            if (cmp === 'mismatch') {
+              const msg = `Repo build (${normalizeRepoPath(rawEv.repo)}) tidak cocok dengan MR (${normalizeRepoPath(existingMr.repo)})`
               if (!mismatches.includes(msg)) mismatches.push(msg)
+            } else if (cmp === 'ambiguous') {
+              const msg = `Repo build (${normalizeRepoPath(rawEv.repo)}) ambigu dengan MR (${normalizeRepoPath(existingMr.repo)})`
+              if (!ambiguousReasons.includes(msg)) ambiguousReasons.push(msg)
             }
             if (existingMr.sha && rawEv.sha && !shaMatches(existingMr.sha, rawEv.sha)) {
               const msg = `SHA build (${normalizeSha(rawEv.sha).slice(0, 7)}) tidak cocok dengan MR (${normalizeSha(existingMr.sha).slice(0, 7)})`
@@ -171,6 +255,14 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
           correlation = {
             status: 'tidak_cocok',
             reason: mismatches.join('; ') + '.',
+            matchedBy,
+            candidateTicketKeys: [resolvedKey]
+          }
+          pushIssue(resolvedKey, correlation)
+        } else if (ambiguousReasons.length > 0) {
+          correlation = {
+            status: 'ambigu',
+            reason: ambiguousReasons.join('; ') + '.',
             matchedBy,
             candidateTicketKeys: [resolvedKey]
           }
@@ -191,10 +283,19 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
       } else if (shaMatchesTickets.length === 1) {
         const hit = shaMatchesTickets[0]
         resolvedKey = hit.ticketKey
-        if (hit.repo && rawEv.repo && !repoMatches(hit.repo, rawEv.repo)) {
+        const cmp = compareRepos(hit.repo, rawEv.repo, knownNamespacedPaths)
+        if (cmp === 'mismatch') {
           correlation = {
             status: 'tidak_cocok',
-            reason: `SHA cocok dengan ${hit.ticketKey}, tetapi repo berbeda (${normalizeRepoName(rawEv.repo)} vs ${normalizeRepoName(hit.repo)}).`,
+            reason: `SHA cocok dengan ${hit.ticketKey}, tetapi repo berbeda (${normalizeRepoPath(rawEv.repo)} vs ${normalizeRepoPath(hit.repo)}).`,
+            matchedBy: ['sha'],
+            candidateTicketKeys: [hit.ticketKey]
+          }
+          pushIssue(resolvedKey, correlation)
+        } else if (cmp === 'ambiguous') {
+          correlation = {
+            status: 'ambigu',
+            reason: `SHA cocok dengan ${hit.ticketKey}, tetapi nama repo "${normalizeRepoName(rawEv.repo)}" ambigu terhadap beberapa namespace.`,
             matchedBy: ['sha'],
             candidateTicketKeys: [hit.ticketKey]
           }
@@ -203,7 +304,7 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
           correlation = {
             status: 'cocok',
             reason: `Terhubung melalui SHA ${normalizeSha(rawEv.sha).slice(0, 7)}.`,
-            matchedBy: hit.repo && rawEv.repo ? ['sha', 'repo'] : ['sha']
+            matchedBy: cmp === 'match' ? ['sha', 'repo'] : ['sha']
           }
         }
       } else if (shaMatchesTickets.length > 1) {
@@ -223,7 +324,6 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
       }
     }
 
-    // Track latest MR / build summary for correlated ticket
     if (resolvedKey && rawEv.provider === 'gitlab' && rawEv.mrIid) {
       const prev = mrByTicket.get(resolvedKey)
       if (!prev || rawEv.timestamp >= prev.timestamp) {
@@ -269,14 +369,18 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
     })
   }
 
-  // Second pass: ensure Jenkins vs GitLab mismatch is also flagged on Jenkins events if MR appeared after Jenkins in input order
+  // Second pass: catch Jenkins vs GitLab mismatches when MR appeared after Jenkins in input order
   for (const ev of correlatedEvents) {
     if (ev.provider === 'jenkins' && ev.ticketKey && ev.correlation.status === 'cocok') {
       const mr = mrByTicket.get(ev.ticketKey)
       const mismatches: string[] = []
+      const ambigs: string[] = []
       if (mr) {
-        if (mr.repo && ev.repo && !repoMatches(mr.repo, ev.repo)) {
-          mismatches.push(`Repo build (${normalizeRepoName(ev.repo)}) berbeda dari MR (${normalizeRepoName(mr.repo)})`)
+        const cmp = compareRepos(mr.repo, ev.repo, knownNamespacedPaths)
+        if (cmp === 'mismatch') {
+          mismatches.push(`Repo build (${normalizeRepoPath(ev.repo)}) berbeda dari MR (${normalizeRepoPath(mr.repo)})`)
+        } else if (cmp === 'ambiguous') {
+          ambigs.push(`Repo build (${normalizeRepoPath(ev.repo)}) ambigu terhadap MR (${normalizeRepoPath(mr.repo)})`)
         }
         if (mr.sha && ev.sha && !shaMatches(mr.sha, ev.sha)) {
           mismatches.push(`SHA build (${normalizeSha(ev.sha).slice(0, 7)}) berbeda dari MR (${normalizeSha(mr.sha).slice(0, 7)})`)
@@ -290,11 +394,18 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
           candidateTicketKeys: [ev.ticketKey]
         }
         pushIssue(ev.ticketKey, ev.correlation)
+      } else if (ambigs.length > 0) {
+        ev.correlation = {
+          status: 'ambigu',
+          reason: ambigs.join('; ') + '.',
+          matchedBy: ev.correlation.matchedBy,
+          candidateTicketKeys: [ev.ticketKey]
+        }
+        pushIssue(ev.ticketKey, ev.correlation)
       }
     }
   }
 
-  // Attach synthetic ticket placeholders for correlated events whose ticket wasn't returned by Kerjan
   for (const ev of correlatedEvents) {
     if (!ev.ticketKey) continue
     if (!ticketMap.has(ev.ticketKey)) {
@@ -360,7 +471,6 @@ function collectEventKeys(
   if (ev.ticketKey) keys.add(ev.ticketKey.toUpperCase())
   const haystack = [ev.title, ev.subtitle, ev.branch, ev.body].filter(Boolean).join(' ')
   for (const k of extractTicketKeys(haystack)) {
-    // Keep if it exists in Kerjan OR if no explicit ticketKey was supplied
     if (ticketMap.size === 0 || ticketMap.has(k) || !ev.ticketKey) {
       keys.add(k)
     }

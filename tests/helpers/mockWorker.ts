@@ -1,5 +1,15 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { countJsonObjects, measureJsonBytes, measurePanelPostBytes, measureStructuredCloneBytes } from '../../src/core/store'
+
+const STORAGE_HOST_MAX_BYTES = 256 * 1024
+const PANEL_POST_HOST_MAX_BYTES = 256 * 1024
+const PANEL_RESULT_HOST_MAX_BYTES = 1024 * 1024
+const PANEL_HOST_MAX_OBJECTS = 10_000
+
+function tooLargeError(method: string, detail: string): Error {
+  return Object.assign(new Error(`${method} refused: ${detail}`), { code: 'too_large' })
+}
 
 export interface HostCallRecord {
   method: string
@@ -19,7 +29,7 @@ export interface MockWorkerHandle {
   posts: Array<{ event: string; payload: unknown }>
   data(): MockHostState
   callsOf(method: string): HostCallRecord[]
-  request<T = unknown>(name: string, input?: unknown): Promise<T>
+  request<T = unknown>(name: string, input?: unknown, options?: { signal?: AbortSignal; timeoutMs?: number }): Promise<T>
   command<T = unknown>(id: string, args?: unknown): Promise<T>
   deactivate(): Promise<void>
 }
@@ -96,6 +106,11 @@ export async function mountTestWorker(
       if (method === 'agent.launch') return { terminalId: 'term-mock-1' }
       if (method === 'storage.get') return { value: store.storage[String(p.key)] ?? null }
       if (method === 'storage.set') {
+        const serializedBytes = measureJsonBytes(p.value)
+        if (serializedBytes > STORAGE_HOST_MAX_BYTES) {
+          refusals.push({ method: 'storage.set', code: 'too_large' })
+          throw tooLargeError('storage.set', `value is ${serializedBytes} bytes > ${STORAGE_HOST_MAX_BYTES}`)
+        }
         store.storage[String(p.key)] = structuredClone(p.value)
         for (const fn of storageListeners) fn({ key: String(p.key) })
         return { ok: true }
@@ -150,7 +165,16 @@ export async function mountTestWorker(
         return { dispose: () => { handlers.delete(name) } }
       },
       post: (event: string, payload: unknown) => {
-        posts.push({ event, payload })
+        const postBytes = measurePanelPostBytes(event, payload, PANEL_POST_HOST_MAX_BYTES)
+        if (postBytes > PANEL_POST_HOST_MAX_BYTES) {
+          refusals.push({ method: 'panels.post', code: 'too_large' })
+          return
+        }
+        if (countJsonObjects({ event, payload }, PANEL_HOST_MAX_OBJECTS) > PANEL_HOST_MAX_OBJECTS) {
+          refusals.push({ method: 'panels.post', code: 'too_large' })
+          return
+        }
+        posts.push({ event, payload: structuredClone(payload) })
       }
     },
     storage: {
@@ -194,10 +218,23 @@ export async function mountTestWorker(
       secrets: { ...store.secrets }
     }),
     callsOf: (method: string) => calls.filter((c) => c.method === method),
-    request: async <T = unknown>(name: string, input?: unknown): Promise<T> => {
+    request: async <T = unknown>(name: string, input?: unknown, options?: { signal?: AbortSignal; timeoutMs?: number }): Promise<T> => {
       const fn = handlers.get(name)
       if (!fn) throw Object.assign(new Error(`Unknown handler ${name}`), { code: 'unknown_method' })
-      return (await fn(input, { panel: { id: 'inbox' }, signal: new AbortController().signal })) as T
+      const result = (await fn(input, {
+        panel: { id: 'inbox' },
+        signal: options?.signal ?? new AbortController().signal
+      })) as T
+      const resultBytes = measureStructuredCloneBytes(result, PANEL_RESULT_HOST_MAX_BYTES)
+      if (resultBytes > PANEL_RESULT_HOST_MAX_BYTES) {
+        refusals.push({ method: 'request', code: 'too_large' })
+        throw tooLargeError('plugin.request', `answer is ${resultBytes} bytes > ${PANEL_RESULT_HOST_MAX_BYTES}`)
+      }
+      if (countJsonObjects(result, PANEL_HOST_MAX_OBJECTS) > PANEL_HOST_MAX_OBJECTS) {
+        refusals.push({ method: 'request', code: 'too_large' })
+        throw tooLargeError('plugin.request', `answer has more than ${PANEL_HOST_MAX_OBJECTS} objects`)
+      }
+      return result
     },
     command: async <T = unknown>(id: string, args?: unknown): Promise<T> => {
       const fn = commands.get(id)

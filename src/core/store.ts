@@ -1,17 +1,35 @@
-import type { ActivityEvent, ProviderHealth, ProviderId, TicketOrcaLink, TicketRecord } from '../protocol'
+import type {
+  ActivityEvent,
+  AppSnapshot,
+  OrcaBotChatSummary,
+  OrcaDestinations,
+  ProviderHealth,
+  ProviderId,
+  TicketOrcaLink,
+  TicketRecord
+} from '../protocol'
 
 export const LIVE_STORAGE_KEY = 'deliveryDesk.live.v1'
 export const DEMO_STORAGE_KEY = 'deliveryDesk.demo.v1'
+
+// Host caps: storage value 256 KiB (UTF-8 JSON), panel post 256 KiB, panel result 1 MiB / 10k objects.
+// Keep conservative headroom so the host never drops a message because of envelope/clone overhead.
+export const STORAGE_MAX_BYTES = 220 * 1024
+export const PANEL_POST_MAX_BYTES = 220 * 1024
+export const PANEL_RESULT_MAX_BYTES = 900 * 1024
+export const PANEL_MAX_OBJECTS = 8_500
 
 const MAX_SEEN_PER_PROVIDER = 500
 const MAX_EVENTS = 200
 const MAX_TICKETS = 120
 const MAX_LINKS_PER_TICKET = 20
+const ENCODER = new TextEncoder()
 
 export interface PersistedModeState {
   version: 1
   paused: boolean
   lastPollAt: number | null
+  demoSeq: number
   followedKeys: string[]
   seenIds: Record<ProviderId, string[]>
   unreadIds: string[]
@@ -20,6 +38,105 @@ export interface PersistedModeState {
   events: ActivityEvent[]
   tickets: TicketRecord[]
   links: Record<string, TicketOrcaLink[]>
+}
+
+export function measureJsonBytes(value: unknown): number {
+  const serialized = JSON.stringify(value)
+  return serialized === undefined ? 0 : ENCODER.encode(serialized).byteLength
+}
+
+export function countJsonObjects(value: unknown, maxObjects = Number.MAX_SAFE_INTEGER): number {
+  let count = 0
+  const stack: unknown[] = [value]
+  while (stack.length > 0) {
+    const cur = stack.pop()
+    if (cur && typeof cur === 'object') {
+      count += 1
+      if (count > maxObjects) return count
+      if (Array.isArray(cur)) {
+        for (let i = 0; i < cur.length; i++) stack.push(cur[i])
+      } else {
+        for (const v of Object.values(cur as Record<string, unknown>)) stack.push(v)
+      }
+    }
+  }
+  return count
+}
+
+// Mirrors Orca's structured-clone message meter: tracks UTF-8 string/key bytes plus per-value,
+// per-key and per-array-entry overhead, so budget checks include clone overhead, not only JSON text.
+export function measureStructuredCloneBytes(value: unknown, stopAfter = Number.MAX_SAFE_INTEGER): number {
+  const seen = new WeakSet<object>()
+  let total = 0
+  let nodes = 0
+  const add = (bytes: number) => {
+    total = Math.min(stopAfter + 1, total + bytes)
+  }
+  const visit = (cur: unknown, depth: number): void => {
+    if (total > stopAfter) return
+    if (cur === null || cur === undefined || typeof cur === 'boolean') {
+      add(1)
+      return
+    }
+    if (typeof cur === 'number') {
+      add(8)
+      return
+    }
+    if (typeof cur === 'bigint' || typeof cur === 'string') {
+      const text = typeof cur === 'string' ? cur : cur.toString()
+      add(text.length > stopAfter - total ? stopAfter - total + 1 : ENCODER.encode(text).byteLength)
+      return
+    }
+    if (typeof cur !== 'object') {
+      total = stopAfter + 1
+      return
+    }
+    const obj = cur as object
+    if (seen.has(obj)) {
+      add(8)
+      return
+    }
+    seen.add(obj)
+    nodes += 1
+    if (nodes > 10_000 || depth > 100) {
+      total = stopAfter + 1
+      return
+    }
+    if (obj instanceof Date) {
+      add(8)
+      return
+    }
+    if (obj instanceof ArrayBuffer) {
+      add(obj.byteLength)
+      return
+    }
+    if (ArrayBuffer.isView(obj)) {
+      add(16)
+      add(obj.byteLength)
+      return
+    }
+    if (Array.isArray(obj)) {
+      add(8)
+      for (const entry of obj) {
+        add(4)
+        visit(entry, depth + 1)
+        if (total > stopAfter) return
+      }
+      return
+    }
+    for (const key of Object.keys(obj as Record<string, unknown>)) {
+      add(4)
+      add(ENCODER.encode(key).byteLength)
+      visit((obj as Record<string, unknown>)[key], depth + 1)
+      if (total > stopAfter) return
+    }
+  }
+  visit(value, 0)
+  return total
+}
+
+export function measurePanelPostBytes(eventName: string, payload: unknown, maxBytes = PANEL_POST_MAX_BYTES): number {
+  return measureStructuredCloneBytes({ event: eventName, payload }, maxBytes)
 }
 
 export function createDefaultHealth(provider: ProviderId): ProviderHealth {
@@ -41,6 +158,7 @@ export function createEmptyModeState(): PersistedModeState {
     version: 1,
     paused: false,
     lastPollAt: null,
+    demoSeq: 0,
     followedKeys: [],
     seenIds: { kerjan: [], gitlab: [], jenkins: [] },
     unreadIds: [],
@@ -110,6 +228,7 @@ export function normalizeLoadedState(raw: unknown): PersistedModeState {
     version: 1,
     paused: Boolean(obj.paused),
     lastPollAt: typeof obj.lastPollAt === 'number' ? obj.lastPollAt : null,
+    demoSeq: typeof obj.demoSeq === 'number' && Number.isFinite(obj.demoSeq) && obj.demoSeq >= 0 ? Math.floor(obj.demoSeq) : 0,
     followedKeys,
     seenIds,
     unreadIds,
@@ -121,38 +240,374 @@ export function normalizeLoadedState(raw: unknown): PersistedModeState {
   }
 }
 
-export function trimForPersistence(state: PersistedModeState): PersistedModeState {
+function clip(text: unknown, max: number): string {
+  return String(text ?? '').slice(0, max)
+}
+
+function capEvent(event: ActivityEvent, bodyMax: number, logMax: number, small = false): ActivityEvent {
+  return {
+    ...event,
+    id: clip(event.id, 300),
+    ticketKey: event.ticketKey ? clip(event.ticketKey, 80) : null,
+    title: clip(event.title, small ? 120 : 180),
+    author: clip(event.author, small ? 80 : 120),
+    subtitle: clip(event.subtitle, small ? 120 : 200),
+    body: clip(event.body, bodyMax),
+    logSnippet: logMax > 0 && event.logSnippet ? clip(event.logSnippet, logMax) : undefined,
+    url: event.url ? clip(event.url, 300) : undefined,
+    repo: event.repo ? clip(event.repo, 200) : undefined,
+    sha: event.sha ? clip(event.sha, 80) : undefined,
+    branch: event.branch ? clip(event.branch, 160) : undefined,
+    stateLabel: event.stateLabel ? clip(event.stateLabel, 80) : undefined,
+    correlation: {
+      ...event.correlation,
+      reason: clip(event.correlation?.reason, small ? 160 : 300),
+      candidateTicketKeys: event.correlation?.candidateTicketKeys?.slice(0, 20).map((k) => clip(k, 80)),
+      matchedBy: event.correlation?.matchedBy?.slice(0, 3)
+    }
+  }
+}
+
+function capTicket(ticket: TicketRecord, small = false): TicketRecord {
+  return {
+    ...ticket,
+    key: clip(ticket.key, 80),
+    title: clip(ticket.title, small ? 140 : 220),
+    state: clip(ticket.state, 80),
+    repo: clip(ticket.repo, 200),
+    url: ticket.url ? clip(ticket.url, 300) : undefined,
+    correlation: {
+      ...ticket.correlation,
+      reason: clip(ticket.correlation?.reason, small ? 160 : 300),
+      candidateTicketKeys: ticket.correlation?.candidateTicketKeys?.slice(0, 20).map((k) => clip(k, 80)),
+      matchedBy: ticket.correlation?.matchedBy?.slice(0, 3)
+    },
+    mr: ticket.mr
+      ? {
+          ...ticket.mr,
+          repo: clip(ticket.mr.repo, 200),
+          targetBranch: clip(ticket.mr.targetBranch, 160),
+          reviewLabel: clip(ticket.mr.reviewLabel, 80),
+          sha: ticket.mr.sha ? clip(ticket.mr.sha, 80) : undefined,
+          url: ticket.mr.url ? clip(ticket.mr.url, 300) : undefined
+        }
+      : undefined,
+    build: ticket.build
+      ? {
+          ...ticket.build,
+          jobName: clip(ticket.build.jobName, 200),
+          branch: ticket.build.branch ? clip(ticket.build.branch, 160) : undefined,
+          resultLabel: clip(ticket.build.resultLabel, 80),
+          sha: ticket.build.sha ? clip(ticket.build.sha, 80) : undefined,
+          url: ticket.build.url ? clip(ticket.build.url, 300) : undefined
+        }
+      : undefined
+  }
+}
+
+function capLink(link: TicketOrcaLink, small = false): TicketOrcaLink {
+  return {
+    ...link,
+    id: clip(link.id, 120),
+    ticketKey: clip(link.ticketKey, 80),
+    targetId: clip(link.targetId, 160),
+    targetName: clip(link.targetName, small ? 100 : 160),
+    chatId: link.chatId ? clip(link.chatId, 200) : undefined,
+    chatTitle: link.chatTitle ? clip(link.chatTitle, 180) : undefined,
+    messageId: link.messageId ? clip(link.messageId, 160) : undefined,
+    recipients: link.recipients?.slice(0, small ? 5 : 20).map((r) => clip(r, small ? 80 : 200)),
+    workspaceId: link.workspaceId ? clip(link.workspaceId, 160) : undefined,
+    workspaceName: link.workspaceName ? clip(link.workspaceName, 180) : undefined,
+    workspaceHost: link.workspaceHost ? clip(link.workspaceHost, 160) : undefined,
+    workspacePath: link.workspacePath ? clip(link.workspacePath, 300) : undefined,
+    workspaceBranch: link.workspaceBranch ? clip(link.workspaceBranch, 160) : null
+  }
+}
+
+export function trimForPersistence(state: PersistedModeState, maxBytes = STORAGE_MAX_BYTES): PersistedModeState {
   const providers: ProviderId[] = ['kerjan', 'gitlab', 'jenkins']
   const seenIds: Record<ProviderId, string[]> = { kerjan: [], gitlab: [], jenkins: [] }
   for (const p of providers) {
-    seenIds[p] = Array.from(new Set(state.seenIds[p])).slice(-MAX_SEEN_PER_PROVIDER)
+    seenIds[p] = Array.from(new Set(state.seenIds[p].map((x) => clip(x, 300)))).slice(-MAX_SEEN_PER_PROVIDER)
   }
-
-  const events = state.events.slice(0, MAX_EVENTS).map((e) => ({
-    ...e,
-    // Keep body/log bounded in storage so we never hit Orca storage limits
-    body: e.body.slice(0, 1200),
-    logSnippet: e.logSnippet ? e.logSnippet.slice(0, 1600) : undefined
-  }))
-
-  const unreadSet = new Set(events.filter((e) => e.unread).map((e) => e.id))
-
+  let followedKeys = Array.from(new Set(state.followedKeys.map((k) => clip(k, 80).toUpperCase()))).slice(0, 200)
+  const providerHealth: Record<ProviderId, ProviderHealth> = {
+    kerjan: { ...state.providerHealth.kerjan, lastError: state.providerHealth.kerjan.lastError ? clip(state.providerHealth.kerjan.lastError, 260) : null },
+    gitlab: { ...state.providerHealth.gitlab, lastError: state.providerHealth.gitlab.lastError ? clip(state.providerHealth.gitlab.lastError, 260) : null },
+    jenkins: { ...state.providerHealth.jenkins, lastError: state.providerHealth.jenkins.lastError ? clip(state.providerHealth.jenkins.lastError, 260) : null }
+  }
+  let events: ActivityEvent[] = state.events.slice(0, MAX_EVENTS).map((e) => capEvent(e, 1200, 1600))
+  let tickets: TicketRecord[] = state.tickets.slice(0, MAX_TICKETS).map((t) => capTicket(t))
   const links: Record<string, TicketOrcaLink[]> = {}
   for (const [k, v] of Object.entries(state.links)) {
-    if (v.length > 0) links[k] = v.slice(-MAX_LINKS_PER_TICKET)
+    if (v.length > 0) links[clip(k, 80)] = v.slice(-MAX_LINKS_PER_TICKET).map((l) => capLink(l))
   }
 
-  return {
+  const build = (): PersistedModeState => ({
     version: 1,
     paused: state.paused,
     lastPollAt: state.lastPollAt,
-    followedKeys: Array.from(new Set(state.followedKeys)).slice(0, 200),
+    demoSeq: state.demoSeq,
+    followedKeys,
     seenIds,
-    unreadIds: Array.from(unreadSet).slice(0, MAX_EVENTS),
+    unreadIds: events.filter((e) => e.unread).map((e) => e.id).slice(0, MAX_EVENTS),
     baselineDone: Array.from(new Set(state.baselineDone)),
-    providerHealth: state.providerHealth,
+    providerHealth,
     events,
-    tickets: state.tickets.slice(0, MAX_TICKETS),
+    tickets,
     links
+  })
+  const fits = (candidate: PersistedModeState) => measureJsonBytes(candidate) <= maxBytes
+  let candidate = build()
+  if (fits(candidate)) return candidate
+
+  // Shrink long strings first while preserving metadata and ordering.
+  events = events.map((e) => capEvent(e, 280, 320, true))
+  tickets = tickets.map((t) => capTicket(t, true))
+  for (const key of Object.keys(links)) {
+    links[key] = links[key].map((l) => capLink(l, true))
   }
+  candidate = build()
+  if (fits(candidate)) return candidate
+
+  // Trim links before dropping events/tickets so byte checks stay cheap.
+  for (const key of Object.keys(links)) {
+    if (links[key].length > 5) links[key] = links[key].slice(-5).map((l) => capLink(l, true))
+  }
+  candidate = build()
+  if (fits(candidate)) return candidate
+
+  // Drop log snippets and shrink bodies.
+  events = events.map((e) => capEvent(e, 160, 0, true))
+  candidate = build()
+  if (fits(candidate)) return candidate
+
+  // Drop oldest events (newest-first list preserved), then oldest tickets.
+  while (events.length > 0 && !fits(candidate)) {
+    events = events.slice(0, Math.max(0, Math.floor(events.length * 0.7)))
+    candidate = build()
+  }
+  while (tickets.length > 0 && !fits(candidate)) {
+    tickets = tickets.slice(0, Math.max(0, Math.floor(tickets.length * 0.7)))
+    candidate = build()
+  }
+
+  // Trim links map only as needed.
+  while (Object.keys(links).length > 0 && !fits(candidate)) {
+    const keys = Object.keys(links)
+    const drop = Math.max(1, Math.ceil(keys.length * 0.3))
+    for (const key of keys.slice(0, drop)) delete links[key]
+    candidate = build()
+  }
+  for (const key of Object.keys(links)) {
+    if (links[key].length > 1) links[key] = links[key].slice(-1)
+  }
+  candidate = build()
+
+  // Last resorts for dedupe bookkeeping.
+  while (!fits(candidate) && (followedKeys.length > 0 || Object.values(seenIds).some((a) => a.length > 0))) {
+    if (followedKeys.length > 0) followedKeys = followedKeys.slice(0, Math.floor(followedKeys.length * 0.7))
+    for (const p of providers) {
+      if (seenIds[p].length > 0) seenIds[p] = seenIds[p].slice(-Math.floor(seenIds[p].length * 0.7))
+    }
+    candidate = build()
+  }
+  if (!fits(candidate)) {
+    // Guaranteed-small fallback: keep only core flags/health and demo sequence.
+    events = []
+    tickets = []
+    for (const key of Object.keys(links)) delete links[key]
+    followedKeys = []
+    for (const p of providers) seenIds[p] = []
+    candidate = build()
+  }
+  return candidate
+}
+
+export function boundSnapshotForResult(
+  snapshot: AppSnapshot,
+  maxBytes = PANEL_RESULT_MAX_BYTES,
+  maxObjects = PANEL_MAX_OBJECTS
+): AppSnapshot {
+  const fits = (s: AppSnapshot) =>
+    measureStructuredCloneBytes(s, maxBytes) <= maxBytes && countJsonObjects(s, maxObjects) <= maxObjects
+
+  let out: AppSnapshot = { ...snapshot }
+  if (fits(out)) return out
+
+  const markTruncated = (next: AppSnapshot): AppSnapshot => ({
+    ...next,
+    truncated: true,
+    truncatedNotice: next.truncatedNotice || 'Sebagian data dipotong agar sesuai batas ukuran respons Orca.'
+  })
+
+  let events = out.events.map((e) => capEvent(e, 800, 800))
+  let tickets = out.tickets.map((t) => capTicket(t))
+  let recentNotifications = out.recentNotifications.slice(0, 5).map((e) => capEvent(e, 240, 0, true))
+  let links: Record<string, TicketOrcaLink[]> = {}
+  for (const [key, list] of Object.entries(out.links)) {
+    links[clip(key, 80)] = list.map((l) => capLink(l))
+  }
+  out = markTruncated({ ...out, events, tickets, recentNotifications, links })
+  if (fits(out)) return out
+
+  // Shed notification mirror and log snippets first.
+  recentNotifications = []
+  events = events.map((e) => capEvent(e, 400, 0, true))
+  out = markTruncated({ ...out, events, recentNotifications })
+  if (fits(out)) return out
+
+  // Shrink lists incrementally.
+  while (events.length > 0 && !fits(out)) {
+    events = events.slice(0, Math.max(0, Math.floor(events.length * 0.65)))
+    out = markTruncated({ ...out, events })
+  }
+  while (tickets.length > 0 && !fits(out)) {
+    tickets = tickets.slice(0, Math.max(0, Math.floor(tickets.length * 0.65)))
+    out = markTruncated({ ...out, tickets })
+  }
+
+  // Shrink link map.
+  for (const key of Object.keys(links)) {
+    if (links[key].length > 1) links[key] = links[key].slice(-1).map((l) => capLink(l, true))
+  }
+  out = markTruncated({ ...out, links })
+  while (Object.keys(links).length > 0 && !fits(out)) {
+    const keys = Object.keys(links)
+    const drop = Math.max(1, Math.ceil(keys.length * 0.3))
+    for (const key of keys.slice(0, drop)) delete links[key]
+    out = markTruncated({ ...out, links })
+  }
+
+  if (!fits(out)) {
+    // Final fallback: keep flags, settings (bounded), and provider health only.
+    const boundedSettings = Object.fromEntries(
+      Object.entries(out.settings).map(([k, v]) => [k, typeof v === 'string' ? clip(v, 300) : v])
+    ) as AppSnapshot['settings']
+    const boundedProviders = Object.fromEntries(
+      (['kerjan', 'gitlab', 'jenkins'] as ProviderId[]).map((p) => [
+        p,
+        {
+          ...out.providers[p],
+          lastError: out.providers[p].lastError ? clip(out.providers[p].lastError, 260) : null
+        }
+      ])
+    ) as AppSnapshot['providers']
+    out = markTruncated({
+      ...out,
+      settings: boundedSettings,
+      providers: boundedProviders,
+      events: [],
+      tickets: [],
+      links: {},
+      recentNotifications: []
+    })
+  }
+  return out
+}
+
+export function boundNotifyEventsForPost(
+  events: ActivityEvent[],
+  maxBytes = PANEL_POST_MAX_BYTES
+): ActivityEvent[] {
+  const trimmed = events
+    .slice(0, 5)
+    .map((e) => capEvent(e, 200, 0, true))
+  const out: ActivityEvent[] = []
+  for (const ev of trimmed) {
+    out.push(ev)
+    if (measurePanelPostBytes('delivery.notify', { events: out }, maxBytes) > maxBytes) {
+      out.pop()
+      break
+    }
+  }
+  return out
+}
+
+export function boundDestinationsForResult(
+  dest: OrcaDestinations,
+  maxBytes = PANEL_RESULT_MAX_BYTES,
+  maxObjects = PANEL_MAX_OBJECTS
+): OrcaDestinations {
+  const fits = (value: OrcaDestinations) =>
+    measureStructuredCloneBytes(value, maxBytes) <= maxBytes &&
+    countJsonObjects(value, maxObjects) <= maxObjects
+  let bots = dest.bots.slice(0, 300).map((b) => ({
+    id: clip(b.id, 160),
+    name: clip(b.name, 160),
+    agent: clip(b.agent, 80),
+    paused: Boolean(b.paused),
+    specialty: clip(b.specialty, 200),
+    hasHome: Boolean(b.hasHome)
+  }))
+  let agents = dest.agents.slice(0, 200).map((a) => ({ id: clip(a.id, 120), name: clip(a.name, 160) }))
+  let workspaces = dest.workspaces.slice(0, 300).map((w) => ({
+    id: clip(w.id, 160),
+    name: clip(w.name, 160),
+    kind: w.kind === 'folder' ? ('folder' as const) : ('worktree' as const),
+    hostId: clip(w.hostId || 'local', 160),
+    path: clip(w.path, 500),
+    branch: w.branch ? clip(w.branch, 200) : null
+  }))
+  let notes = dest.capabilities.notes.slice(0, 20).map((n) => clip(n, 300))
+  let warnings = dest.warnings.slice(0, 50).map((w) => clip(w, 300))
+  const build = (): OrcaDestinations => ({
+    bots,
+    agents,
+    workspaces,
+    capabilities: { ...dest.capabilities, notes },
+    warnings
+  })
+  let out = build()
+  while (!fits(out)) {
+    if (workspaces.length > 0) workspaces = workspaces.slice(0, Math.floor(workspaces.length / 2))
+    else if (bots.length > 0) bots = bots.slice(0, Math.floor(bots.length / 2))
+    else if (agents.length > 0) agents = agents.slice(0, Math.floor(agents.length / 2))
+    else if (warnings.length > 0) warnings = warnings.slice(0, Math.floor(warnings.length / 2))
+    else if (notes.length > 0) notes = notes.slice(0, Math.floor(notes.length / 2))
+    else break
+    out = build()
+  }
+  return out
+}
+
+export function boundBotChatsForResult<
+  T extends {
+    ok: boolean
+    chats: OrcaBotChatSummary[]
+    reason?: string
+    canCreateNew: boolean
+    newChatReason?: string
+  }
+>(result: T, maxBytes = PANEL_RESULT_MAX_BYTES, maxObjects = PANEL_MAX_OBJECTS): T {
+  const fits = (value: T) =>
+    measureStructuredCloneBytes(value, maxBytes) <= maxBytes &&
+    countJsonObjects(value, maxObjects) <= maxObjects
+  let chats = result.chats.slice(0, 300).map((c) => ({
+    id: clip(c.id, 200),
+    title: clip(c.title, 200),
+    lastActivityAt: typeof c.lastActivityAt === 'number' ? c.lastActivityAt : 0,
+    home: Boolean(c.home),
+    closed: Boolean(c.closed),
+    lastAsked: c.lastAsked ? clip(c.lastAsked, 160) : undefined
+  }))
+  let reason = result.reason ? clip(result.reason, 500) : undefined
+  let newChatReason = result.newChatReason ? clip(result.newChatReason, 500) : undefined
+  const build = (): T =>
+    ({ ...result, chats, reason, newChatReason }) as T
+  let out = build()
+  while (!fits(out) && chats.length > 0) {
+    chats = chats.slice(0, Math.floor(chats.length / 2))
+    out = build()
+  }
+  if (!fits(out)) {
+    reason = undefined
+    newChatReason = undefined
+    out = build()
+  }
+  if (!fits(out)) {
+    chats = []
+    out = build()
+  }
+  return out
 }

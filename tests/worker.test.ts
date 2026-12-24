@@ -1,7 +1,26 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import * as workerModule from '../src/worker'
-import type { AppSnapshot, SecretSaveResult, SendToOrcaResult, SettingsUpdateResult } from '../src/protocol'
+import { mergeTicketLink } from '../src/worker'
+import type {
+  ActivityEvent,
+  AppSnapshot,
+  OrcaDestinations,
+  SecretSaveResult,
+  SendToOrcaResult,
+  SettingsUpdateResult,
+  TicketOrcaLink
+} from '../src/protocol'
+import {
+  DEMO_STORAGE_KEY,
+  LIVE_STORAGE_KEY,
+  createEmptyModeState,
+  countJsonObjects,
+  measureJsonBytes,
+  measurePanelPostBytes,
+  measureStructuredCloneBytes,
+  PANEL_RESULT_MAX_BYTES
+} from '../src/core/store'
 import { mountTestWorker } from './helpers/mockWorker'
 
 describe('worker integration', () => {
@@ -115,5 +134,226 @@ describe('worker integration', () => {
     assert.equal(liveState.links['DEMO-101'], undefined)
 
     await worker.deactivate()
+  })
+
+  test('persists live state across worker restart and bounds huge UTF-8 data under host caps', async () => {
+    const seeded = createEmptyModeState()
+    const huge = '😀é data besar '.repeat(3_000)
+    seeded.events = Array.from({ length: 70 }, (_, i): ActivityEvent => ({
+      id: `big-e-${i}`,
+      provider: 'kerjan',
+      ticketKey: `DEMO-${(i % 20) + 100}`,
+      kind: 'comment',
+      title: `Judul ${i} ${'é'.repeat(500)}`,
+      author: `Penulis ${i}`,
+      subtitle: 'Sub',
+      body: huge,
+      logSnippet: huge,
+      repo: `team/repo-${i % 3}`,
+      timestamp: 10_000 - i,
+      unread: i % 2 === 0,
+      correlation: { status: 'cocok', reason: huge, matchedBy: ['key'] }
+    }))
+    seeded.tickets = Array.from({ length: 40 }, (_, i) => ({
+      key: `DEMO-${i + 100}`,
+      title: `Tiket ${i} ${huge.slice(0, 1200)}`,
+      state: 'Dikerjakan',
+      tone: 'blue' as const,
+      repo: `team/repo-${i % 3}`,
+      follow: false,
+      correlation: { status: 'cocok', reason: huge, matchedBy: ['key'] },
+      updatedAt: 10_000 - i
+    }))
+    for (let i = 0; i < 30; i++) {
+      seeded.links[`DEMO-${i + 100}`] = Array.from({ length: 8 }, (_, k): TicketOrcaLink => ({
+        id: `big-link-${i}-${k}`,
+        ticketKey: `DEMO-${i + 100}`,
+        kind: 'bot',
+        targetId: 'bot',
+        targetName: `Bot ${i} ${'é'.repeat(300)}`,
+        chatId: `chat-${k}`,
+        chatTitle: 'Chat',
+        messageId: `msg-${k}-${'m'.repeat(300)}`,
+        recipients: [`bot:${'r'.repeat(300)}`],
+        targetConfirmed: true,
+        linkedAt: 1
+      }))
+    }
+
+    const worker = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      storage: { [LIVE_STORAGE_KEY]: seeded }
+    })
+
+    const snap = await worker.request<AppSnapshot>('delivery.getState')
+    assert.ok(measureStructuredCloneBytes(snap) <= PANEL_RESULT_MAX_BYTES)
+    assert.ok(measureStructuredCloneBytes(snap) <= 1024 * 1024)
+    assert.ok(countJsonObjects(snap) <= 10_000)
+
+    await worker.request('delivery.markAllRead')
+    await worker.request('delivery.toggleFollow', { ticketKey: 'DEMO-100' })
+    const intervalSnap = await worker.request<AppSnapshot>('delivery.setInterval', { intervalSec: 30 })
+    assert.equal(intervalSnap.settings.pollIntervalSec, 30)
+
+    for (const post of worker.posts) {
+      assert.ok(measurePanelPostBytes(post.event, post.payload) <= 256 * 1024)
+      if (post.event === 'delivery.changed') {
+        assert.ok(measurePanelPostBytes(post.event, post.payload) < 2 * 1024)
+      }
+    }
+    const stored = worker.data().storage[LIVE_STORAGE_KEY] as Record<string, unknown>
+    assert.ok(measureJsonBytes(stored) <= 220 * 1024)
+    assert.ok(measureJsonBytes(stored) <= 256 * 1024)
+    assert.equal((stored.events as unknown[]).length <= 200, true)
+    assert.deepEqual(worker.refusals, [])
+
+    const saved = worker.data()
+    await worker.deactivate()
+
+    // Restart with the persisted storage/settings/secrets: state must survive.
+    const restarted = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      storage: saved.storage,
+      settings: saved.settings,
+      secrets: saved.secrets
+    })
+    const after = await restarted.request<AppSnapshot>('delivery.getState')
+    assert.equal(after.settings.pollIntervalSec, 30)
+    assert.equal(after.unreadCount, 0)
+    assert.equal(after.events.every((e) => e.unread === false), true)
+    assert.equal(after.tickets.find((t) => t.key === 'DEMO-100')?.follow, true)
+    assert.deepEqual(restarted.refusals, [])
+    await restarted.deactivate()
+  })
+
+  test('continues demo event sequence after worker restart without duplicating earlier events', async () => {
+    const first = await mountTestWorker(workerModule, { secretProtection: 'os-keyring' })
+    await first.request('delivery.updateSettings', { demoMode: true })
+    const s1 = await first.request<AppSnapshot>('delivery.pollNow')
+    assert.equal(s1.events.filter((e) => e.id === 'demo:kerjan:DEMO-101:c2').length, 1)
+    const data = first.data()
+    assert.equal((data.storage[DEMO_STORAGE_KEY] as { demoSeq?: number }).demoSeq, 1)
+    await first.deactivate()
+
+    const second = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      storage: data.storage,
+      settings: data.settings,
+      secrets: data.secrets
+    })
+    const s2 = await second.request<AppSnapshot>('delivery.pollNow')
+    assert.equal(s2.mode, 'demo')
+    assert.equal(s2.events.filter((e) => e.id === 'demo:kerjan:DEMO-101:c2').length, 1)
+    assert.equal(s2.events.filter((e) => e.id === 'demo:gitlab:57:approved').length, 1)
+    assert.equal((second.data().storage[DEMO_STORAGE_KEY] as { demoSeq?: number }).demoSeq, 2)
+    await second.deactivate()
+  })
+
+  test('demo destinations are synthetic only and never call real workspace/agent APIs', async () => {
+    const worker = await mountTestWorker(workerModule, { secretProtection: 'os-keyring' })
+    await worker.request('delivery.updateSettings', { demoMode: true })
+
+    const dest = await worker.request<OrcaDestinations>('delivery.listDestinations')
+    assert.ok(dest.bots.length > 0)
+    assert.ok(dest.bots.every((b) => b.name.includes('Demo')))
+    assert.ok(dest.workspaces.length > 0)
+    assert.ok(dest.workspaces.every((w) => w.hostId === 'demo-local' && w.path.startsWith('/demo/')))
+    assert.ok(dest.capabilities.notes.some((n) => n.includes('sintetis')))
+
+    const chats = await worker.request<{ ok: boolean; chats: Array<{ id: string }> }>('delivery.listBotChats', {
+      botName: 'Bot Demo Review'
+    })
+    assert.equal(chats.ok, true)
+    assert.ok(chats.chats.some((c) => c.id === 'demo-chat-rev-1'))
+
+    const demoSend = await worker.request<SendToOrcaResult>('delivery.sendToOrca', {
+      mode: 'bot',
+      ticketKey: 'DEMO-101',
+      eventId: 'demo:kerjan:DEMO-101:c1',
+      targetId: 'demo-bot-delivery',
+      targetName: 'Bot Demo Delivery',
+      chatMode: 'existing',
+      chatId: 'demo-chat-del-1',
+      subject: 'DEMO-101',
+      message: 'Pesan demo'
+    })
+    assert.equal(demoSend.status, 'demo_simulated')
+
+    assert.equal(worker.callsOf('workspace.list').length, 0)
+    assert.equal(worker.callsOf('agent.launch').length, 0)
+    await worker.deactivate()
+  })
+
+  test('worker coalesces double-click duplicates, caches requestId results, and honors abort', async () => {
+    const worker = await mountTestWorker(workerModule, { secretProtection: 'os-keyring' })
+    await worker.request('delivery.updateSettings', { demoMode: true })
+    const input = {
+      mode: 'bot' as const,
+      ticketKey: 'DEMO-101',
+      eventId: 'demo:kerjan:DEMO-101:c1',
+      targetId: 'demo-bot-delivery',
+      targetName: 'Bot Demo Delivery',
+      chatMode: 'existing' as const,
+      chatId: 'demo-chat-del-1',
+      chatTitle: 'Ekspor CSV DEMO-101',
+      subject: 'DEMO-101',
+      message: 'Pesan demo',
+      demoMode: true,
+      requestId: 'req-dup-1'
+    }
+
+    const [r1, r2] = await Promise.all([
+      worker.request<SendToOrcaResult>('delivery.sendToOrca', input),
+      worker.request<SendToOrcaResult>('delivery.sendToOrca', input)
+    ])
+    assert.equal(r1.ok, true)
+    assert.equal(r1.status, 'demo_simulated')
+    assert.equal(r2.ok, true)
+    assert.equal(r2.link?.id, r1.link?.id)
+    assert.equal(r1.link?.messageId, undefined)
+    let snap = await worker.request<AppSnapshot>('delivery.getState')
+    assert.equal(snap.links['DEMO-101'].length, 1)
+
+    const replay = await worker.request<SendToOrcaResult>('delivery.sendToOrca', input)
+    assert.equal(replay.link?.id, r1.link?.id)
+    snap = await worker.request<AppSnapshot>('delivery.getState')
+    assert.equal(snap.links['DEMO-101'].length, 1)
+
+    const aborted = new AbortController()
+    aborted.abort()
+    const abortedRes = await worker.request<SendToOrcaResult>(
+      'delivery.sendToOrca',
+      { ...input, requestId: 'req-abort-1' },
+      { signal: aborted.signal }
+    )
+    assert.equal(abortedRes.ok, false)
+    assert.equal(abortedRes.link, undefined)
+    snap = await worker.request<AppSnapshot>('delivery.getState')
+    assert.equal(snap.links['DEMO-101'].length, 1)
+    await worker.deactivate()
+  })
+
+  test('mergeTicketLink never merges new links without a receipt messageId', () => {
+    const base: TicketOrcaLink = {
+      id: 'l1',
+      ticketKey: 'DEMO-101',
+      kind: 'bot',
+      targetId: 'bot',
+      targetName: 'Delivery',
+      chatId: 'chat',
+      targetConfirmed: false,
+      linkedAt: 1
+    }
+    const noId2: TicketOrcaLink = { ...base, id: 'l2' }
+    assert.equal(mergeTicketLink([base], noId2).length, 2)
+
+    const withId1: TicketOrcaLink = { ...base, id: 'l3', messageId: 'msg-1', targetConfirmed: true }
+    const withId2: TicketOrcaLink = { ...base, id: 'l4', messageId: 'msg-1', targetConfirmed: true }
+    const merged = mergeTicketLink([withId1], withId2)
+    assert.equal(merged.length, 1)
+    assert.equal(merged[0].id, 'l4')
+
+    const differentId: TicketOrcaLink = { ...base, id: 'l5', messageId: 'msg-2', targetConfirmed: true }
+    assert.equal(mergeTicketLink([withId1], differentId).length, 2)
   })
 })

@@ -20,3 +20,14 @@ Format mengacu pada [Keep a Changelog](https://keepachangelog.com/id-ID/1.1.0/) 
 - Penyimpanan kredensial hanya melalui Orca `secrets:own` dengan pemeriksaan `secrets.protection()`.
 - Redaksi secret, validasi URL HTTPS/origin, pemblokiran redirect lintas origin, serta pengujian sintetis (`npm test`).
 - Dokumentasi konfigurasi dan penggunaan dalam `README.md`.
+
+### Diperbaiki (review)
+- Resolusi CLI Orca aman di Linux (`ORCA_CLI_COMMAND` diutamakan, `orca-ide` sebelum fallback, menolak GNOME Orca) dan cache hasil probe agar panel di bawah batas 30 detik.
+- Batas byte UTF-8 storage/panel post 256 KiB (termasuk overhead), hasil panel 1 MiB/10k objek, sinyal perubahan ringan, persistensi restart, serta pengujian data besar.
+- Streaming HTTP terbatas dan ring buffer 64 KiB ekor log Jenkins (dengan/tanpa `Content-Length`) dengan redaksi sebelum dipakai.
+- Pencegahan double-click/duplikasi kirim, penghormatan abort/deadline, hasil timeout tidak pasti tanpa retry otomatis.
+- Korelasi key tiket case-insensitive, path repo bernamespace, tanpa menebak korelasi ambigu.
+- Handshake MCP Kerjan (`initialize`, `notifications/initialized`, session/versi, SSE multiline) dan `get_ticket` hanya key.
+- Receipt CLI nyata (`messageId`/`recipients`), pemisahan sukses vs bukti ID, tautan baru tanpa ID tidak digabung.
+- Pilihan Home, agent, dan workspace eksplisit (host/path/branch di dropdown & pratinjau), abaikan respons chat usang, demo hanya tujuan sintetis, dan kelanjutan urutan event demo setelah restart.
+- Tes regresi tambahan termasuk interaksi panel di mock Chromium headless.

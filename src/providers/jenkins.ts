@@ -250,15 +250,19 @@ export async function fetchJenkins(options: JenkinsProviderOptions): Promise<Pro
       (build.result === 'FAILURE' || build.result === 'UNSTABLE')
     ) {
       try {
+        // M3: Stream large console logs through fixed 64 KiB tail ring buffer (with or without Content-Length),
+        // then redact secrets strictly before selecting lines or returning snippets.
         const logRes = await safeFetchText(`${buildUrl}/consoleText`, {
           headers: { ...headers, Accept: 'text/plain' },
           expectedOrigin: urlCheck.origin!,
           timeoutMs: options.timeoutMs ?? 8_000,
           maxBytes: 64 * 1024,
+          readMode: 'tail',
           extraSecrets,
           fetchImpl: options.fetchImpl
         })
-        const snippet = extractLogTail(logRes.text, 16, 1400, extraSecrets)
+        const redactedTail = redactSecrets(logRes.text, extraSecrets)
+        const snippet = extractLogTail(redactedTail, 16, 1400, extraSecrets)
         if (snippet) logSnippet = snippet
       } catch {
         // Optional console tail; never fail the whole build event

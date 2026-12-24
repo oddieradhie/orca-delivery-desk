@@ -100,8 +100,14 @@ export interface TicketOrcaLink {
   targetName: string
   chatId?: string
   chatTitle?: string
+  messageId?: string
+  recipients?: string[]
+  targetConfirmed?: boolean
   workspaceId?: string
   workspaceName?: string
+  workspaceHost?: string
+  workspacePath?: string
+  workspaceBranch?: string | null
   linkedAt: number
 }
 
@@ -163,6 +169,7 @@ export interface AppSnapshot {
   versionLabel: string
   brand: string
   mode: 'live' | 'demo'
+  revision: number
   settings: DeliverySettings
   paused: boolean
   polling: boolean
@@ -175,6 +182,16 @@ export interface AppSnapshot {
   providers: Record<ProviderId, ProviderHealth>
   secretStatus: SecretStatus
   recentNotifications: ActivityEvent[]
+  truncated?: boolean
+  truncatedNotice?: string
+}
+
+export interface StateChangedSignal {
+  mode: 'live' | 'demo'
+  revision: number
+  unreadCount: number
+  lastPollAt: number | null
+  polling: boolean
 }
 
 export interface ProviderFetchResult {
@@ -209,6 +226,7 @@ export interface OrcaWorkspaceSummary {
   id: string
   name: string
   kind: 'worktree' | 'folder'
+  hostId: string
   path: string
   branch: string | null
 }
@@ -243,19 +261,28 @@ export interface SendToOrcaInput {
   targetName: string
   chatId?: string
   chatMode?: 'existing' | 'new' | 'home'
+  confirmHome?: boolean
   chatTitle?: string
   workspaceId?: string
   workspaceName?: string
+  workspaceHost?: string
+  workspacePath?: string
+  workspaceBranch?: string | null
   subject: string
   message: string
   demoMode?: boolean
+  requestId?: string
 }
 
 export interface SendToOrcaResult {
   ok: boolean
   status: 'sent' | 'unsupported' | 'failed' | 'demo_simulated'
+  uncertain?: boolean
   reason?: string
   copyPrompt: string
+  messageId?: string
+  recipients?: string[]
+  targetConfirmed?: boolean
   link?: TicketOrcaLink
 }
 
@@ -300,6 +327,7 @@ declare module 'orca' {
 
   interface PluginPanelEvents {
     'delivery.state': AppSnapshot
+    'delivery.changed': StateChangedSignal
     'delivery.notify': { events: ActivityEvent[] }
   }
 }

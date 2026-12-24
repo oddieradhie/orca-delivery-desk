@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { correlateData, extractTicketKeys, normalizeRepoName, shaMatches } from '../src/core/correlate'
+import {
+  compareRepos,
+  correlateData,
+  extractTicketKeys,
+  normalizeRepoName,
+  normalizeRepoPath,
+  repoMatches,
+  shaMatches
+} from '../src/core/correlate'
 
 describe('correlation engine', () => {
   test('extracts ticket keys while skipping technical prefixes', () => {
@@ -114,5 +122,111 @@ describe('correlation engine', () => {
     const unl = res.events.find((e) => e.id === 'unl1')
     assert.equal(unl?.ticketKey, null)
     assert.equal(unl?.correlation.status, 'belum_terhubung')
+  })
+
+  test('normalizes ticket keys case-insensitively to UPPERCASE across tickets and events', () => {
+    assert.deepEqual(extractTicketKeys('perbaiki demo-101 dan App-42'), ['DEMO-101', 'APP-42'])
+    const res = correlateData({
+      rawTickets: [
+        { key: 'demo-101', title: 'Ekspor', state: 'Open', tone: 'blue', repo: 'team-a/api', updatedAt: 100 }
+      ],
+      rawEvents: [
+        {
+          id: 'lower', provider: 'kerjan', ticketKey: 'demo-101', kind: 'comment',
+          title: 'Komentar', author: 'Sari', subtitle: 's', body: 'cek', repo: 'team-a/api', timestamp: 120
+        },
+        {
+          id: 'gl', provider: 'gitlab', ticketKey: null, kind: 'mr',
+          title: 'demo-101 MR', author: 'Budi', subtitle: 'team-a/api', body: 'MR',
+          repo: 'team-a/api', sha: 'a1b2c3d4e5f6', mrIid: 9, timestamp: 130
+        }
+      ],
+      followedKeys: new Set(['DEMO-101']),
+      existingUnreadById: new Map(),
+      baselineDone: new Set()
+    })
+    const ticket = res.tickets.find((t) => t.key === 'DEMO-101')
+    assert.ok(ticket)
+    assert.equal(ticket.follow, true)
+    assert.equal(res.events.find((e) => e.id === 'lower')?.ticketKey, 'DEMO-101')
+    assert.equal(res.events.find((e) => e.id === 'gl')?.ticketKey, 'DEMO-101')
+    assert.equal(res.events.find((e) => e.id === 'gl')?.correlation.status, 'cocok')
+  })
+
+  test('distinguishes namespaced repo paths and refuses to guess ambiguous bare repo names', () => {
+    assert.equal(normalizeRepoPath('https://gitlab.example.invalid/team-a/api.git?foo=1'), 'team-a/api')
+    assert.equal(normalizeRepoName('git@gitlab.example.invalid:team-a/api.git'), 'api')
+    assert.equal(compareRepos('team-a/api', 'team-b/api'), 'mismatch')
+    assert.equal(repoMatches('team-a/api', 'team-b/api'), false)
+    assert.equal(compareRepos('api', 'team-a/api', new Set(['team-a/api'])), 'match')
+    assert.equal(compareRepos('api', 'team-a/api', new Set(['team-a/api', 'team-b/api'])), 'ambiguous')
+
+    const res = correlateData({
+      rawTickets: [
+        { key: 'DEMO-201', title: 'Bare repo', state: 'Open', tone: 'blue', repo: 'api', updatedAt: 100 },
+        { key: 'DEMO-202', title: 'Team A', state: 'Open', tone: 'blue', repo: 'team-a/api', updatedAt: 100 },
+        { key: 'DEMO-203', title: 'Team B', state: 'Open', tone: 'blue', repo: 'team-b/api', updatedAt: 100 }
+      ],
+      rawEvents: [
+        {
+          id: 'ns-mismatch', provider: 'gitlab', ticketKey: 'DEMO-202', kind: 'mr',
+          title: 'MR beda namespace', author: 'Budi', subtitle: 'team-b/api', body: 'MR',
+          repo: 'team-b/api', sha: '1111111aaaa', mrIid: 22, timestamp: 200
+        },
+        {
+          id: 'ambiguous-repo', provider: 'gitlab', ticketKey: 'DEMO-201', kind: 'mr',
+          title: 'MR ambigu', author: 'Budi', subtitle: 'team-a/api', body: 'MR',
+          repo: 'team-a/api', sha: '2222222bbbb', mrIid: 23, timestamp: 210
+        },
+        {
+          id: 'sha-mismatch', provider: 'jenkins', ticketKey: null, kind: 'build',
+          title: 'Build #4', author: 'ci', subtitle: 'team-b/api', body: 'build',
+          repo: 'team-b/api', sha: '3333333cccc', buildNumber: 4, timestamp: 220
+        }
+      ],
+      followedKeys: new Set(),
+      existingUnreadById: new Map(),
+      baselineDone: new Set()
+    })
+
+    const mismatch = res.events.find((e) => e.id === 'ns-mismatch')
+    assert.equal(mismatch?.correlation.status, 'tidak_cocok')
+    assert.ok(mismatch?.correlation.reason.includes('team-a/api'))
+    assert.ok(mismatch?.correlation.reason.includes('team-b/api'))
+    assert.equal(res.tickets.find((t) => t.key === 'DEMO-202')?.correlation.status, 'tidak_cocok')
+
+    const ambiguous = res.events.find((e) => e.id === 'ambiguous-repo')
+    assert.equal(ambiguous?.correlation.status, 'ambigu')
+    assert.ok(ambiguous?.correlation.reason.includes('ambigu'))
+    assert.equal(res.tickets.find((t) => t.key === 'DEMO-201')?.correlation.status, 'ambigu')
+
+    const shaMismatch = res.events.find((e) => e.id === 'sha-mismatch')
+    assert.equal(shaMismatch?.correlation.status, 'belum_terhubung')
+  })
+
+  test('does not guess repo correlation on SHA-only matching when namespaces conflict', () => {
+    const res = correlateData({
+      rawTickets: [
+        { key: 'DEMO-301', title: 'Team A', state: 'Open', tone: 'blue', repo: 'team-a/api', updatedAt: 100 }
+      ],
+      rawEvents: [
+        {
+          id: 'mr', provider: 'gitlab', ticketKey: 'DEMO-301', kind: 'mr',
+          title: 'DEMO-301 MR', author: 'Budi', subtitle: 'team-a/api', body: 'MR',
+          repo: 'team-a/api', sha: 'abcdef123456', mrIid: 30, timestamp: 200
+        },
+        {
+          id: 'build', provider: 'jenkins', ticketKey: null, kind: 'build',
+          title: 'Build #30', author: 'ci', subtitle: 'team-b/api', body: 'build',
+          repo: 'team-b/api', sha: 'abcdef123456', buildNumber: 30, timestamp: 210
+        }
+      ],
+      followedKeys: new Set(),
+      existingUnreadById: new Map(),
+      baselineDone: new Set()
+    })
+    const build = res.events.find((e) => e.id === 'build')
+    assert.equal(build?.correlation.status, 'tidak_cocok')
+    assert.ok(build?.correlation.reason.includes('team-b/api'))
   })
 })

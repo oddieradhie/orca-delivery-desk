@@ -1,4 +1,12 @@
-import type { ActivityEvent, ProviderHealth, ProviderId, TicketOrcaLink, TicketRecord } from '../protocol'
+import type {
+  ActivityEvent,
+  OrcaBotChatSummary,
+  OrcaDestinations,
+  ProviderHealth,
+  ProviderId,
+  TicketOrcaLink,
+  TicketRecord
+} from '../protocol'
 
 const MINUTE = 60_000
 
@@ -294,4 +302,64 @@ export function createDemoFollowUpEvent(seq: number, now = Date.now()): Activity
     }
   }
   return null
+}
+
+// L7: Synthetic-only destinations for Demo mode — never read real host bots, agents, or workspaces.
+export function createDemoDestinations(): OrcaDestinations {
+  return {
+    bots: [
+      { id: 'demo-bot-delivery', name: 'Bot Demo Delivery', agent: 'demo-agent', paused: false, specialty: 'Bot sintetis untuk pratinjau demo', hasHome: true },
+      { id: 'demo-bot-review', name: 'Bot Demo Review', agent: 'demo-agent', paused: false, specialty: 'Bot sintetis review demo', hasHome: true }
+    ],
+    agents: [
+      { id: 'demo-agent-a', name: 'Agent Demo Alpha' },
+      { id: 'demo-agent-b', name: 'Agent Demo Beta' }
+    ],
+    workspaces: [
+      { id: 'demo-ws-1', name: 'layanan-laporan', kind: 'worktree', hostId: 'demo-local', path: '/demo/layanan-laporan', branch: 'main' },
+      { id: 'demo-ws-2', name: 'aplikasi-web', kind: 'worktree', hostId: 'demo-local', path: '/demo/aplikasi-web', branch: 'development' }
+    ],
+    capabilities: {
+      orcaVersion: 'demo',
+      botListAvailable: true,
+      botChatsAvailable: true,
+      botChatsNewAvailable: false,
+      orchestrationSendAvailable: false,
+      sendNewChatRequiresSenderIdentity: true,
+      hasSenderIdentity: false,
+      workspaceListAvailable: true,
+      agentLaunchAvailable: false,
+      agentInstalledAvailable: true,
+      notes: ['Mode demo aktif: daftar tujuan bersifat sintetis dan tidak membaca metadata host asli.']
+    },
+    warnings: []
+  }
+}
+
+export function createDemoBotChats(botName: string, now = Date.now()): {
+  ok: boolean
+  chats: OrcaBotChatSummary[]
+  canCreateNew: boolean
+  newChatReason: string
+} {
+  if (botName === 'Bot Demo Review') {
+    return {
+      ok: true,
+      chats: [
+        { id: 'demo-chat-rev-1', title: 'Review DEMO-102', lastActivityAt: now - 5 * MINUTE, home: false, closed: false },
+        { id: 'demo-chat-rev-home', title: 'Home Chat', lastActivityAt: now - 60 * MINUTE, home: true, closed: false }
+      ],
+      canCreateNew: false,
+      newChatReason: 'Mode demo: pembuatan chat baru hanya disimulasikan secara lokal.'
+    }
+  }
+  return {
+    ok: true,
+    chats: [
+      { id: 'demo-chat-del-1', title: 'Ekspor CSV DEMO-101', lastActivityAt: now - 3 * MINUTE, home: false, closed: false },
+      { id: 'demo-chat-del-home', title: 'Home Chat', lastActivityAt: now - 90 * MINUTE, home: true, closed: false }
+    ],
+    canCreateNew: false,
+    newChatReason: 'Mode demo: pembuatan chat baru hanya disimulasikan secara lokal.'
+  }
 }

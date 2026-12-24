@@ -1,0 +1,656 @@
+import assert from 'node:assert/strict'
+import { spawn, type ChildProcess } from 'node:child_process'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { createServer, type Server } from 'node:http'
+import { homedir, tmpdir } from 'node:os'
+import { extname, join, resolve } from 'node:path'
+import { after, before, describe, test } from 'node:test'
+import { DEFAULT_SETTINGS, type AppSnapshot, type OrcaDestinations } from '../src/protocol'
+
+const ROOT = resolve(import.meta.dirname ?? '.', '..')
+
+function findChromeHeadlessShell(): string | null {
+  const fromEnv = process.env.CHROME_HEADLESS_SHELL || process.env.CHROME_PATH
+  if (fromEnv && existsSync(fromEnv)) return fromEnv
+  const cache = join(homedir(), '.cache', 'ms-playwright')
+  if (!existsSync(cache)) return null
+  for (const entry of readdirSync(cache)) {
+    if (!entry.startsWith('chromium_headless_shell-')) continue
+    const bin = join(cache, entry, 'chrome-headless-shell-linux64', 'chrome-headless-shell')
+    if (existsSync(bin)) return bin
+  }
+  return null
+}
+
+const CHROME = findChromeHeadlessShell()
+
+class CdpClient {
+  private ws: WebSocket
+  private nextId = 1
+  private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>()
+
+  constructor(url: string) {
+    this.ws = new WebSocket(url)
+    this.ws.addEventListener('message', (event) => {
+      const msg = JSON.parse(String(event.data)) as {
+        id?: number
+        result?: unknown
+        error?: { message?: string }
+      }
+      if (typeof msg.id !== 'number') return
+      const entry = this.pending.get(msg.id)
+      if (!entry) return
+      this.pending.delete(msg.id)
+      if (msg.error) entry.reject(new Error(msg.error.message ?? 'CDP error'))
+      else entry.resolve(msg.result)
+    })
+  }
+
+  connect(): Promise<void> {
+    return new Promise((resolvePromise, reject) => {
+      if (this.ws.readyState === WebSocket.OPEN) {
+        resolvePromise()
+        return
+      }
+      this.ws.addEventListener('open', () => resolvePromise(), { once: true })
+      this.ws.addEventListener('error', () => reject(new Error('CDP websocket error')), { once: true })
+    })
+  }
+
+  send<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+    const id = this.nextId++
+    return new Promise<T>((resolvePromise, reject) => {
+      this.pending.set(id, {
+        resolve: (v) => resolvePromise(v as T),
+        reject
+      })
+      this.ws.send(JSON.stringify({ id, method, params }))
+    })
+  }
+
+  async evaluate<T = unknown>(expression: string): Promise<T> {
+    const res = await this.send<{
+      result?: { value?: T }
+      exceptionDetails?: { text?: string; exception?: { description?: string } }
+    }>('Runtime.evaluate', {
+      expression,
+      awaitPromise: true,
+      returnByValue: true
+    })
+    if (res.exceptionDetails) {
+      throw new Error(
+        res.exceptionDetails.exception?.description ??
+          res.exceptionDetails.text ??
+          'Runtime.evaluate failed'
+      )
+    }
+    return res.result?.value as T
+  }
+
+  close(): void {
+    try {
+      this.ws.close()
+    } catch {
+      // ignore
+    }
+  }
+}
+
+interface PageHandle {
+  cdp: CdpClient
+  evaluate<T = unknown>(expression: string): Promise<T>
+  close(): Promise<void>
+}
+
+function makeSnapshot(overrides: Partial<AppSnapshot> = {}): AppSnapshot {
+  const now = 1_700_000_000_000
+  const event = {
+    id: 'demo:kerjan:DEMO-101:c1',
+    provider: 'kerjan' as const,
+    ticketKey: 'DEMO-101',
+    kind: 'comment' as const,
+    title: 'Komentar baru',
+    author: 'Sari',
+    subtitle: 'Sari · Ekspor CSV',
+    body: 'Bisakah kolom tanggal memakai zona waktu lokal?',
+    url: 'https://kerjan.example.invalid/tickets/DEMO-101',
+    repo: 'layanan-laporan',
+    timestamp: now,
+    unread: true,
+    correlation: { status: 'cocok' as const, reason: 'Terhubung melalui key.', matchedBy: ['key' as const] }
+  }
+  const ticket = {
+    key: 'DEMO-101',
+    title: 'Ekspor CSV',
+    state: 'Dikerjakan',
+    tone: 'blue' as const,
+    repo: 'layanan-laporan',
+    url: 'https://kerjan.example.invalid/tickets/DEMO-101',
+    follow: true,
+    correlation: { status: 'cocok' as const, reason: 'Terhubung melalui key.', matchedBy: ['key' as const] },
+    updatedAt: now
+  }
+  return {
+    version: '0.1.0',
+    versionLabel: 'v0.1.0',
+    brand: 'Delivery Desk',
+    mode: 'live',
+    revision: 1,
+    settings: { ...DEFAULT_SETTINGS },
+    paused: false,
+    polling: false,
+    nextPollAt: null,
+    lastPollAt: now,
+    unreadCount: 1,
+    events: [event],
+    tickets: [ticket],
+    links: {},
+    providers: {
+      kerjan: {
+        provider: 'kerjan',
+        state: 'ok',
+        lastAttemptAt: now,
+        lastSuccessAt: now,
+        nextRetryAt: null,
+        consecutiveErrors: 0,
+        lastError: null,
+        baselineDone: true,
+        itemCount: 1
+      },
+      gitlab: {
+        provider: 'gitlab',
+        state: 'disabled',
+        lastAttemptAt: null,
+        lastSuccessAt: null,
+        nextRetryAt: null,
+        consecutiveErrors: 0,
+        lastError: null,
+        baselineDone: false,
+        itemCount: 0
+      },
+      jenkins: {
+        provider: 'jenkins',
+        state: 'disabled',
+        lastAttemptAt: null,
+        lastSuccessAt: null,
+        nextRetryAt: null,
+        consecutiveErrors: 0,
+        lastError: null,
+        baselineDone: false,
+        itemCount: 0
+      }
+    },
+    secretStatus: { protection: 'os-keyring', configured: { kerjan: true, gitlab: false, jenkins: false } },
+    recentNotifications: [],
+    ...overrides
+  }
+}
+
+const DESTINATIONS: OrcaDestinations = {
+  bots: [
+    { id: 'bot-1', name: 'Delivery', agent: 'codex', paused: false, specialty: 'Tiket', hasHome: true },
+    { id: 'bot-2', name: 'Bot B', agent: 'codex', paused: false, specialty: 'Review', hasHome: true }
+  ],
+  agents: [
+    { id: 'codex', name: 'Codex' },
+    { id: 'opencode', name: 'OpenCode' }
+  ],
+  workspaces: [
+    {
+      id: 'ws-1',
+      name: 'layanan-api',
+      kind: 'worktree',
+      hostId: 'ssh:dev',
+      path: '/srv/layanan-api',
+      branch: 'feature/x'
+    }
+  ],
+  capabilities: {
+    orcaVersion: '1.4.316',
+    botListAvailable: true,
+    botChatsAvailable: true,
+    botChatsNewAvailable: false,
+    orchestrationSendAvailable: true,
+    sendNewChatRequiresSenderIdentity: true,
+    hasSenderIdentity: true,
+    workspaceListAvailable: true,
+    agentLaunchAvailable: true,
+    agentInstalledAvailable: true,
+    notes: []
+  },
+  warnings: []
+}
+
+function makeInjection(snapshot: AppSnapshot, scenarioJs: string): string {
+  return `
+window.__calls = [];
+window.__handlers = {};
+window.__handlers['delivery.getState'] = async function () { return window.__snapshot; };
+window.__snapshot = ${JSON.stringify(snapshot)};
+window.orca = {
+  api: { major: 1, minor: 10 },
+  on: function () { return { dispose: function () {} }; },
+  plugin: {
+    request: async function (name, input, options) {
+      window.__calls.push({
+        name: name,
+        input: input === undefined ? null : JSON.parse(JSON.stringify(input)),
+        timeoutMs: options && typeof options.timeoutMs === 'number' ? options.timeoutMs : null,
+        hasSignal: Boolean(options && options.signal),
+        signalAborted: options && options.signal ? Boolean(options.signal.aborted) : null
+      });
+      if (window.__handlers[name]) return await window.__handlers[name](input, options);
+      if (name === 'delivery.getState') return window.__snapshot;
+      return null;
+    },
+    on: function () { return { dispose: function () {} }; }
+  },
+  shell: { openExternal: async function () { return { opened: true }; } }
+};
+${scenarioJs}
+`
+}
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+
+async function waitFor<T>(page: PageHandle, expression: string, timeoutMs = 4_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs
+  let lastError: unknown = null
+  while (Date.now() < deadline) {
+    try {
+      const value = await page.evaluate<T>(expression)
+      if (value) return value
+    } catch (err) {
+      lastError = err
+    }
+    await sleep(25)
+  }
+  throw new Error(`waitFor timed out: ${expression}${lastError ? ` (${String(lastError)})` : ''}`)
+}
+
+async function click(page: PageHandle, selector: string): Promise<void> {
+  await page.evaluate(`(() => {
+    const el = document.querySelector(${JSON.stringify(selector)});
+    if (!el) throw new Error('missing selector: ' + ${JSON.stringify(selector)});
+    if (el.disabled) throw new Error('disabled selector: ' + ${JSON.stringify(selector)});
+    el.click();
+  })()`)
+}
+
+async function selectValue(page: PageHandle, id: string, value: string): Promise<void> {
+  await page.evaluate(`(() => {
+    const el = document.getElementById(${JSON.stringify(id)});
+    if (!el) throw new Error('missing select: ' + ${JSON.stringify(id)});
+    el.value = ${JSON.stringify(value)};
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`)
+}
+
+async function isDisabled(page: PageHandle, selector: string): Promise<boolean> {
+  return Boolean(
+    await page.evaluate(`(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      return el ? Boolean(el.disabled) : null;
+    })()`)
+  )
+}
+
+describe('panel interactions in mock headless Chromium', { skip: CHROME ? false : 'chrome-headless-shell not found' }, () => {
+  let chromeProc: ChildProcess | null = null
+  let debugPort = 0
+  let profileDir = ''
+  let staticServer: Server | null = null
+  let panelUrl = ''
+  let chromeStderr = ''
+
+  before(async () => {
+    staticServer = createServer((req, res) => {
+      const urlPath = decodeURIComponent(String(req.url ?? '/').split('?')[0])
+      const target = resolve(ROOT, '.' + urlPath)
+      if (!target.startsWith(ROOT) || !existsSync(target)) {
+        res.writeHead(404)
+        res.end('not found')
+        return
+      }
+      const ext = extname(target)
+      const type =
+        ext === '.html' ? 'text/html; charset=utf-8' : ext === '.js' ? 'text/javascript; charset=utf-8' : ext === '.css' ? 'text/css; charset=utf-8' : 'application/octet-stream'
+      res.writeHead(200, { 'Content-Type': type })
+      res.end(readFileSync(target))
+    })
+    await new Promise<void>((r) => staticServer!.listen(0, '127.0.0.1', r))
+    const addr = staticServer.address() as { port: number }
+    panelUrl = `http://127.0.0.1:${addr.port}/src/panel/index.html`
+
+    const freePort = await new Promise<number>((r) => {
+      const tmp = createServer()
+      tmp.listen(0, '127.0.0.1', () => {
+        const p = (tmp.address() as { port: number }).port
+        tmp.close(() => r(p))
+      })
+    })
+    debugPort = freePort
+    profileDir = mkdtempSync(join(tmpdir(), 'delivery-desk-chrome-'))
+    chromeProc = spawn(
+      CHROME!,
+      [
+        '--headless',
+        '--no-sandbox',
+        '--disable-gpu',
+        '--disable-dev-shm-usage',
+        `--remote-debugging-port=${debugPort}`,
+        `--user-data-dir=${profileDir}`,
+        'about:blank'
+      ],
+      { stdio: ['ignore', 'ignore', 'pipe'] }
+    )
+    chromeProc.stderr?.on('data', (chunk) => {
+      chromeStderr += String(chunk)
+    })
+    const deadline = Date.now() + 10_000
+    while (Date.now() < deadline) {
+      try {
+        const res = await fetch(`http://127.0.0.1:${debugPort}/json/version`)
+        if (res.ok) return
+      } catch {
+        // not ready yet
+      }
+      await sleep(50)
+    }
+    throw new Error('chrome-headless-shell did not start: ' + chromeStderr.slice(0, 500))
+  })
+
+  after(async () => {
+    if (chromeProc) {
+      chromeProc.kill('SIGTERM')
+      await sleep(100)
+      if (!chromeProc.killed) chromeProc.kill('SIGKILL')
+    }
+    if (staticServer) await new Promise<void>((r) => staticServer!.close(() => r()))
+    if (profileDir) rmSync(profileDir, { recursive: true, force: true })
+  })
+
+  async function openPage(snapshot: AppSnapshot, scenarioJs = ''): Promise<PageHandle> {
+    const res = await fetch(`http://127.0.0.1:${debugPort}/json/new?about:blank`, { method: 'PUT' })
+    if (!res.ok) throw new Error('cannot create Chrome target: ' + res.status)
+    const info = (await res.json()) as { id: string; webSocketDebuggerUrl: string }
+    const cdp = new CdpClient(info.webSocketDebuggerUrl)
+    await cdp.connect()
+    await cdp.send('Page.enable')
+    await cdp.send('Runtime.enable')
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: makeInjection(snapshot, scenarioJs)
+    })
+    await cdp.send('Page.navigate', { url: panelUrl })
+    const page: PageHandle = {
+      cdp,
+      evaluate: (expr) => cdp.evaluate(expr),
+      close: async () => {
+        cdp.close()
+        await fetch(`http://127.0.0.1:${debugPort}/json/close/${info.id}`).catch(() => undefined)
+      }
+    }
+    await waitFor(page, 'Boolean(document.querySelector("header.bar"))')
+    return page
+  }
+
+  async function openComposeReady(page: PageHandle): Promise<void> {
+    await click(page, '[data-action="open-compose"]')
+    await waitFor(page, 'document.querySelectorAll("#composeBot option").length > 1')
+  }
+
+  test('requires explicit bot, Home Chat, agent and workspace selections with host/path/branch in dropdown and preview', async () => {
+    const scenario = `
+window.__handlers['delivery.listDestinations'] = async function () { return ${JSON.stringify(DESTINATIONS)}; };
+window.__handlers['delivery.listBotChats'] = async function (input) {
+  return {
+    ok: true,
+    canCreateNew: false,
+    chats: [
+      { id: 'chat-active', title: 'Topik aktif', lastActivityAt: 200, home: false, closed: false },
+      { id: 'chat-home', title: 'Home Chat', lastActivityAt: 100, home: true, closed: false }
+    ]
+  };
+};
+`
+    const page = await openPage(makeSnapshot(), scenario)
+    try {
+      await openComposeReady(page)
+      const initialBot = await page.evaluate<string>('document.getElementById("composeBot").value')
+      assert.equal(initialBot, '')
+      const initialChatDisabled = await page.evaluate<boolean>('document.getElementById("composeChat").disabled')
+      assert.equal(initialChatDisabled, true)
+      assert.equal(await isDisabled(page, '[data-action="compose-preview"]'), true)
+
+      await selectValue(page, 'composeBot', 'Delivery')
+      await waitFor(page, 'document.querySelectorAll("#composeChat option").length >= 4')
+      // Chat selection must stay empty (never auto-picked Home or first active chat).
+      assert.equal(await page.evaluate<string>('document.getElementById("composeChat").value'), '')
+      assert.equal(await isDisabled(page, '[data-action="compose-preview"]'), true)
+      const optionValues = await page.evaluate<string[]>(
+        'Array.from(document.querySelectorAll("#composeChat option")).map(function (o) { return o.value; })'
+      )
+      assert.ok(optionValues.includes('__home__'))
+      assert.ok(optionValues.includes('chat-active'))
+
+      await selectValue(page, 'composeChat', '__home__')
+      await waitFor(page, '!document.querySelector(\'[data-action="compose-preview"]\').disabled')
+      await click(page, '[data-action="compose-preview"]')
+      await waitFor(page, 'Boolean(document.querySelector("[data-action=\\"send-confirm\\"]"))')
+      const previewText = await page.evaluate<string>('document.getElementById("layer").innerText')
+      assert.ok(previewText.includes('Delivery → Home Chat (eksplisit)'))
+      assert.ok(!previewText.includes('Chat belum dipilih'))
+
+      await click(page, '[data-action="back-compose"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="compose-mode"][data-mode="agent"]\'))')
+      await click(page, '[data-action="compose-mode"][data-mode="agent"]')
+      await waitFor(page, 'Boolean(document.getElementById("composeAgent"))')
+      assert.equal(await page.evaluate<string>('document.getElementById("composeAgent").value'), '')
+      assert.equal(await page.evaluate<string>('document.getElementById("composeWorkspace").value'), '')
+      assert.equal(await isDisabled(page, '[data-action="compose-preview"]'), true)
+      const wsOptionText = await page.evaluate<string>(
+        'Array.from(document.querySelectorAll("#composeWorkspace option")).map(function (o) { return o.textContent; }).join(" | ")'
+      )
+      assert.ok(wsOptionText.includes('layanan-api'))
+      assert.ok(wsOptionText.includes('ssh:dev'))
+      assert.ok(wsOptionText.includes('feature/x'))
+      assert.ok(wsOptionText.includes('/srv/layanan-api'))
+
+      await selectValue(page, 'composeAgent', 'codex')
+      await selectValue(page, 'composeWorkspace', 'ws-1')
+      await waitFor(page, '!document.querySelector(\'[data-action="compose-preview"]\').disabled')
+      await click(page, '[data-action="compose-preview"]')
+      await waitFor(page, 'Boolean(document.querySelector("[data-action=\\"send-confirm\\"]"))')
+      const agentPreview = await page.evaluate<string>('document.getElementById("layer").innerText')
+      assert.ok(agentPreview.includes('Codex → layanan-api'))
+      assert.ok(agentPreview.includes('Host: ssh:dev'))
+      assert.ok(agentPreview.includes('Branch: feature/x'))
+      assert.ok(agentPreview.includes('/srv/layanan-api'))
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('ignores stale listBotChats response after switching bot', async () => {
+    const scenario = `
+window.__resolveSlowA = null;
+window.__handlers['delivery.listDestinations'] = async function () { return ${JSON.stringify(DESTINATIONS)}; };
+window.__handlers['delivery.listBotChats'] = function (input) {
+  if (input && input.botName === 'Delivery') {
+    return new Promise(function (resolve) {
+      window.__resolveSlowA = function () {
+        resolve({
+          ok: true,
+          canCreateNew: false,
+          chats: [{ id: 'chat-a-slow', title: 'Chat A lambat', lastActivityAt: 100, home: false, closed: false }]
+        });
+      };
+    });
+  }
+  return Promise.resolve({
+    ok: true,
+    canCreateNew: false,
+    chats: [{ id: 'chat-b-fast', title: 'Chat B cepat', lastActivityAt: 200, home: false, closed: false }]
+  });
+};
+`
+    const page = await openPage(makeSnapshot(), scenario)
+    try {
+      await openComposeReady(page)
+      await selectValue(page, 'composeBot', 'Delivery')
+      await waitFor(page, 'Boolean(window.__resolveSlowA)')
+      await selectValue(page, 'composeBot', 'Bot B')
+      await waitFor(
+        page,
+        'Array.from(document.querySelectorAll("#composeChat option")).some(function (o) { return o.value === "chat-b-fast"; })'
+      )
+      // Resolve the stale first bot request AFTER the second bot's chats are visible.
+      await page.evaluate('window.__resolveSlowA()')
+      await sleep(120)
+      const optionValues = await page.evaluate<string[]>(
+        'Array.from(document.querySelectorAll("#composeChat option")).map(function (o) { return o.value; })'
+      )
+      assert.ok(optionValues.includes('chat-b-fast'))
+      assert.equal(optionValues.includes('chat-a-slow'), false)
+      assert.equal(await page.evaluate<string>('document.getElementById("composeBot").value'), 'Bot B')
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('send-confirm prevents double-click duplicates, passes deadline/signal, and shows timeout as uncertain without retry', async () => {
+    const scenario = `
+window.__sendCalls = [];
+window.__resolveSend = null;
+window.__handlers['delivery.listDestinations'] = async function () { return ${JSON.stringify(DESTINATIONS)}; };
+window.__handlers['delivery.listBotChats'] = async function () {
+  return {
+    ok: true,
+    canCreateNew: false,
+    chats: [{ id: 'chat-active', title: 'Topik aktif', lastActivityAt: 200, home: false, closed: false }]
+  };
+};
+window.__handlers['delivery.sendToOrca'] = function (input, options) {
+  window.__sendCalls.push({
+    input: input,
+    timeoutMs: options && options.timeoutMs,
+    hasSignal: Boolean(options && options.signal),
+    signalAborted: options && options.signal ? Boolean(options.signal.aborted) : null
+  });
+  return new Promise(function (resolve) {
+    window.__resolveSend = function () {
+      resolve({
+        ok: true,
+        status: 'sent',
+        messageId: 'msg-99',
+        recipients: ['bot:Delivery'],
+        targetConfirmed: true,
+        copyPrompt: 'DEMO-101\\n\\nPesan',
+        link: { id: 'link-1', ticketKey: 'DEMO-101', kind: 'bot', targetId: 'bot-1', targetName: 'Delivery', chatId: 'chat-active', messageId: 'msg-99', targetConfirmed: true, linkedAt: 1 }
+      });
+    };
+  });
+};
+`
+    const page = await openPage(makeSnapshot(), scenario)
+    try {
+      await openComposeReady(page)
+      await selectValue(page, 'composeBot', 'Delivery')
+      await waitFor(page, 'document.querySelectorAll("#composeChat option").length >= 2')
+      await selectValue(page, 'composeChat', 'chat-active')
+      await waitFor(page, '!document.querySelector(\'[data-action="compose-preview"]\').disabled')
+      await click(page, '[data-action="compose-preview"]')
+      await waitFor(page, 'Boolean(document.querySelector("[data-action=\\"send-confirm\\"]"))')
+      // Two rapid clicks: second must not start another request.
+      await page.evaluate(`(() => {
+        const btn = document.querySelector('[data-action="send-confirm"]');
+        btn.click();
+        const again = document.querySelector('[data-action="send-confirm"]');
+        if (again) again.click();
+      })()`)
+      await waitFor(page, 'window.__sendCalls.length === 1')
+      assert.equal(await page.evaluate<boolean>('document.querySelector(\'[data-action="send-confirm"]\') !== null'), true)
+      assert.equal(await page.evaluate<boolean>('document.querySelector(\'[data-action="send-confirm"]\').disabled'), true)
+      await sleep(80)
+      assert.equal(await page.evaluate<number>('window.__sendCalls.length'), 1)
+      const call = await page.evaluate<{ timeoutMs: number; hasSignal: boolean; signalAborted: boolean }>(
+        'window.__sendCalls[0]'
+      )
+      assert.equal(call.timeoutMs, 25_000)
+      assert.equal(call.hasSignal, true)
+      assert.equal(call.signalAborted, false)
+
+      await page.evaluate('window.__resolveSend()')
+      await waitFor(page, 'document.getElementById("layer").innerText.includes("Berhasil dikirim")')
+      const resultText = await page.evaluate<string>('document.getElementById("layer").innerText')
+      assert.ok(resultText.includes('Receipt messageId'))
+      assert.ok(resultText.includes('msg-99'))
+      assert.ok(resultText.includes('Penerima'))
+    } finally {
+      await page.close()
+    }
+
+    // Timeout/error -> uncertain result, no automatic retry.
+    const timeoutScenario = `
+window.__sendCalls = [];
+window.__handlers['delivery.listDestinations'] = async function () { return ${JSON.stringify(DESTINATIONS)}; };
+window.__handlers['delivery.listBotChats'] = async function () {
+  return { ok: true, canCreateNew: false, chats: [{ id: 'chat-active', title: 'Topik aktif', lastActivityAt: 200, home: false, closed: false }] };
+};
+window.__handlers['delivery.sendToOrca'] = async function (input, options) {
+  window.__sendCalls.push({ input: input, timeoutMs: options && options.timeoutMs, hasSignal: Boolean(options && options.signal) });
+  throw Object.assign(new Error('Batas waktu host'), { code: 'timeout' });
+};
+`
+    const timeoutPage = await openPage(makeSnapshot(), timeoutScenario)
+    try {
+      await openComposeReady(timeoutPage)
+      await selectValue(timeoutPage, 'composeBot', 'Delivery')
+      await waitFor(timeoutPage, 'document.querySelectorAll("#composeChat option").length >= 2')
+      await selectValue(timeoutPage, 'composeChat', 'chat-active')
+      await waitFor(timeoutPage, '!document.querySelector(\'[data-action="compose-preview"]\').disabled')
+      await click(timeoutPage, '[data-action="compose-preview"]')
+      await waitFor(timeoutPage, 'Boolean(document.querySelector("[data-action=\\"send-confirm\\"]"))')
+      await click(timeoutPage, '[data-action="send-confirm"]')
+      await waitFor(timeoutPage, 'document.getElementById("layer").innerText.includes("Hasil tidak pasti")')
+      const text = await timeoutPage.evaluate<string>('document.getElementById("layer").innerText')
+      assert.ok(text.includes('Hasil tidak pasti'))
+      assert.ok(text.includes('tidak ada pengiriman ulang otomatis'))
+      assert.equal(await timeoutPage.evaluate<boolean>('document.querySelector(\'[data-action="send-confirm"]\') !== null'), false)
+      await sleep(150)
+      assert.equal(await timeoutPage.evaluate<number>('window.__sendCalls.length'), 1)
+    } finally {
+      await timeoutPage.close()
+    }
+  })
+
+  test('result drawer distinguishes success without ID evidence and shows receipt note', async () => {
+    const scenario = `
+window.__handlers['delivery.listDestinations'] = async function () { return ${JSON.stringify(DESTINATIONS)}; };
+window.__handlers['delivery.listBotChats'] = async function () {
+  return { ok: true, canCreateNew: false, chats: [{ id: 'chat-active', title: 'Topik aktif', lastActivityAt: 200, home: false, closed: false }] };
+};
+window.__handlers['delivery.sendToOrca'] = async function () {
+  return { ok: true, status: 'sent', targetConfirmed: false, copyPrompt: 'DEMO-101\\n\\nPesan' };
+};
+`
+    const page = await openPage(makeSnapshot(), scenario)
+    try {
+      await openComposeReady(page)
+      await selectValue(page, 'composeBot', 'Delivery')
+      await waitFor(page, 'document.querySelectorAll("#composeChat option").length >= 2')
+      await selectValue(page, 'composeChat', 'chat-active')
+      await waitFor(page, '!document.querySelector(\'[data-action="compose-preview"]\').disabled')
+      await click(page, '[data-action="compose-preview"]')
+      await waitFor(page, 'Boolean(document.querySelector("[data-action=\\"send-confirm\\"]"))')
+      await click(page, '[data-action="send-confirm"]')
+      await waitFor(page, 'document.getElementById("layer").innerText.includes("Terkirim (tanpa bukti ID)")')
+      const text = await page.evaluate<string>('document.getElementById("layer").innerText')
+      assert.ok(text.includes('Terkirim (tanpa bukti ID)'))
+      assert.ok(text.includes('Bukti ID chat tujuan tidak dikembalikan oleh receipt CLI.'))
+      assert.ok(text.includes('Berhasil dikirim'))
+    } finally {
+      await page.close()
+    }
+  })
+})
