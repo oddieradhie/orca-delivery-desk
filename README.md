@@ -1,9 +1,9 @@
-# Delivery Desk v0.1.0
+# Delivery Desk v0.2.0
 
-Plugin Orca untuk memantau aktivitas **Kerjan (MCP)**, **GitLab** (GitLab.com dan self-managed), dan **Jenkins** (termasuk multibranch job) dalam satu Inbox. Semua sumber dibaca **secara read-only**. Plugin mengkorelasikan aktivitas antar-sumber, lalu menyiapkan pengiriman **manual** ke Bot atau Agent Orca. Tidak ada pengiriman otomatis.
+Plugin Orca untuk memantau aktivitas dari **Jira Cloud**, **Linear**, **GitHub Issues**, **Kerjan (MCP)**, **GitLab** (GitLab.com dan self-managed), dan **Jenkins** (termasuk multibranch job) dalam satu Inbox. Semua sumber dibaca **secara read-only**. Plugin mengkorelasikan aktivitas antar-sumber, lalu menyiapkan pengiriman **manual** ke Bot atau Agent Orca. Tidak ada pengiriman otomatis.
 
 - Repositori: https://github.com/oddieradhie/orca-delivery-desk
-- Versi: **0.1.0** (`orca-plugin.json`, `CHANGELOG.md`)
+- Versi: **0.2.0** (`orca-plugin.json`, `CHANGELOG.md`)
 - Lisensi: [MIT](./LICENSE)
 - Status: rilis awal. Belum dipublikasikan ke katalog Orca.
 
@@ -42,6 +42,86 @@ orca plugin list --json
 
 ID instalasi yang tampil di Orca menjadi acuan. Bila Orca menampilkan ID berbeda dari `oddieradhie.delivery-desk`, gunakan ID yang tampil.
 
+## Sumber Tiket: Empat Tracker Baru dan Tiga yang Sudah Ada
+
+Semua sumber bersifat **opsional**, dimatikan secara default, dan hanya dibaca (polling). Tidak ada webhook, tidak ada pengiriman pesan uji, dan plugin tidak mengubah status atau menulis komentar di sumber mana pun.
+
+| Sumber | Status | Yang dibaca | Batas per siklus |
+|---|---|---|---|
+| **Jira Cloud** | Baru di v0.2.0 | Issue per proyek, status, komentar | 10 proyek, 25 issue per halaman, 2 halaman |
+| **Linear** | Baru di v0.2.0 | Issue per tim, status, komentar | 5 tim, 25 issue per halaman, 2 halaman |
+| **GitHub Issues** | Baru di v0.2.0 | Issue per repo, komentar | 5 repo, 30 issue per halaman, 2 halaman |
+| Kerjan (MCP) | Sudah ada | `list_tickets`, `get_ticket` | sesuai bagian Kerjan |
+| GitLab | Sudah ada | Merge request, notes | sesuai bagian GitLab |
+| Jenkins | Sudah ada | Build dan multibranch | sesuai bagian Jenkins |
+
+Ketentuan umum untuk ketiga tracker baru:
+- Hanya issue yang berubah dalam **7 hari terakhir** yang diambil. Issue lama tidak ikut.
+- Nilai scope yang melebihi batas **dipotong**, bukan ditolak. Pastikan daftar yang Anda isi sudah sesuai batas.
+- ID tiket dinamai dengan prefiks sumber agar tidak bertabrakan: `JIRA:SYN-7`, `LINEAR:ENG-42`, `GH:contoh/layanan-sintetis#18`. Kunci seperti `ABC-12` tanpa prefiks tetap milik Kerjan.
+- Jika kunci `ABC-12` ada di dua tracker sekaligus, korelasi ditandai **Ambigu** dan tidak ditebak.
+- Pull request GitHub **tidak** diimpor sebagai tiket, termasuk komentarnya.
+
+### Jira Cloud
+
+**Prasyarat**
+- Situs Jira Cloud (`https://<nama-situs>.atlassian.net`). **Jira Data Center dan Server belum didukung.**
+- Akun pembaca dengan email, dan API token dari pengaturan akun Atlassian.
+
+**Hak akses minimum**
+- Izin **Browse projects** pada proyek yang Anda tentukan saja.
+- Jika memakai scoped API token, berikan scope baca `read:jira-work`.
+
+**Contoh konfigurasi (sintetis)**
+
+| Pengaturan | Nilai contoh |
+|---|---|
+| Aktifkan Jira Cloud | aktif |
+| URL Jira Cloud | `https://nama-situs.example.invalid` (ganti dengan `*.atlassian.net` Anda) |
+| Email akun pembaca | `pembaca@example.invalid` |
+| Scope proyek | `SYN, LAY` |
+| Token | simpan di Orca secrets, bukan di pengaturan |
+
+**Batas dukungan**: hanya Jira Cloud; tidak membaca lampiran, worklog, atau sprint; komentar diambil 5 terbaru per issue.
+
+### Linear
+
+**Prasyarat**
+- Workspace Linear dan **API key pribadi** (dibuat di pengaturan akun Linear).
+
+**Hak akses minimum**
+- Linear tidak punya izin baca-saja untuk API key. Key mewarisi akses pengguna pemiliknya. Karena itu gunakan **akun layanan khusus** yang hanya menjadi anggota tim yang dipantau.
+
+**Contoh konfigurasi (sintetis)**
+
+| Pengaturan | Nilai contoh |
+|---|---|
+| Aktifkan Linear | aktif |
+| Scope tim | `ENG, PRD` (kunci tim, maks. 5) |
+| API key | simpan di Orca secrets, bukan di pengaturan |
+
+**Batas dukungan**: hanya Linear cloud (`api.linear.app`); tidak ada URL yang dapat diubah; saat Linear membalas rate limit, polling ditunda sesuai `Retry-After` (cadangan 60 detik); pesan kesalahan dipotong 180 karakter.
+
+### GitHub Issues
+
+**Prasyarat**
+- Repo GitHub yang dipantau dan **fine-grained personal access token**.
+
+**Hak akses minimum**
+- Token fine-grained dengan akses hanya ke **repo yang dipilih**.
+- Izin **Issues: Read-only** (metadata baca ikut otomatis).
+- Tidak perlu izin tulis, tidak perlu izin Contents atau Pull requests.
+
+**Contoh konfigurasi (sintetis)**
+
+| Pengaturan | Nilai contoh |
+|---|---|
+| Aktifkan GitHub Issues | aktif |
+| Scope repo | `contoh/layanan-sintetis` (format `owner/repo`, maks. 5, dipisah koma) |
+| Token | simpan di Orca secrets, bukan di pengaturan |
+
+**Batas dukungan**: hanya github.com; GitHub Enterprise Server belum didukung; pull request dan komentarnya diabaikan; rate limit dibaca dari `x-ratelimit-reset` saat kuota habis.
+
 ## Meninjau Izin dan Fingerprint
 
 Plugin ini berjalan sebagai **trusted-worker**: kodenya dijalankan sebagai proses Node.js terpisah di komputer Anda dengan hak akun pengguna Anda. Izin yang diminta:
@@ -49,7 +129,7 @@ Plugin ini berjalan sebagai **trusted-worker**: kodenya dijalankan sebagai prose
 | Izin | Untuk apa |
 |---|---|
 | `storage:own` | Menyimpan state di folder plugin: tautan tiket, status baca, ID deduplikasi. |
-| `secrets:own` | Menyimpan token Kerjan, GitLab, dan Jenkins di keyring lewat Orca. |
+| `secrets:own` | Menyimpan token Jira, Linear, GitHub, Kerjan, GitLab, dan Jenkins di keyring lewat Orca. |
 | `settings:own` | Membaca dan mengubah pengaturan plugin (interval, URL, scope, mode demo). |
 | `workspace:read` | Membaca daftar workspace (nama, branch, path, status agent) saat mengirim dalam mode Agent. |
 | `agent:launch` | Meluncurkan agent di workspace yang Anda pilih **saat Anda mengirim secara manual**. Lihat bagian "Izin agent:launch". |
@@ -132,7 +212,7 @@ Semua sumber bersifat opsional dan nonaktif secara bawaan. Aktifkan hanya yang A
 
 ## Inbox, Tiket, Ikuti, dan Chat terkait
 
-- **Inbox**: daftar aktivitas terbaru dengan pencarian dan filter `Semua`, `Belum dibaca`, `Diikuti`, `Kerjan`, `GitLab`, dan `Jenkins`. Aktivitas bertanda belum dibaca sampai Anda membukanya.
+- **Inbox**: daftar aktivitas terbaru dengan pencarian dan filter `Semua`, `Belum dibaca`, `Diikuti`, `Kerjan`, `GitLab`, `Jenkins`, `Jira`, `Linear`, dan `GitHub Issues`. Aktivitas bertanda belum dibaca sampai Anda membukanya.
 - **Tiket**: daftar tiket dengan aktivitas terkait dan riwayatnya.
 - **Ikuti**: tombol pada tiket untuk mengikuti perubahan. Aktivitas dari tiket yang diikuti ditandai pada filter `Diikuti`.
 - **Chat terkait**: tautan chat atau workspace yang sudah terhubung ke tiket. Tautan dibuat hanya setelah Orca mengonfirmasi pengiriman, dan ditampilkan dengan bukti ID pesan. Tombol **Pilih tujuan** di sini membuka alur kirim untuk tiket yang sama.
@@ -224,11 +304,11 @@ git diff --check                      # spasi dan akhir baris
 
 ## Struktur Repositori
 
-- `orca-plugin.json`: manifest v2 (`id: delivery-desk`, `version: 0.1.0`).
+- `orca-plugin.json`: manifest v2 (`id: delivery-desk`, `version: 0.2.0`).
 - `src/protocol.ts`: kontrak data, versi, dan tipe request/event.
 - `src/worker.ts`: entry worker, handler panel, polling, dan status bar.
 - `src/core/`: redaksi dan keamanan, korelasi, koordinator polling, storage terpisah, dataset demo, dan bridge Orca.
-- `src/providers/`: helper HTTP aman dan klien read-only Kerjan, GitLab, dan Jenkins.
+- `src/providers/`: helper HTTP aman dan klien read-only Jira, Linear, GitHub Issues, Kerjan, GitLab, dan Jenkins.
 - `src/panel/`: antarmuka HTML, CSS, dan JS.
 - `tests/`: tes fixture sintetis.
 - `docs/screenshots/`: tangkapan panel demo.

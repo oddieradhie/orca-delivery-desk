@@ -1,4 +1,8 @@
-import type { ActivityEvent, CorrelationInfo, TicketRecord } from '../protocol'
+import { PROVIDER_NAMES, type ActivityEvent, type CorrelationInfo, type ProviderId, type TicketRecord } from '../protocol'
+import { canonicalTicketKey, nativeTrackerKey } from './keys'
+
+// Jira, Linear and GitHub events name their own ticket explicitly; they are never matched by text.
+const EXPLICIT_TRACKERS: ReadonlySet<ProviderId> = new Set<ProviderId>(['jira', 'linear', 'github'])
 
 // L1: Match ticket keys case-insensitively and normalize to UPPERCASE
 const TICKET_KEY_REGEX = /\b([A-Za-z][A-Za-z0-9]{1,9}-\d{1,6})\b/g
@@ -111,13 +115,26 @@ export interface CorrelateOutput {
 export function correlateData(input: CorrelateInput): CorrelateOutput {
   const ticketMap = new Map<string, TicketRecord>()
   const knownNamespacedPaths = new Set<string>()
+  // Native Jira/Linear identifiers (ABC-12) -> namespaced ticket keys, so a plain mention resolves
+  // to its tracker ticket, and is ambiguous when two trackers share the same identifier.
+  const nativeIndex = new Map<string, string[]>()
+  const indexNative = (rawKey: string) => {
+    const key = canonicalTicketKey(rawKey)
+    const native = nativeTrackerKey(key)
+    if (!native) return
+    const list = nativeIndex.get(native) ?? []
+    if (!list.includes(key)) list.push(key)
+    nativeIndex.set(native, list)
+  }
+  for (const t of input.rawTickets) indexNative(t.key)
+  for (const ev of input.rawEvents) if (ev.ticketKey) indexNative(ev.ticketKey)
   const collectNs = (repo: string | undefined | null) => {
     const p = normalizeRepoPath(repo)
     if (p.includes('/')) knownNamespacedPaths.add(p)
   }
 
   for (const t of input.rawTickets) {
-    const key = t.key.toUpperCase()
+    const key = canonicalTicketKey(t.key)
     collectNs(t.repo)
     ticketMap.set(key, {
       ...t,
@@ -163,7 +180,7 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
   const mrEventsBySha: Array<{ sha: string; repo: string; ticketKey: string }> = []
   for (const ev of input.rawEvents) {
     if (ev.provider === 'gitlab' && ev.kind === 'mr') {
-      const keys = collectEventKeys(ev, ticketMap)
+      const keys = collectEventKeys(ev, ticketMap, nativeIndex)
       if (keys.length === 1 && ev.sha) {
         mrEventsBySha.push({ sha: ev.sha, repo: ev.repo ?? '', ticketKey: keys[0] })
       }
@@ -181,16 +198,19 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
 
   for (const rawEv of input.rawEvents) {
     let correlation: CorrelationInfo
-    let resolvedKey: string | null = rawEv.ticketKey ? rawEv.ticketKey.toUpperCase() : null
+    let resolvedKey: string | null = rawEv.ticketKey ? canonicalTicketKey(rawEv.ticketKey) : null
 
-    if (rawEv.provider === 'kerjan' && resolvedKey) {
+    if ((rawEv.provider === 'kerjan' || EXPLICIT_TRACKERS.has(rawEv.provider)) && resolvedKey) {
       correlation = {
         status: 'cocok',
-        reason: 'Tercatat langsung pada tiket Kerjan.',
+        reason:
+          rawEv.provider === 'kerjan'
+            ? 'Tercatat langsung pada tiket Kerjan.'
+            : `Tercatat langsung pada tiket ${PROVIDER_NAMES[rawEv.provider]}.`,
         matchedBy: ['key']
       }
     } else {
-      const explicitKeys = collectEventKeys(rawEv, ticketMap)
+      const explicitKeys = collectEventKeys(rawEv, ticketMap, nativeIndex)
       const shaMatchesTickets = findTicketsBySha(rawEv.sha, mrEventsBySha)
 
       if (explicitKeys.length > 1) {
@@ -465,12 +485,19 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
 
 function collectEventKeys(
   ev: Omit<ActivityEvent, 'unread' | 'isBaseline' | 'correlation'>,
-  ticketMap: Map<string, TicketRecord>
+  ticketMap: Map<string, TicketRecord>,
+  nativeIndex: ReadonlyMap<string, string[]>
 ): string[] {
   const keys = new Set<string>()
-  if (ev.ticketKey) keys.add(ev.ticketKey.toUpperCase())
+  if (ev.ticketKey) keys.add(canonicalTicketKey(ev.ticketKey))
+  if (EXPLICIT_TRACKERS.has(ev.provider) && ev.ticketKey) return Array.from(keys)
   const haystack = [ev.title, ev.subtitle, ev.branch, ev.body].filter(Boolean).join(' ')
   for (const k of extractTicketKeys(haystack)) {
+    const namespaced = nativeIndex.get(k)
+    if (namespaced) {
+      for (const candidate of namespaced) keys.add(candidate)
+      continue
+    }
     if (ticketMap.size === 0 || ticketMap.has(k) || !ev.ticketKey) {
       keys.add(k)
     }

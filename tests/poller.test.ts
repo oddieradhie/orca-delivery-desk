@@ -44,13 +44,16 @@ describe('polling coordinator', () => {
         }
       }),
       gitlab: makeRunner('gitlab', false, async () => ({ tickets: [], events: [] })),
-      jenkins: makeRunner('jenkins', false, async () => ({ tickets: [], events: [] }))
+      jenkins: makeRunner('jenkins', false, async () => ({ tickets: [], events: [] })),
+      jira: makeRunner('jira', false, async () => ({ tickets: [], events: [] })),
+      linear: makeRunner('linear', false, async () => ({ tickets: [], events: [] })),
+      github: makeRunner('github', false, async () => ({ tickets: [], events: [] }))
     }
 
     const r1 = await poller.runOnce({
       now: 1000,
       settings: { ...DEFAULT_SETTINGS, kerjanEnabled: true },
-      hasSecret: { kerjan: true, gitlab: false, jenkins: false },
+      hasSecret: { kerjan: true, gitlab: false, jenkins: false, jira: false, linear: false, github: false },
       runners,
       state
     })
@@ -64,7 +67,7 @@ describe('polling coordinator', () => {
     const r2 = await poller.runOnce({
       now: 61_000,
       settings: { ...DEFAULT_SETTINGS, kerjanEnabled: true },
-      hasSecret: { kerjan: true, gitlab: false, jenkins: false },
+      hasSecret: { kerjan: true, gitlab: false, jenkins: false, jira: false, linear: false, github: false },
       runners,
       state
     })
@@ -89,20 +92,23 @@ describe('polling coordinator', () => {
         return { tickets: [], events: [] }
       }),
       gitlab: makeRunner('gitlab', false, async () => ({ tickets: [], events: [] })),
-      jenkins: makeRunner('jenkins', false, async () => ({ tickets: [], events: [] }))
+      jenkins: makeRunner('jenkins', false, async () => ({ tickets: [], events: [] })),
+      jira: makeRunner('jira', false, async () => ({ tickets: [], events: [] })),
+      linear: makeRunner('linear', false, async () => ({ tickets: [], events: [] })),
+      github: makeRunner('github', false, async () => ({ tickets: [], events: [] }))
     }
 
     const first = poller.runOnce({
       now: 1000,
       settings: { ...DEFAULT_SETTINGS, kerjanEnabled: true },
-      hasSecret: { kerjan: true, gitlab: false, jenkins: false },
+      hasSecret: { kerjan: true, gitlab: false, jenkins: false, jira: false, linear: false, github: false },
       runners,
       state
     })
     const second = await poller.runOnce({
       now: 1500,
       settings: { ...DEFAULT_SETTINGS, kerjanEnabled: true },
-      hasSecret: { kerjan: true, gitlab: false, jenkins: false },
+      hasSecret: { kerjan: true, gitlab: false, jenkins: false, jira: false, linear: false, github: false },
       runners,
       state
     })
@@ -115,7 +121,7 @@ describe('polling coordinator', () => {
     const pausedRes = await poller.runOnce({
       now: 5000,
       settings: { ...DEFAULT_SETTINGS, kerjanEnabled: true },
-      hasSecret: { kerjan: true, gitlab: false, jenkins: false },
+      hasSecret: { kerjan: true, gitlab: false, jenkins: false, jira: false, linear: false, github: false },
       runners,
       state
     })
@@ -137,13 +143,16 @@ describe('polling coordinator', () => {
           { id: 'g1', provider: 'gitlab', ticketKey: 'DEMO-102', kind: 'mr', title: 'MR ok', author: 'Budi', subtitle: 'app', body: 'ok', timestamp: 100 }
         ]
       })),
-      jenkins: makeRunner('jenkins', false, async () => ({ tickets: [], events: [] }))
+      jenkins: makeRunner('jenkins', false, async () => ({ tickets: [], events: [] })),
+      jira: makeRunner('jira', false, async () => ({ tickets: [], events: [] })),
+      linear: makeRunner('linear', false, async () => ({ tickets: [], events: [] })),
+      github: makeRunner('github', false, async () => ({ tickets: [], events: [] }))
     }
 
     await poller.runOnce({
       now: 1000,
       settings: { ...DEFAULT_SETTINGS, kerjanEnabled: true, gitlabEnabled: true },
-      hasSecret: { kerjan: true, gitlab: true, jenkins: false },
+      hasSecret: { kerjan: true, gitlab: true, jenkins: false, jira: false, linear: false, github: false },
       runners,
       state
     })

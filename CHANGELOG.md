@@ -3,6 +3,28 @@
 Semua perubahan penting pada **Delivery Desk** dicatat di berkas ini.
 Format mengacu pada [Keep a Changelog](https://keepachangelog.com/id-ID/1.1.0/) dan [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - 2026-12-24
+
+### Ditambahkan
+- Tracker **Jira Cloud** (opsional, read-only): pencarian JQL per proyek dengan paginasi token terbatas, autentikasi Basic email dan API token, komentar dalam format ADF diubah menjadi teks, dan maksimal 10 proyek.
+- Tracker **Linear** (opsional, read-only): GraphQL dengan paginasi kursor terbatas, autentikasi API key, dan maksimal 5 tim.
+- Tracker **GitHub Issues** (opsional, read-only): issue per repo dengan `owner/repo`, pull request diabaikan, dan maksimal 5 repo.
+- Kunci tiket bernamespace (`JIRA:`, `LINEAR:`, `GH:`) agar tidak bertabrakan dengan kunci Kerjan. Kunci native yang disebut di teks dikorelasikan ke tiket tracker; jika dua tracker memakai kunci yang sama, hasilnya **Ambigu**.
+- Filter Inbox `Jira`, `Linear`, dan `GitHub Issues`, serta bagian pengaturan dan kredensial untuk ketiga tracker di panel.
+- Penanganan rate limit GitHub (`x-ratelimit-reset`) dan Linear (`RATELIMITED`) dengan jeda polling.
+- Data demo sintetis mencakup contoh ketiga tracker.
+- Pengujian fixture dan korelasi untuk tracker baru (`tests/trackers.test.ts`).
+- README dalam Bahasa Indonesia dengan bagian prasyarat, hak akses minimum, contoh konfigurasi sintetis, dan batas dukungan untuk keempat tracker.
+
+### Diubah
+- Tipe penyedia, nama, kunci rahasia, dan pengaturan diperluas dari tiga menjadi enam sumber. Pengaturan lama tidak berubah nilainya.
+- Versi plugin, panel, dan status bar naik ke **0.2.0**.
+
+### Batas
+- Hanya Jira Cloud (`*.atlassian.net`), Linear cloud, dan github.com. Jira Data Center/Server dan GitHub Enterprise Server belum didukung.
+- Hanya polling, tanpa webhook. Tidak ada perubahan status atau komentar ke sumber.
+- Hanya tiket yang berubah dalam 7 hari terakhir yang diambil. Nilai scope yang melebihi batas dipotong.
+
 ## [0.1.0] - 2026-12-24
 
 ### Ditambahkan

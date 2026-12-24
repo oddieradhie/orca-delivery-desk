@@ -1,8 +1,10 @@
 (function () {
   'use strict';
 
-  const PROVIDER_IDS = ['kerjan', 'gitlab', 'jenkins'];
-  const PROVIDER_NAMES = { kerjan: 'Kerjan', gitlab: 'GitLab', jenkins: 'Jenkins' };
+  const PROVIDER_IDS = ['kerjan', 'gitlab', 'jenkins', 'jira', 'linear', 'github'];
+  const PROVIDER_NAMES = { kerjan: 'Kerjan', gitlab: 'GitLab', jenkins: 'Jenkins', jira: 'Jira', linear: 'Linear', github: 'GitHub Issues' };
+  const MARK_LETTERS = { kerjan: 'K', jira: 'J', linear: 'L', github: 'GH' };
+  const TRACKER_PREFIXES = [['JIRA:', 'jira'], ['LINEAR:', 'linear'], ['GH:', 'github']];
   const SEND_REQUEST_TIMEOUT_MS = 25_000;
 
   const PATHS = {
@@ -86,7 +88,7 @@
     destinations: null,
     botChatsState: { loading: false, ok: false, chats: [], canCreateNew: false, reason: '', newChatReason: '' },
     settingsDraft: null,
-    secretInputs: { kerjan: '', gitlab: '', jenkins: '' },
+    secretInputs: { kerjan: '', gitlab: '', jenkins: '', jira: '', linear: '', github: '' },
     lastResult: null,
     sending: false,
     botChatsRequestId: 0,
@@ -124,7 +126,12 @@
     if (provider === 'jenkins') {
       return '<span class="mark ci" aria-label="Jenkins">' + icon('ci', 16) + '</span>';
     }
-    return '<span class="mark" aria-label="Kerjan"><span class="k">K</span></span>';
+    return '<span class="mark" aria-label="' + esc(PROVIDER_NAMES[provider] || 'Kerjan') + '"><span class="k">' + esc(MARK_LETTERS[provider] || 'K') + '</span></span>';
+  }
+
+  function trackerOfKey(key) {
+    const hit = TRACKER_PREFIXES.find(([prefix]) => String(key || '').startsWith(prefix));
+    return hit ? hit[1] : 'kerjan';
   }
 
   function tag(label, cls) {
@@ -395,9 +402,11 @@
     const corr = (ticket && ticket.correlation) || (activeEv && activeEv.correlation) || { status: 'belum_terhubung', reason: '' };
     const corrMeta = CORR_META[corr.status] || CORR_META.belum_terhubung;
     const ticketLinks = ticket ? (snap.links[ticket.key] || []) : [];
-    const kerjanCommentCount = ticket
-      ? snap.events.filter((x) => x.ticketKey === ticket.key && x.provider === 'kerjan' && x.kind === 'comment').length
+    const primaryTracker = ticket ? trackerOfKey(ticket.key) : 'kerjan';
+    const primaryCommentCount = ticket
+      ? snap.events.filter((x) => x.ticketKey === ticket.key && x.provider === primaryTracker && x.kind === 'comment').length
       : 0;
+    const primaryKeyText = ticket ? ticket.key.replace(/^(JIRA|LINEAR|GH):/, '') : '';
     const lastLink = ticketLinks.length > 0 ? ticketLinks[ticketLinks.length - 1] : null;
     const linkLabel = lastLink
       ? (lastLink.targetName + ' / ' + (lastLink.kind === 'bot' ? (lastLink.chatTitle || lastLink.chatId || 'Chat') : (lastLink.workspaceName || 'Workspace')))
@@ -415,7 +424,7 @@
         '<div class="spread"><b class="section">Aktivitas tiket</b>' +
         '<button type="button" class="textbtn" data-action="open-history">Riwayat ' + icon('arrow', 13) + '</button></div>' +
         '<div class="track">' +
-        renderStep('kerjan', 'Kerjan', ticket.key + ' · ' + kerjanCommentCount + ' komentar', tag(ticket.state, ticket.tone), ticket.url) +
+        renderStep(primaryTracker, PROVIDER_NAMES[primaryTracker], primaryKeyText + ' · ' + primaryCommentCount + ' komentar', tag(ticket.state, ticket.tone), ticket.url) +
         renderStep(
           'gitlab',
           'GitLab' + (ticket.mr ? ' · !' + ticket.mr.iid : ''),
@@ -590,9 +599,9 @@
   }
 
   function showFiltersDrawer() {
-    const options = ['Semua', 'Belum dibaca', 'Diikuti', 'Kerjan', 'GitLab', 'Jenkins'];
+    const options = ['Semua', 'Belum dibaca', 'Diikuti', 'Kerjan', 'GitLab', 'Jenkins', 'Jira', 'Linear', 'GitHub Issues'];
     const body = options.map((f) => {
-      const pId = f === 'Kerjan' ? 'kerjan' : f === 'GitLab' ? 'gitlab' : f === 'Jenkins' ? 'jenkins' : null;
+      const pId = PROVIDER_IDS.find((p) => PROVIDER_NAMES[p] === f) || null;
       return (
         '<button type="button" class="chat" data-action="set-filter" data-filter="' + esc(f) + '">' +
         (pId ? mark(pId) : icon(f === 'Diikuti' ? 'bell' : 'inbox', 17)) +
@@ -672,6 +681,19 @@
       providerBlock('gitlab', 'GitLab', 'GitLab.com & self-managed',
         '<label class="field"><span>URL dasar GitLab</span><input type="url" placeholder="https://gitlab.com" data-setting="gitlabUrl" value="' + esc(d.gitlabUrl) + '"></label>' +
         '<label class="field"><span>Scope project (koma)</span><input type="text" placeholder="grup/proyek-api, grup/aplikasi-web" data-setting="gitlabProjects" value="' + esc(d.gitlabProjects) + '"></label>'
+      ) +
+      providerBlock('jira', 'Jira', 'Jira Cloud (read-only)',
+        '<label class="field"><span>URL Jira Cloud</span><input type="url" placeholder="https://nama-situs.example.invalid" data-setting="jiraUrl" value="' + esc(d.jiraUrl) + '"></label>' +
+        '<div class="formrow">' +
+        '<label class="field"><span>Email akun pembaca</span><input type="email" placeholder="pembaca@example.invalid" data-setting="jiraEmail" value="' + esc(d.jiraEmail) + '"></label>' +
+        '<label class="field"><span>Scope proyek (koma)</span><input type="text" placeholder="SYN, LAY" data-setting="jiraProjects" value="' + esc(d.jiraProjects) + '"></label>' +
+        '</div>'
+      ) +
+      providerBlock('linear', 'Linear', 'GraphQL API (read-only)',
+        '<label class="field"><span>Scope tim (koma)</span><input type="text" placeholder="ENG, PRD" data-setting="linearTeams" value="' + esc(d.linearTeams) + '"></label>'
+      ) +
+      providerBlock('github', 'GitHub Issues', 'Issue repo (bukan pull request)',
+        '<label class="field"><span>Repo (owner/repo, koma)</span><input type="text" placeholder="contoh/layanan-sintetis" data-setting="githubRepos" value="' + esc(d.githubRepos) + '"></label>'
       ) +
       providerBlock('jenkins', 'Jenkins', 'Remote API & multibranch',
         '<label class="field"><span>URL dasar Jenkins</span><input type="url" placeholder="https://jenkins.example.invalid" data-setting="jenkinsUrl" value="' + esc(d.jenkinsUrl) + '"></label>' +

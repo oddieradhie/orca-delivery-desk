@@ -235,6 +235,93 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
     }
   ]
 
+  // Synthetic tracker items (Jira, Linear, GitHub Issues). Keys are namespaced like the live ones.
+  const trackerTickets: TicketRecord[] = [
+    {
+      key: 'JIRA:SYN-7',
+      title: 'Validasi nomor telepon di formulir kontak',
+      state: 'Ditinjau',
+      tone: 'blue',
+      repo: '',
+      url: 'https://jira.example.invalid/browse/SYN-7',
+      follow: false,
+      correlation: { status: 'cocok', reason: 'Tercatat langsung pada tiket Jira.', matchedBy: ['key'] },
+      updatedAt: now - 9 * MINUTE
+    },
+    {
+      key: 'LINEAR:ENG-42',
+      title: 'Migrasi antrean notifikasi',
+      state: 'Sedang dikerjakan',
+      tone: 'blue',
+      repo: '',
+      url: 'https://linear.example.invalid/issue/ENG-42',
+      follow: false,
+      correlation: { status: 'cocok', reason: 'Tercatat langsung pada tiket Linear.', matchedBy: ['key'] },
+      updatedAt: now - 14 * MINUTE
+    },
+    {
+      key: 'GH:contoh/layanan-sintetis#18',
+      title: 'Batas ukuran unggahan berkas',
+      state: 'Terbuka',
+      tone: 'blue',
+      repo: 'contoh/layanan-sintetis',
+      url: 'https://github.example.invalid/contoh/layanan-sintetis/issues/18',
+      follow: false,
+      correlation: { status: 'cocok', reason: 'Tercatat langsung pada issue GitHub.', matchedBy: ['key'] },
+      updatedAt: now - 20 * MINUTE
+    }
+  ]
+
+  const trackerEvents: ActivityEvent[] = [
+    {
+      id: 'demo:jira:SYN-7:status',
+      provider: 'jira',
+      ticketKey: 'JIRA:SYN-7',
+      kind: 'status',
+      title: 'Status Ditinjau',
+      author: 'Rina',
+      subtitle: 'SYN-7 · SYN',
+      body: 'Validasi nomor telepon di formulir kontak',
+      url: 'https://jira.example.invalid/browse/SYN-7',
+      stateLabel: 'Ditinjau',
+      stateTone: 'blue',
+      timestamp: now - 9 * MINUTE,
+      unread: true,
+      correlation: { status: 'cocok', reason: 'Tercatat langsung pada tiket Jira.', matchedBy: ['key'] }
+    },
+    {
+      id: 'demo:linear:ENG-42:comment',
+      provider: 'linear',
+      ticketKey: 'LINEAR:ENG-42',
+      kind: 'comment',
+      title: 'Komentar baru',
+      author: 'Dimas',
+      subtitle: 'Dimas · ENG-42',
+      body: 'Antrean kedua sudah diuji dengan beban sintetis. Lanjut ke tahap berikutnya?',
+      url: 'https://linear.example.invalid/issue/ENG-42#comment-1',
+      timestamp: now - 14 * MINUTE,
+      unread: true,
+      correlation: { status: 'cocok', reason: 'Tercatat langsung pada tiket Linear.', matchedBy: ['key'] }
+    },
+    {
+      id: 'demo:github:contoh/layanan-sintetis#18:opened',
+      provider: 'github',
+      ticketKey: 'GH:contoh/layanan-sintetis#18',
+      kind: 'ticket',
+      title: 'Issue diperbarui',
+      author: 'contoh-pengguna',
+      subtitle: 'contoh/layanan-sintetis · #18',
+      body: 'Batas ukuran unggahan berkas',
+      url: 'https://github.example.invalid/contoh/layanan-sintetis/issues/18',
+      repo: 'contoh/layanan-sintetis',
+      stateLabel: 'Terbuka',
+      stateTone: 'blue',
+      timestamp: now - 20 * MINUTE,
+      unread: false,
+      correlation: { status: 'cocok', reason: 'Tercatat langsung pada issue GitHub.', matchedBy: ['key'] }
+    }
+  ]
+
   const links: Record<string, TicketOrcaLink[]> = {}
 
   const makeHealth = (provider: ProviderId, itemCount: number): ProviderHealth => ({
@@ -250,13 +337,16 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
   })
 
   return {
-    tickets,
-    events,
+    tickets: [...tickets, ...trackerTickets],
+    events: [...events, ...trackerEvents],
     links,
     providers: {
       kerjan: makeHealth('kerjan', 2),
       gitlab: makeHealth('gitlab', 2),
-      jenkins: makeHealth('jenkins', 1)
+      jenkins: makeHealth('jenkins', 1),
+      jira: makeHealth('jira', 1),
+      linear: makeHealth('linear', 1),
+      github: makeHealth('github', 1)
     }
   }
 }

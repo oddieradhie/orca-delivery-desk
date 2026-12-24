@@ -131,8 +131,8 @@ function makeSnapshot(overrides: Partial<AppSnapshot> = {}): AppSnapshot {
     updatedAt: now
   }
   return {
-    version: '0.1.0',
-    versionLabel: 'v0.1.0',
+    version: '0.2.0',
+    versionLabel: 'v0.2.0',
     brand: 'Delivery Desk',
     mode: 'live',
     revision: 1,
@@ -178,9 +178,42 @@ function makeSnapshot(overrides: Partial<AppSnapshot> = {}): AppSnapshot {
         lastError: null,
         baselineDone: false,
         itemCount: 0
+      },
+      jira: {
+        provider: 'jira',
+        state: 'disabled',
+        lastAttemptAt: null,
+        lastSuccessAt: null,
+        nextRetryAt: null,
+        consecutiveErrors: 0,
+        lastError: null,
+        baselineDone: false,
+        itemCount: 0
+      },
+      linear: {
+        provider: 'linear',
+        state: 'disabled',
+        lastAttemptAt: null,
+        lastSuccessAt: null,
+        nextRetryAt: null,
+        consecutiveErrors: 0,
+        lastError: null,
+        baselineDone: false,
+        itemCount: 0
+      },
+      github: {
+        provider: 'github',
+        state: 'disabled',
+        lastAttemptAt: null,
+        lastSuccessAt: null,
+        nextRetryAt: null,
+        consecutiveErrors: 0,
+        lastError: null,
+        baselineDone: false,
+        itemCount: 0
       }
     },
-    secretStatus: { protection: 'os-keyring', configured: { kerjan: true, gitlab: false, jenkins: false } },
+    secretStatus: { protection: 'os-keyring', configured: { kerjan: true, gitlab: false, jenkins: false, jira: false, linear: false, github: false } },
     recentNotifications: [],
     ...overrides
   }

@@ -3,8 +3,8 @@
   "manifestVersion": 2,
   "id": "delivery-desk",
   "name": "Delivery Desk",
-  "version": "0.1.0",
-  "description": "Inbox pemantauan read-only untuk tiket Kerjan, merge request GitLab, dan build Jenkins dengan korelasi otomatis serta pengiriman manual ke Orca.",
+  "version": "0.2.0",
+  "description": "Inbox pemantauan read-only untuk tiket Kerjan, Jira Cloud, Linear, GitHub Issues, merge request GitLab, dan build Jenkins, dengan korelasi otomatis serta pengiriman manual ke Orca.",
   "author": {
     "name": "oddieradhie"
   },
@@ -47,7 +47,7 @@
         "text": "0",
         "icon": "bell",
         "tone": "neutral",
-        "tooltip": "Delivery Desk v0.1.0: tidak ada aktivitas belum dibaca",
+        "tooltip": "Delivery Desk v0.2.0: tidak ada aktivitas belum dibaca",
         "command": "delivery-desk.refresh"
       }
     ],
@@ -181,6 +181,66 @@
         "description": "Nama pengguna untuk autentikasi Basic bersama API token yang disimpan di Orca secrets.",
         "type": "string",
         "default": ""
+      },
+      {
+        "key": "jiraEnabled",
+        "title": "Aktifkan Jira Cloud",
+        "description": "Aktifkan polling read-only ke Jira Cloud (*.atlassian.net) melalui endpoint pencarian JQL.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "jiraUrl",
+        "title": "URL Jira Cloud",
+        "description": "Alamat HTTPS situs Jira Cloud Anda (tanpa kredensial di URL). Jira Data Center belum didukung.",
+        "type": "string",
+        "default": "",
+        "placeholder": "https://nama-situs.example.invalid"
+      },
+      {
+        "key": "jiraEmail",
+        "title": "Email akun pembaca Jira",
+        "description": "Email akun layanan untuk autentikasi Basic bersama API token yang disimpan di Orca secrets.",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "jiraProjects",
+        "title": "Scope proyek Jira",
+        "description": "Kunci proyek dipisahkan koma (maks. 10), mis. SYN, LAY. Wajib diisi agar pencarian terbatas.",
+        "type": "string",
+        "default": "",
+        "placeholder": "SYN, LAY"
+      },
+      {
+        "key": "linearEnabled",
+        "title": "Aktifkan Linear",
+        "description": "Aktifkan polling read-only ke Linear GraphQL API.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "linearTeams",
+        "title": "Scope tim Linear",
+        "description": "Kunci tim dipisahkan koma (maks. 5), mis. ENG, PRD. Wajib diisi.",
+        "type": "string",
+        "default": "",
+        "placeholder": "ENG, PRD"
+      },
+      {
+        "key": "githubEnabled",
+        "title": "Aktifkan GitHub Issues",
+        "description": "Aktifkan polling read-only ke issue GitHub (pull request diabaikan).",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "githubRepos",
+        "title": "Scope repo GitHub",
+        "description": "Repo dalam format owner/repo, dipisahkan koma (maks. 5). Wajib diisi.",
+        "type": "string",
+        "default": "",
+        "placeholder": "contoh/layanan-sintetis"
       }
     ]
   }

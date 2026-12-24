@@ -1,4 +1,5 @@
 import type { OrcaWorkerApi } from 'orca/worker'
+import { PROVIDER_IDS } from './protocol'
 import type {
   ActivityEvent,
   AppSnapshot,
@@ -41,11 +42,18 @@ import {
   trimForPersistence,
   type PersistedModeState
 } from './core/store'
+import { fetchGitHub, validateGitHubConfig } from './providers/github'
 import { fetchGitLab, validateGitLabConfig } from './providers/gitlab'
+import { fetchJira, validateJiraConfig } from './providers/jira'
+import { fetchLinear, validateLinearConfig } from './providers/linear'
 import { fetchJenkins, validateJenkinsConfig } from './providers/jenkins'
 import { fetchKerjanMcp, validateKerjanConfig } from './providers/kerjan'
 
 const STATUS_BAR_ITEM_ID = 'delivery-desk-unread'
+
+function isProviderId(value: unknown): value is ProviderId {
+  return typeof value === 'string' && (PROVIDER_IDS as readonly string[]).includes(value)
+}
 type StatusBarTone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
 
 let activeTimer: ReturnType<typeof setTimeout> | null = null
@@ -73,7 +81,15 @@ function coerceSettings(raw: Record<string, unknown> | null | undefined): Delive
     jenkinsEnabled: Boolean(s.jenkinsEnabled),
     jenkinsUrl: typeof s.jenkinsUrl === 'string' ? s.jenkinsUrl.trim() : DEFAULT_SETTINGS.jenkinsUrl,
     jenkinsJobs: typeof s.jenkinsJobs === 'string' ? s.jenkinsJobs.trim() : DEFAULT_SETTINGS.jenkinsJobs,
-    jenkinsUsername: typeof s.jenkinsUsername === 'string' ? s.jenkinsUsername.trim() : DEFAULT_SETTINGS.jenkinsUsername
+    jenkinsUsername: typeof s.jenkinsUsername === 'string' ? s.jenkinsUsername.trim() : DEFAULT_SETTINGS.jenkinsUsername,
+    jiraEnabled: Boolean(s.jiraEnabled),
+    jiraUrl: typeof s.jiraUrl === 'string' ? s.jiraUrl.trim() : DEFAULT_SETTINGS.jiraUrl,
+    jiraEmail: typeof s.jiraEmail === 'string' ? s.jiraEmail.trim() : DEFAULT_SETTINGS.jiraEmail,
+    jiraProjects: typeof s.jiraProjects === 'string' ? s.jiraProjects.trim() : DEFAULT_SETTINGS.jiraProjects,
+    linearEnabled: Boolean(s.linearEnabled),
+    linearTeams: typeof s.linearTeams === 'string' ? s.linearTeams.trim() : DEFAULT_SETTINGS.linearTeams,
+    githubEnabled: Boolean(s.githubEnabled),
+    githubRepos: typeof s.githubRepos === 'string' ? s.githubRepos.trim() : DEFAULT_SETTINGS.githubRepos
   }
 }
 
@@ -127,7 +143,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   let secretProtection: 'os-keyring' | 'unavailable' = 'unavailable'
   const poller = new PollingCoordinator()
   const bridge = new OrcaBridge({ host: orca.host })
-  const secretCache: Record<ProviderId, string | null> = { kerjan: null, gitlab: null, jenkins: null }
+  const secretCache = Object.fromEntries(PROVIDER_IDS.map((p) => [p, null])) as Record<ProviderId, string | null>
 
   // M4: Prevent duplicate sends from double-clicks / retries within worker
   const inFlightSends = new Map<string, Promise<SendToOrcaResult>>()
@@ -137,11 +153,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   const currentSecretStatus = (): SecretStatus => ({
     protection: secretProtection,
-    configured: {
-      kerjan: Boolean(secretCache.kerjan),
-      gitlab: Boolean(secretCache.gitlab),
-      jenkins: Boolean(secretCache.jenkins)
-    }
+    configured: Object.fromEntries(PROVIDER_IDS.map((p) => [p, Boolean(secretCache[p])])) as SecretStatus['configured']
   })
 
   const logSafe = (msg: string) => {
@@ -164,7 +176,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       secretProtection = 'unavailable'
     }
 
-    for (const p of ['kerjan', 'gitlab', 'jenkins'] as const) {
+    for (const p of PROVIDER_IDS) {
       try {
         const val = await orca.secrets.get(SECRET_KEYS[p])
         secretCache[p] = typeof val === 'string' && val.trim() ? val.trim() : null
@@ -213,7 +225,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (!orca.host.has('statusBar.update')) return
     const state = currentModeState()
     const unread = state.events.filter((e) => e.unread).length
-    const hasError = (['kerjan', 'gitlab', 'jenkins'] as const).some(
+    const hasError = PROVIDER_IDS.some(
       (p) => state.providerHealth[p].state === 'error' || state.providerHealth[p].state === 'backoff'
     )
     let tone: StatusBarTone = 'neutral'
@@ -303,6 +315,24 @@ export default function activate(orca: OrcaWorkerApi): void {
       isEnabled: (s) => s.jenkinsEnabled,
       isConfigured: (s, hasSecret) => validateJenkinsConfig(s, hasSecret),
       fetch: () => fetchJenkins({ settings, token: secretCache.jenkins })
+    },
+    jira: {
+      id: 'jira',
+      isEnabled: (s) => s.jiraEnabled,
+      isConfigured: (s, hasSecret) => validateJiraConfig(s, hasSecret),
+      fetch: () => fetchJira({ settings, token: secretCache.jira })
+    },
+    linear: {
+      id: 'linear',
+      isEnabled: (s) => s.linearEnabled,
+      isConfigured: (s, hasSecret) => validateLinearConfig(s, hasSecret),
+      fetch: () => fetchLinear({ settings, token: secretCache.linear })
+    },
+    github: {
+      id: 'github',
+      isEnabled: (s) => s.githubEnabled,
+      isConfigured: (s, hasSecret) => validateGitHubConfig(s, hasSecret),
+      fetch: () => fetchGitHub({ settings, token: secretCache.github })
     }
   })
 
@@ -335,7 +365,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       demoState.events = seed.events
       demoState.links = seed.links
       demoState.providerHealth = seed.providers
-      demoState.baselineDone = ['kerjan', 'gitlab', 'jenkins']
+      demoState.baselineDone = [...PROVIDER_IDS]
       demoState.lastPollAt = Date.now()
     }
   }
@@ -385,11 +415,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       manual,
       now: Date.now(),
       settings,
-      hasSecret: {
-        kerjan: Boolean(secretCache.kerjan),
-        gitlab: Boolean(secretCache.gitlab),
-        jenkins: Boolean(secretCache.jenkins)
-      },
+      hasSecret: Object.fromEntries(PROVIDER_IDS.map((p) => [p, Boolean(secretCache[p])])) as Record<ProviderId, boolean>,
       extraSecrets: Object.values(secretCache).filter((x): x is string => Boolean(x)),
       runners: makeRunners(),
       state: liveState
@@ -435,7 +461,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
 
     const runners = makeRunners()
-    for (const p of ['kerjan', 'gitlab', 'jenkins'] as const) {
+    for (const p of PROVIDER_IDS) {
       if (!runners[p].isEnabled(settings)) {
         liveState.providerHealth[p].state = 'disabled'
       } else {
@@ -477,7 +503,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.commands.register('delivery-desk.status', async () => {
     await ensureReady()
     const snap = buildSnapshot()
-    const pStatus = (['kerjan', 'gitlab', 'jenkins'] as const)
+    const pStatus = PROVIDER_IDS
       .map((p) => `${p}=${snap.providers[p].state}`)
       .join(', ')
     return `${APP_BRAND} ${APP_VERSION_LABEL} (${snap.mode}): ${snap.unreadCount} belum dibaca, polling ${snap.paused ? 'dijeda' : snap.settings.pollIntervalSec + ' dtk'} [${pStatus}]`
@@ -567,7 +593,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     const urlChecks: Array<{ enabled: boolean; url: string; label: string }> = [
       { enabled: next.kerjanEnabled, url: next.kerjanUrl, label: 'URL Kerjan MCP' },
       { enabled: next.gitlabEnabled, url: next.gitlabUrl, label: 'URL GitLab' },
-      { enabled: next.jenkinsEnabled, url: next.jenkinsUrl, label: 'URL Jenkins' }
+      { enabled: next.jenkinsEnabled, url: next.jenkinsUrl, label: 'URL Jenkins' },
+      { enabled: next.jiraEnabled, url: next.jiraUrl, label: 'URL Jira' }
     ]
     for (const check of urlChecks) {
       if (check.enabled && check.url) {
@@ -595,7 +622,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
 
     const runners = makeRunners()
-    for (const p of ['kerjan', 'gitlab', 'jenkins'] as const) {
+    for (const p of PROVIDER_IDS) {
       if (!runners[p].isEnabled(settings)) {
         liveState.providerHealth[p].state = 'disabled'
         liveState.providerHealth[p].lastError = null
@@ -624,7 +651,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     await ensureReady()
     const provider = input?.provider
     const token = typeof input?.token === 'string' ? input.token.trim() : ''
-    if (provider !== 'kerjan' && provider !== 'gitlab' && provider !== 'jenkins') {
+    if (!isProviderId(provider)) {
       return { ok: false, code: 'invalid_input', message: 'Sumber data tidak valid.' }
     }
     if (!token) {
@@ -674,7 +701,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('delivery.deleteSecret', async (input): Promise<SecretSaveResult> => {
     await ensureReady()
     const provider = input?.provider
-    if (provider !== 'kerjan' && provider !== 'gitlab' && provider !== 'jenkins') {
+    if (!isProviderId(provider)) {
       return { ok: false, code: 'invalid_input', message: 'Sumber data tidak valid.' }
     }
     try {

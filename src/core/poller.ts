@@ -1,12 +1,14 @@
-import type {
-  ActivityEvent,
-  DeliverySettings,
-  ProviderFetchResult,
-  ProviderHealth,
-  ProviderId,
-  TicketRecord
+import {
+  PROVIDER_IDS,
+  type ActivityEvent,
+  type DeliverySettings,
+  type ProviderFetchResult,
+  type ProviderHealth,
+  type ProviderId,
+  type TicketRecord
 } from '../protocol'
 import { correlateData } from './correlate'
+import { providerOfTicketKey } from './keys'
 import { sanitizeErrorMessage } from './security'
 import type { PersistedModeState } from './store'
 
@@ -53,36 +55,36 @@ export function extractRetryAfterMs(err: unknown): number | undefined {
   return undefined
 }
 
+function emptyByProvider<T>(): Record<ProviderId, T[]> {
+  const out = {} as Record<ProviderId, T[]>
+  for (const p of PROVIDER_IDS) out[p] = []
+  return out
+}
+
 export class PollingCoordinator {
   private inFlight: Promise<PollCycleResult> | null = null
-  private lastRawTickets: Record<ProviderId, Omit<TicketRecord, 'follow' | 'correlation'>[]> = {
-    kerjan: [],
-    gitlab: [],
-    jenkins: []
-  }
-  private lastRawEvents: Record<ProviderId, Omit<ActivityEvent, 'unread' | 'isBaseline' | 'correlation'>[]> = {
-    kerjan: [],
-    gitlab: [],
-    jenkins: []
-  }
+  private lastRawTickets: Record<ProviderId, Omit<TicketRecord, 'follow' | 'correlation'>[]> = emptyByProvider()
+  private lastRawEvents: Record<ProviderId, Omit<ActivityEvent, 'unread' | 'isBaseline' | 'correlation'>[]> =
+    emptyByProvider()
 
   public isRunning(): boolean {
     return this.inFlight !== null
   }
 
   public resetCache(): void {
-    this.lastRawTickets = { kerjan: [], gitlab: [], jenkins: [] }
-    this.lastRawEvents = { kerjan: [], gitlab: [], jenkins: [] }
+    this.lastRawTickets = emptyByProvider()
+    this.lastRawEvents = emptyByProvider()
   }
 
   public seedFromPersisted(state: PersistedModeState): void {
-    const providers: ProviderId[] = ['kerjan', 'gitlab', 'jenkins']
-    for (const p of providers) {
+    for (const p of PROVIDER_IDS) {
       this.lastRawEvents[p] = state.events
         .filter((e) => e.provider === p)
         .map(({ unread: _u, isBaseline: _b, correlation: _c, ...rest }) => rest)
+      this.lastRawTickets[p] = state.tickets
+        .filter((t) => providerOfTicketKey(t.key) === p)
+        .map(({ follow: _f, correlation: _c, mr: _m, build: _b, ...rest }) => rest)
     }
-    this.lastRawTickets.kerjan = state.tickets.map(({ follow: _f, correlation: _c, mr: _m, build: _b, ...rest }) => rest)
   }
 
   public async runOnce(options: PollCycleOptions): Promise<PollCycleResult> {
@@ -102,7 +104,7 @@ export class PollingCoordinator {
       return { skipped: true, newEvents: [], changed: false }
     }
 
-    const providers: ProviderId[] = ['kerjan', 'gitlab', 'jenkins']
+    const providers: readonly ProviderId[] = PROVIDER_IDS
     const previousUnreadById = new Map<string, boolean>()
     for (const ev of state.events) {
       previousUnreadById.set(ev.id, ev.unread)
@@ -135,7 +137,7 @@ export class PollingCoordinator {
             changed = true
           }
           this.lastRawEvents[p] = []
-          if (p === 'kerjan') this.lastRawTickets.kerjan = []
+          this.lastRawTickets[p] = []
           return
         }
 
@@ -185,16 +187,8 @@ export class PollingCoordinator {
 
     state.lastPollAt = now
 
-    const allRawTickets = [
-      ...this.lastRawTickets.kerjan,
-      ...this.lastRawTickets.gitlab,
-      ...this.lastRawTickets.jenkins
-    ]
-    const allRawEvents = [
-      ...this.lastRawEvents.kerjan,
-      ...this.lastRawEvents.gitlab,
-      ...this.lastRawEvents.jenkins
-    ]
+    const allRawTickets = PROVIDER_IDS.flatMap((p) => this.lastRawTickets[p])
+    const allRawEvents = PROVIDER_IDS.flatMap((p) => this.lastRawEvents[p])
 
     // Deduplicate raw events by ID (keep newest timestamp)
     const dedupMap = new Map<string, Omit<ActivityEvent, 'unread' | 'isBaseline' | 'correlation'>>()

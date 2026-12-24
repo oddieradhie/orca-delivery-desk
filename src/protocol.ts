@@ -1,9 +1,10 @@
 export const APP_ID = 'delivery-desk'
 export const APP_BRAND = 'Delivery Desk'
-export const APP_VERSION = '0.1.0'
-export const APP_VERSION_LABEL = 'v0.1.0'
+export const APP_VERSION = '0.2.0'
+export const APP_VERSION_LABEL = 'v0.2.0'
 
-export type ProviderId = 'kerjan' | 'gitlab' | 'jenkins'
+export type ProviderId = 'kerjan' | 'gitlab' | 'jenkins' | 'jira' | 'linear' | 'github'
+export const PROVIDER_IDS: readonly ProviderId[] = ['kerjan', 'gitlab', 'jenkins', 'jira', 'linear', 'github']
 export type PollIntervalSec = 30 | 60 | 180
 export type BadgeTone = 'blue' | 'red' | 'green' | 'amber' | 'gray' | 'violet'
 export type CorrelationStatus = 'cocok' | 'tidak_cocok' | 'ambigu' | 'belum_terhubung'
@@ -20,13 +21,19 @@ export type ProviderHealthState =
 export const PROVIDER_NAMES: Record<ProviderId, string> = {
   kerjan: 'Kerjan',
   gitlab: 'GitLab',
-  jenkins: 'Jenkins'
+  jenkins: 'Jenkins',
+  jira: 'Jira',
+  linear: 'Linear',
+  github: 'GitHub Issues'
 }
 
 export const SECRET_KEYS: Record<ProviderId, string> = {
   kerjan: 'kerjan.token',
   gitlab: 'gitlab.token',
-  jenkins: 'jenkins.token'
+  jenkins: 'jenkins.token',
+  jira: 'jira.token',
+  linear: 'linear.token',
+  github: 'github.token'
 }
 
 export const ALLOWED_INTERVALS: readonly PollIntervalSec[] = [30, 60, 180]
@@ -139,6 +146,14 @@ export interface DeliverySettings {
   jenkinsUrl: string
   jenkinsJobs: string
   jenkinsUsername: string
+  jiraEnabled: boolean
+  jiraUrl: string
+  jiraEmail: string
+  jiraProjects: string
+  linearEnabled: boolean
+  linearTeams: string
+  githubEnabled: boolean
+  githubRepos: string
 }
 
 export const DEFAULT_SETTINGS: DeliverySettings = {
@@ -156,7 +171,15 @@ export const DEFAULT_SETTINGS: DeliverySettings = {
   jenkinsEnabled: false,
   jenkinsUrl: '',
   jenkinsJobs: '',
-  jenkinsUsername: ''
+  jenkinsUsername: '',
+  jiraEnabled: false,
+  jiraUrl: '',
+  jiraEmail: '',
+  jiraProjects: '',
+  linearEnabled: false,
+  linearTeams: '',
+  githubEnabled: false,
+  githubRepos: ''
 }
 
 export interface SecretStatus {

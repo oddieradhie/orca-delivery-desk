@@ -24,12 +24,12 @@ import {
 import { mountTestWorker } from './helpers/mockWorker'
 
 describe('worker integration', () => {
-  test('enforces version v0.1.0, live/demo isolation, and statusBar updates', async () => {
+  test('enforces version v0.2.0, live/demo isolation, and statusBar updates', async () => {
     const worker = await mountTestWorker(workerModule, { secretProtection: 'os-keyring' })
 
     const liveSnap = await worker.request<AppSnapshot>('delivery.getState')
-    assert.equal(liveSnap.version, '0.1.0')
-    assert.equal(liveSnap.versionLabel, 'v0.1.0')
+    assert.equal(liveSnap.version, '0.2.0')
+    assert.equal(liveSnap.versionLabel, 'v0.2.0')
     assert.equal(liveSnap.mode, 'live')
     assert.equal(liveSnap.events.length, 0)
 
@@ -103,7 +103,7 @@ describe('worker integration', () => {
     assert.ok(toggleOut.includes('dijeda'))
 
     const statusOut = await worker.command<string>('delivery-desk.status')
-    assert.ok(statusOut.includes('v0.1.0'))
+    assert.ok(statusOut.includes('v0.2.0'))
 
     assert.deepEqual(worker.refusals, [])
     await worker.deactivate()

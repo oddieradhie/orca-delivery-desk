@@ -1,3 +1,4 @@
+import { PROVIDER_IDS } from '../protocol'
 import type {
   ActivityEvent,
   AppSnapshot,
@@ -153,6 +154,12 @@ export function createDefaultHealth(provider: ProviderId): ProviderHealth {
   }
 }
 
+function providerRecord<T>(make: (provider: ProviderId) => T): Record<ProviderId, T> {
+  const out = {} as Record<ProviderId, T>
+  for (const p of PROVIDER_IDS) out[p] = make(p)
+  return out
+}
+
 export function createEmptyModeState(): PersistedModeState {
   return {
     version: 1,
@@ -160,14 +167,10 @@ export function createEmptyModeState(): PersistedModeState {
     lastPollAt: null,
     demoSeq: 0,
     followedKeys: [],
-    seenIds: { kerjan: [], gitlab: [], jenkins: [] },
+    seenIds: providerRecord((): string[] => []),
     unreadIds: [],
     baselineDone: [],
-    providerHealth: {
-      kerjan: createDefaultHealth('kerjan'),
-      gitlab: createDefaultHealth('gitlab'),
-      jenkins: createDefaultHealth('jenkins')
-    },
+    providerHealth: providerRecord((p) => createDefaultHealth(p)),
     events: [],
     tickets: [],
     links: {}
@@ -179,15 +182,10 @@ export function normalizeLoadedState(raw: unknown): PersistedModeState {
   if (!raw || typeof raw !== 'object') return empty
   const obj = raw as Partial<PersistedModeState>
 
-  const providers: ProviderId[] = ['kerjan', 'gitlab', 'jenkins']
-  const seenIds: Record<ProviderId, string[]> = { kerjan: [], gitlab: [], jenkins: [] }
-  const providerHealth: Record<ProviderId, ProviderHealth> = {
-    kerjan: createDefaultHealth('kerjan'),
-    gitlab: createDefaultHealth('gitlab'),
-    jenkins: createDefaultHealth('jenkins')
-  }
+  const seenIds = providerRecord((): string[] => [])
+  const providerHealth = providerRecord((p) => createDefaultHealth(p))
 
-  for (const p of providers) {
+  for (const p of PROVIDER_IDS) {
     const arr = obj.seenIds?.[p]
     if (Array.isArray(arr)) {
       seenIds[p] = arr.filter((x): x is string => typeof x === 'string').slice(-MAX_SEEN_PER_PROVIDER)
@@ -212,7 +210,7 @@ export function normalizeLoadedState(raw: unknown): PersistedModeState {
     ? Array.from(new Set(obj.unreadIds.filter((x): x is string => typeof x === 'string'))).slice(-MAX_EVENTS)
     : []
   const baselineDone = Array.isArray(obj.baselineDone)
-    ? obj.baselineDone.filter((x): x is ProviderId => x === 'kerjan' || x === 'gitlab' || x === 'jenkins')
+    ? obj.baselineDone.filter((x): x is ProviderId => (PROVIDER_IDS as readonly string[]).includes(x))
     : []
 
   const links: Record<string, TicketOrcaLink[]> = {}
@@ -325,17 +323,16 @@ function capLink(link: TicketOrcaLink, small = false): TicketOrcaLink {
 }
 
 export function trimForPersistence(state: PersistedModeState, maxBytes = STORAGE_MAX_BYTES): PersistedModeState {
-  const providers: ProviderId[] = ['kerjan', 'gitlab', 'jenkins']
-  const seenIds: Record<ProviderId, string[]> = { kerjan: [], gitlab: [], jenkins: [] }
-  for (const p of providers) {
-    seenIds[p] = Array.from(new Set(state.seenIds[p].map((x) => clip(x, 300)))).slice(-MAX_SEEN_PER_PROVIDER)
-  }
+  const seenIds = providerRecord((p): string[] =>
+    Array.from(new Set((state.seenIds[p] ?? []).map((x) => clip(x, 300)))).slice(-MAX_SEEN_PER_PROVIDER)
+  )
   let followedKeys = Array.from(new Set(state.followedKeys.map((k) => clip(k, 80).toUpperCase()))).slice(0, 200)
-  const providerHealth: Record<ProviderId, ProviderHealth> = {
-    kerjan: { ...state.providerHealth.kerjan, lastError: state.providerHealth.kerjan.lastError ? clip(state.providerHealth.kerjan.lastError, 260) : null },
-    gitlab: { ...state.providerHealth.gitlab, lastError: state.providerHealth.gitlab.lastError ? clip(state.providerHealth.gitlab.lastError, 260) : null },
-    jenkins: { ...state.providerHealth.jenkins, lastError: state.providerHealth.jenkins.lastError ? clip(state.providerHealth.jenkins.lastError, 260) : null }
-  }
+  const providerHealth = providerRecord(
+    (p): ProviderHealth => ({
+      ...state.providerHealth[p],
+      lastError: state.providerHealth[p].lastError ? clip(state.providerHealth[p].lastError!, 260) : null
+    })
+  )
   let events: ActivityEvent[] = state.events.slice(0, MAX_EVENTS).map((e) => capEvent(e, 1200, 1600))
   let tickets: TicketRecord[] = state.tickets.slice(0, MAX_TICKETS).map((t) => capTicket(t))
   const links: Record<string, TicketOrcaLink[]> = {}
@@ -407,7 +404,7 @@ export function trimForPersistence(state: PersistedModeState, maxBytes = STORAGE
   // Last resorts for dedupe bookkeeping.
   while (!fits(candidate) && (followedKeys.length > 0 || Object.values(seenIds).some((a) => a.length > 0))) {
     if (followedKeys.length > 0) followedKeys = followedKeys.slice(0, Math.floor(followedKeys.length * 0.7))
-    for (const p of providers) {
+    for (const p of PROVIDER_IDS) {
       if (seenIds[p].length > 0) seenIds[p] = seenIds[p].slice(-Math.floor(seenIds[p].length * 0.7))
     }
     candidate = build()
@@ -418,7 +415,7 @@ export function trimForPersistence(state: PersistedModeState, maxBytes = STORAGE
     tickets = []
     for (const key of Object.keys(links)) delete links[key]
     followedKeys = []
-    for (const p of providers) seenIds[p] = []
+    for (const p of PROVIDER_IDS) seenIds[p] = []
     candidate = build()
   }
   return candidate
@@ -485,7 +482,7 @@ export function boundSnapshotForResult(
       Object.entries(out.settings).map(([k, v]) => [k, typeof v === 'string' ? clip(v, 300) : v])
     ) as AppSnapshot['settings']
     const boundedProviders = Object.fromEntries(
-      (['kerjan', 'gitlab', 'jenkins'] as ProviderId[]).map((p) => [
+      PROVIDER_IDS.map((p) => [
         p,
         {
           ...out.providers[p],

@@ -113,7 +113,10 @@ function makeHugeState() {
   state.seenIds = {
     kerjan: Array.from({ length: 550 }, (_, i) => `kerjan-seen-${i}-${'s'.repeat(200)}`),
     gitlab: Array.from({ length: 550 }, (_, i) => `gitlab-seen-${i}-${'s'.repeat(200)}`),
-    jenkins: Array.from({ length: 550 }, (_, i) => `jenkins-seen-${i}-${'s'.repeat(200)}`)
+    jenkins: Array.from({ length: 550 }, (_, i) => `jenkins-seen-${i}-${'s'.repeat(200)}`),
+    jira: [],
+    linear: [],
+    github: []
   }
   state.providerHealth.kerjan.lastError = BIG_TEXT.slice(0, 2000)
   state.providerHealth.kerjan.state = 'backoff'
@@ -177,8 +180,8 @@ describe('storage and panel payload bounds', () => {
   test('boundSnapshotForResult stays under 1 MiB and object cap including links/notifications', () => {
     const state = makeHugeState()
     const snapshot: AppSnapshot = {
-      version: '0.1.0',
-      versionLabel: 'v0.1.0',
+      version: '0.2.0',
+      versionLabel: 'v0.2.0',
       brand: 'Delivery Desk',
       mode: 'live',
       revision: 1,
@@ -194,7 +197,7 @@ describe('storage and panel payload bounds', () => {
       providers: state.providerHealth,
       secretStatus: {
         protection: 'os-keyring',
-        configured: { kerjan: true, gitlab: false, jenkins: false }
+        configured: { kerjan: true, gitlab: false, jenkins: false, jira: false, linear: false, github: false }
       },
       recentNotifications: state.events.slice(0, 5)
     }

@@ -46,6 +46,14 @@ export function parseRetryAfterMs(value: string | null): number | undefined {
   return undefined
 }
 
+// GitHub signals an exhausted quota with x-ratelimit-reset (epoch seconds) and no Retry-After.
+export function parseRateLimitResetMs(headers: Headers): number | undefined {
+  if (headers.get('x-ratelimit-remaining') !== '0') return undefined
+  const reset = Number(headers.get('x-ratelimit-reset'))
+  if (!Number.isFinite(reset) || reset <= 0) return undefined
+  return Math.max(0, Math.round(reset * 1000 - Date.now()))
+}
+
 function decodeUtf8TailBytes(bytes: Uint8Array, wrapped: boolean): string {
   let start = 0
   if (wrapped) {
@@ -238,7 +246,7 @@ export async function safeFetchText(url: string, options: SafeFetchOptions): Pro
 
     if (!res.ok) {
       const errBody = await readStreamHead(res, 1024)
-      const retryAfterMs = parseRetryAfterMs(res.headers.get('retry-after'))
+      const retryAfterMs = parseRetryAfterMs(res.headers.get('retry-after')) ?? parseRateLimitResetMs(res.headers)
       const detail = redactSecrets(errBody.text.slice(0, 180), options.extraSecrets).replace(/\s+/g, ' ').trim()
       const suffix = detail ? `: ${detail}` : ''
       throw new ProviderHttpError(`HTTP ${res.status}${suffix}`, res.status, retryAfterMs)
