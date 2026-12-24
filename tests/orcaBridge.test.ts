@@ -341,10 +341,42 @@ describe('orcaBridge', () => {
         targetConfirmed: false
       }
     )
+    // Bot address alone cannot confirm a chat-specific target.
     assert.equal(
       parseSendReceipt(
         { result: { messageId: 'msg_77', recipients: [{ address: 'bot:Delivery' }] } },
         { botName: 'Delivery', chatId: 'chat-active' }
+      ).targetConfirmed,
+      false
+    )
+    // Positive: the chat's own ID (receipt chatId, or chat address in recipients) confirms it.
+    assert.equal(
+      parseSendReceipt(
+        { result: { messageId: 'msg_77', chatId: 'Chat-Active' } },
+        { botName: 'Delivery', chatId: 'chat-active' }
+      ).targetConfirmed,
+      true
+    )
+    assert.equal(
+      parseSendReceipt(
+        { result: { messageId: 'msg_77', recipients: ['orca_session_id:chat-active'] } },
+        { botName: 'Delivery', chatId: 'chat-active' }
+      ).targetConfirmed,
+      true
+    )
+    // Negative: right bot but a different chat in the receipt is a conflict, never confirmed.
+    assert.equal(
+      parseSendReceipt(
+        { result: { messageId: 'msg_77', chatId: 'chat-other', recipients: ['bot:Delivery', 'chat:chat-other'] } },
+        { botName: 'Delivery', chatId: 'chat-active' }
+      ).targetConfirmed,
+      false
+    )
+    // Positive without a chat ID target (new/Home Chat): the bot address is the only evidence.
+    assert.equal(
+      parseSendReceipt(
+        { result: { messageId: 'msg_77', recipients: [{ address: 'bot:Delivery' }] } },
+        { botName: 'Delivery', chatMode: 'home' }
       ).targetConfirmed,
       true
     )
@@ -432,7 +464,10 @@ describe('orcaBridge', () => {
     const okExec = makeCliExec({
       sendOutcome: {
         code: 0,
-        stdout: JSON.stringify({ ok: true, result: { messageId: 'msg_9', recipients: ['bot:Delivery'] } }),
+        stdout: JSON.stringify({
+          ok: true,
+          result: { messageId: 'msg_9', chatId: 'chat-active', recipients: ['bot:Delivery'] }
+        }),
         stderr: ''
       }
     })

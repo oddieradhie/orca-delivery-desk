@@ -76,6 +76,7 @@
     query: '',
     filter: 'Semua',
     selectedEventId: null,
+    linkContext: null,
     selectedTicketKey: null,
     detailOpen: false,
     toastTimer: null,
@@ -706,7 +707,7 @@
 
   function showLinksDrawer() {
     const snap = state.snapshot;
-    const ticket = currentTicket();
+    const ticket = state.linkContext ? state.linkContext.ticket : null;
     if (!snap || !ticket) return;
     const links = snap.links[ticket.key] || [];
     const body =
@@ -729,7 +730,7 @@
       'links',
       'Chat terkait',
       body,
-      '<button type="button" class="btn primary" data-action="open-compose">' + icon('plus', 14) + 'Pilih tujuan</button>'
+      '<button type="button" class="btn primary" data-action="open-compose" data-bound="links">' + icon('plus', 14) + 'Pilih tujuan</button>'
     );
   }
 
@@ -744,27 +745,40 @@
       'Jalur "orca agent send" tidak dipakai karena hanya menerima isi pesan lewat argv. Gunakan tombol Salin prompt.';
   }
 
+  // Copies of the ticket/event/mode the user is looking at. Polling can insert a newer event and
+  // move selectedEventId (null = first event) to it, so follow-up steps read these copies only.
+  function captureBoundContext() {
+    const snap = state.snapshot;
+    const ev = currentEvent();
+    const ticket = currentTicket();
+    return {
+      snapshotMode: snap ? snap.mode : null,
+      event: ev ? JSON.parse(JSON.stringify(ev)) : null,
+      ticket: ticket ? JSON.parse(JSON.stringify(ticket)) : null
+    };
+  }
+
+  function contextFromDraft(d) {
+    return { snapshotMode: d.snapshotMode || null, event: d.sourceEvent || null, ticket: d.sourceTicket || null };
+  }
+
   function draftSourceEvent(d) {
-    if (d && Object.prototype.hasOwnProperty.call(d, 'sourceEvent')) return d.sourceEvent || null;
-    return currentEvent();
+    return d ? d.sourceEvent || null : null;
   }
 
   function draftSourceTicket(d) {
-    if (d && Object.prototype.hasOwnProperty.call(d, 'sourceTicket')) return d.sourceTicket || null;
-    return currentTicket();
+    return d ? d.sourceTicket || null : null;
   }
 
   function makeRequestId() {
     return 'req-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
   }
 
-  async function startCompose() {
-    const ev = currentEvent();
-    const ticket = currentTicket();
-    const snap = state.snapshot;
-    if (!ev || !snap) return;
-    const frozenEvent = JSON.parse(JSON.stringify(ev));
-    const frozenTicket = ticket ? JSON.parse(JSON.stringify(ticket)) : null;
+  async function startCompose(bound) {
+    const ctx = bound || captureBoundContext();
+    if (!ctx.event || !state.snapshot) return;
+    const frozenEvent = ctx.event;
+    const frozenTicket = ctx.ticket;
     const ticketKey = frozenTicket ? frozenTicket.key : (frozenEvent.ticketKey || 'UMUM');
 
     // L4 & L5: Never pre-select Home Chat, Agent, or Workspace — user chooses explicitly!
@@ -775,7 +789,7 @@
     state.botChatsState = { loading: false, ok: false, chats: [], canCreateNew: false, reason: '', newChatReason: '' };
     state.draft = {
       mode: 'bot',
-      snapshotMode: snap.mode,
+      snapshotMode: ctx.snapshotMode,
       eventId: frozenEvent.id,
       ticketKey: ticketKey,
       provider: frozenEvent.provider,
@@ -1168,8 +1182,16 @@
     }
 
     if (action === 'open-history') { showHistoryDrawer(); return; }
-    if (action === 'open-links') { showLinksDrawer(); return; }
-    if (action === 'open-compose') { await startCompose(); return; }
+    if (action === 'open-links') {
+      // From the result drawer, the link belongs to the ticket that was just sent to.
+      state.linkContext = state.drawerKind === 'result' && state.draft ? contextFromDraft(state.draft) : captureBoundContext();
+      showLinksDrawer();
+      return;
+    }
+    if (action === 'open-compose') {
+      await startCompose(el.getAttribute('data-bound') === 'links' ? state.linkContext : null);
+      return;
+    }
     if (action === 'back-compose') { renderComposeDrawer(); return; }
 
     if (action === 'open-external') {

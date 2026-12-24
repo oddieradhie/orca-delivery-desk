@@ -299,23 +299,24 @@ function receiptTargetMatches(addresses: readonly string[], target: SendReceiptT
     .filter(Boolean)
   if (!expectedChatId && expectedBotNames.length === 0) return false
 
-  for (const raw of addresses) {
-    const address = raw.trim().toLowerCase()
-    if (!address) continue
-    if (expectedChatId) {
-      if (
-        normalizeReceiptChatId(address) === expectedChatId ||
-        address === `chat:${expectedChatId}` ||
-        address === `orca_session_id:${expectedChatId}`
-      ) {
-        return true
-      }
-    }
-    for (const bot of expectedBotNames) {
-      if (address === `bot:${bot}` || address === bot) return true
-    }
+  // When the user picked a specific chat, only that chat's ID/address proves the target.
+  // A bot address on the receipt would also match other chats of the same bot.
+  if (expectedChatId) {
+    return addresses.some((raw) => {
+      const address = raw.trim().toLowerCase()
+      return (
+        address !== '' &&
+        (normalizeReceiptChatId(address) === expectedChatId ||
+          address === `chat:${expectedChatId}` ||
+          address === `orca_session_id:${expectedChatId}`)
+      )
+    })
   }
-  return false
+
+  return addresses.some((raw) => {
+    const address = raw.trim().toLowerCase()
+    return address !== '' && expectedBotNames.some((bot) => address === `bot:${bot}` || address === bot)
+  })
 }
 
 export function parseSendReceipt(

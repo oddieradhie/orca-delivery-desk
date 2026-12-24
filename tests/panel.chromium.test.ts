@@ -824,6 +824,146 @@ window.__handlers['delivery.sendToOrca'] = async function (input, options) {
     }
   })
 
+  async function emitSnapshot(page: PageHandle, snapshot: AppSnapshot): Promise<void> {
+    await page.evaluate(
+      `window.__snapshot = ${JSON.stringify(snapshot)}; window.__emitPlugin('delivery.changed', { mode: 'live', revision: ${snapshot.revision}, unreadCount: ${snapshot.unreadCount}, lastPollAt: ${Date.now()}, polling: false });`
+    )
+  }
+
+  // Pilih tujuan from the links drawer through to the preview, choosing the existing chat.
+  async function chooseLinkedTargetAndPreview(page: PageHandle): Promise<void> {
+    await click(page, '#layer [data-action="open-compose"]')
+    await waitFor(page, 'document.querySelectorAll("#composeBot option").length > 1')
+    await selectValue(page, 'composeBot', 'Delivery')
+    await waitFor(page, 'document.querySelectorAll("#composeChat option").length >= 2')
+    await selectValue(page, 'composeChat', 'chat-active')
+    await waitFor(page, '!document.querySelector(\'[data-action="compose-preview"]\').disabled')
+    await click(page, '[data-action="compose-preview"]')
+    await waitFor(page, 'Boolean(document.querySelector("[data-action=\\"send-confirm\\"]"))')
+  }
+
+  const LINK_A = {
+    id: 'link-a1',
+    ticketKey: 'DEMO-101',
+    kind: 'bot' as const,
+    targetId: 'Delivery',
+    targetName: 'Delivery',
+    chatId: 'chat-active',
+    chatTitle: 'Topik aktif',
+    messageId: 'msg-old',
+    targetConfirmed: true,
+    linkedAt: 1_700_000_000_000
+  }
+
+  const LINKS_SCENARIO = `
+window.__sendCalls = [];
+window.__handlers['delivery.listDestinations'] = async function () { return ${JSON.stringify(DESTINATIONS)}; };
+window.__handlers['delivery.listBotChats'] = async function () {
+  return { ok: true, canCreateNew: false, chats: [{ id: 'chat-active', title: 'Topik aktif', lastActivityAt: 200, home: false, closed: false }] };
+};
+window.__handlers['delivery.sendToOrca'] = async function (input) {
+  window.__sendCalls.push({ input: input });
+  return { ok: true, status: 'sent', messageId: 'msg-links', targetConfirmed: true, copyPrompt: 'x' };
+};
+`
+
+  test('links drawer and Pilih tujuan stay on ticket A when polling inserts B first and A later disappears', async () => {
+    const snapshotA = makeSnapshot({ links: { 'DEMO-101': [LINK_A] } })
+    const eventA = snapshotA.events[0]
+    const ticketA = snapshotA.tickets[0]
+    const eventB = {
+      ...eventA,
+      id: 'event-B',
+      ticketKey: 'DEMO-102',
+      title: 'Aktivitas B baru',
+      subtitle: 'B · baru masuk',
+      body: 'Isi B yang tidak boleh masuk ke draft A',
+      timestamp: eventA.timestamp + 10_000
+    }
+    const ticketB = { ...ticketA, key: 'DEMO-102', title: 'Tiket B', updatedAt: ticketA.updatedAt + 10_000 }
+    const page = await openPage(snapshotA, LINKS_SCENARIO)
+    try {
+      await click(page, '[data-action="open-links"]')
+      await waitFor(page, 'document.getElementById("layer").innerText.includes("DEMO-101 · Ekspor CSV")')
+
+      // Poll inserts B before A while selectedEventId is still null.
+      await emitSnapshot(page, makeSnapshot({ revision: 2, unreadCount: 2, events: [eventB, eventA], tickets: [ticketB, ticketA], links: snapshotA.links }))
+      await waitFor(page, 'document.querySelector(".list") && document.querySelector(".list").innerText.includes("Aktivitas B baru")')
+      let layerText = await page.evaluate<string>('document.getElementById("layer").innerText')
+      assert.ok(layerText.includes('DEMO-101 · Ekspor CSV'), 'links drawer stays on ticket A')
+      assert.equal(layerText.includes('Tiket B'), false)
+
+      // A disappears from the snapshot. Pilih tujuan must keep A, not fall back to B.
+      await emitSnapshot(page, makeSnapshot({ revision: 3, unreadCount: 2, events: [eventB], tickets: [ticketB], links: {} }))
+      await waitFor(page, 'document.querySelector(".list") && !document.querySelector(".list").innerText.includes("Komentar baru")')
+
+      await chooseLinkedTargetAndPreview(page)
+      const msgValue = await page.evaluate<string>('document.getElementById("previewMsg").value')
+      assert.ok(msgValue.includes('Bisakah kolom tanggal'), 'preview keeps event A body')
+      assert.equal(msgValue.includes('Isi B'), false)
+
+      await click(page, '[data-action="send-confirm"]')
+      await waitFor(page, 'window.__sendCalls.length === 1')
+      const payload = await page.evaluate<{ ticketKey: string; eventId: string; message: string }>('window.__sendCalls[0].input')
+      assert.equal(payload.ticketKey, 'DEMO-101')
+      assert.equal(payload.eventId, eventA.id)
+      assert.ok(payload.message.includes('Bisakah kolom tanggal'))
+      assert.equal(payload.message.includes('Aktivitas B baru'), false)
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('remove-link keeps the links drawer and the next Pilih tujuan on ticket A after polling inserts B first', async () => {
+    const scenario = `${LINKS_SCENARIO}
+window.__handlers['delivery.removeLink'] = async function () {
+  window.__snapshot = Object.assign({}, window.__snapshot, { links: {} });
+  return window.__snapshot;
+};
+`
+    const snapshotA = makeSnapshot({ links: { 'DEMO-101': [LINK_A] } })
+    const eventA = snapshotA.events[0]
+    const ticketA = snapshotA.tickets[0]
+    const eventB = {
+      ...eventA,
+      id: 'event-B',
+      ticketKey: 'DEMO-102',
+      title: 'Aktivitas B baru',
+      body: 'Isi B yang tidak boleh masuk',
+      timestamp: eventA.timestamp + 10_000
+    }
+    const ticketB = { ...ticketA, key: 'DEMO-102', title: 'Tiket B', updatedAt: ticketA.updatedAt + 10_000 }
+    const page = await openPage(snapshotA, scenario)
+    try {
+      await click(page, '[data-action="open-links"]')
+      await waitFor(page, 'document.getElementById("layer").innerText.includes("DEMO-101 · Ekspor CSV")')
+
+      await emitSnapshot(page, makeSnapshot({ revision: 2, unreadCount: 2, events: [eventB, eventA], tickets: [ticketB, ticketA], links: snapshotA.links }))
+      await waitFor(page, 'document.querySelector(".list") && document.querySelector(".list").innerText.includes("Aktivitas B baru")')
+
+      await click(page, '#layer [data-action="remove-link"]')
+      await waitFor(page, 'document.getElementById("layer").innerText.includes("Belum ada chat terkait")')
+      const layerText = await page.evaluate<string>('document.getElementById("layer").innerText')
+      assert.ok(layerText.includes('DEMO-101 · Ekspor CSV'), 'links drawer after remove-link stays on ticket A')
+      assert.equal(layerText.includes('Tiket B'), false)
+      const removed = await page.evaluate<{ ticketKey: string; linkId: string }>(
+        'window.__calls.find(function (c) { return c.name === "delivery.removeLink"; }).input'
+      )
+      assert.equal(removed.ticketKey, 'DEMO-101')
+      assert.equal(removed.linkId, 'link-a1')
+
+      await chooseLinkedTargetAndPreview(page)
+      await click(page, '[data-action="send-confirm"]')
+      await waitFor(page, 'window.__sendCalls.length === 1')
+      const payload = await page.evaluate<{ ticketKey: string; eventId: string; message: string }>('window.__sendCalls[0].input')
+      assert.equal(payload.ticketKey, 'DEMO-101')
+      assert.equal(payload.eventId, eventA.id)
+      assert.equal(payload.message.includes('Isi B'), false)
+    } finally {
+      await page.close()
+    }
+  })
+
   test('preview shows clear no-sender-identity warning and Salin prompt fallback for impacted modes', async () => {
     const blockedDestinations = {
       ...DESTINATIONS,
