@@ -149,6 +149,8 @@ The status bar icon shows the number of unread activities. Click the icon to che
 
 Turn on **Synthetic demo mode** in the plugin settings to see the panel with sample data. Demo data is stored separately from real data (`deliveryDesk.demo.v1` and `deliveryDesk.live.v1`), and the **Demo** label is always shown in the header. In demo mode, send targets are synthetic and the send step only simulates locally. No real service or CLI is called.
 
+**Upgrading from 0.2.0.** Demo data saved by 0.2.0 is upgraded once, the first time the worker loads it. The upgrade renames the synthetic repo names inside stored keys and IDs (for example `contoh/layanan-sintetis` becomes `example/synthetic-service`), translates the synthetic labels and text to English, and refreshes the sample events and tickets from the English dataset. Follows, chat links, read state, and the demo sequence are kept. The upgraded store is marked with dataset version 2, so later loads do nothing. Live data, settings, and secrets are not changed.
+
 ## Configuring Each Source
 
 All sources are optional and off by default. Enable only the ones you need. The examples below use the synthetic `.invalid` domain and sample values. Replace them with your own.
@@ -254,7 +256,7 @@ The plugin calls the Orca CLI with `execFile`, without a shell. Arguments are se
 
 ## Storage and Privacy
 
-- **Tokens** (`kerjan.token`, `gitlab.token`, `jenkins.token`) are stored through `secrets:own`, encrypted and protected by the OS keyring. The plugin checks `secrets.protection()` and refuses to store a token if no keyring is available. Tokens are never written to a settings file or to ordinary storage.
+- **Tokens** are stored through Orca's `secrets:own` (the plugin's own encrypted secret store, protected by the OS keyring). The six secret names are `kerjan.token`, `gitlab.token`, `jenkins.token`, `jira.token`, `linear.token`, and `github.token`. The plugin checks `secrets.protection()` and refuses to store a token if no keyring is available. Tokens are never written to a settings file or to ordinary storage.
 - **Non-secret settings** (interval, URLs, scopes, demo mode, and other options) are stored through `settings:own`.
 - **State** (activity, ticket links, read status, and deduplication IDs) is stored through `storage:own` in two separate spaces, `live` and `demo`. Size is limited: panel messages are capped at about 256 KiB and panel results at 1 MiB.
 - **Redaction**: tokens, Authorization headers, credentials in URLs, and private keys are removed before data is shown or stored. Error messages are also limited and redacted.

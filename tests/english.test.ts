@@ -15,7 +15,15 @@ const FILES = [
   'src/core/orcaBridge.ts',
   'src/core/correlate.ts',
   'src/core/security.ts',
-  'src/core/demo.ts'
+  'src/core/demo.ts',
+  'src/core/store.ts',
+  'src/providers/github.ts',
+  'src/providers/gitlab.ts',
+  'src/providers/jenkins.ts',
+  'src/providers/jira.ts',
+  'src/providers/kerjan.ts',
+  'src/providers/linear.ts',
+  'src/providers/http.ts'
 ]
 // Indonesian words that never appear in English product text. Protocol values
 // (cocok, tidak_cocok), Kerjan/GitLab status regexes and source data are not scanned.
@@ -26,6 +34,8 @@ function visibleText(source: string): string {
   return source
     .split('\n')
     .filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line))
+    // Regexes that match Indonesian source content (GitLab review notes, Kerjan status) are not product text.
+    .filter((line) => !line.includes('.test('))
     .join('\n')
 }
 

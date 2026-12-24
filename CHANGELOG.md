@@ -9,15 +9,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - The plugin defaults to **English**. The panel (`lang="en"`), status bar, manifest labels and descriptions, filters, tooltips, accessibility labels, onboarding, settings, notifications, validation and error messages, correlation reasons, default prompts, demo mode and synthetic examples are now in English. The README and CHANGELOG are in English too.
 - The filter labels are `All`, `Unread`, and `Following`. The instruction labels are `Review update`, `Analyze failure`, `Draft plan`, `Review changes`, and `Custom instruction`.
 - The version is **0.2.1** in `orca-plugin.json`, `package.json`, the protocol constant, the panel title, the loading label, and the status bar tooltip.
-- The demo dataset uses English titles and names, and the time zones in demo logs are written as UTC offsets.
+- The demo dataset uses English titles and names, and the time zones in demo logs are written as UTC offsets. The synthetic repos are now `example/synthetic-service`, `reporting-service`, `web-app`, `contact-service`, and team `demo-team`.
+- Relative times read `Just now`, `… min`, `… h`, `… d`, and `… ago`. Interval options read `30 s`, `60 s`, and `3 min`.
+
+### Upgrade
+- Synthetic demo data saved by 0.2.0 (dataset version 1) is upgraded once, on the first worker load. Stored keys and IDs are renamed to the English synthetic names, labels are translated, and sample events and tickets are refreshed from the English dataset. Follows, chat links, read state, and the demo sequence are kept. The store is marked with dataset version 2, so later loads leave it alone.
+- Live data, settings, and secrets are not changed by the upgrade.
 
 ### Kept
-- Permissions, behavior, IDs, protocol values (`cocok`, `tidak_cocok`, `ambigu`, `belum_terhubung`), storage keys (`deliveryDesk.live.v1`, `deliveryDesk.demo.v1`), and settings keys are unchanged. Data saved by 0.2.0 still loads.
+- Permissions, behavior, IDs, protocol values (`cocok`, `tidak_cocok`, `ambigu`, `belum_terhubung`), storage keys (`deliveryDesk.live.v1`, `deliveryDesk.demo.v1`), settings keys, and the `UMUM` stored link key for sends without a ticket are unchanged. Live data saved by 0.2.0 loads as before.
 - The Indonesian keyword patterns used to read GitLab review notes and Kerjan status text are kept, because they match source content, not product text.
 
 ### Added
-- A test that fails when Indonesian product words return to the user-facing files.
-- A new English demo screenshot, rendered with Chromium headless.
+- Tests that fail when Indonesian product words return to the user-facing files, the store, or the providers, and a Chromium check that the visible base panel, settings, compose and preview show no Indonesian UI words.
+- Upgrade tests: a real 0.2.0 demo store is loaded, saved, restarted, switched off and on, and polled.
+- A new English demo screenshot, rendered from the worker's demo dataset with Chromium headless.
 
 ### Not included
 - No language picker. No change to Git history or existing tags.

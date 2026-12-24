@@ -22,10 +22,12 @@ import {
   SECRET_KEYS
 } from './protocol'
 import {
+  DEMO_DATASET_VERSION,
   createDemoBotChats,
   createDemoDataset,
   createDemoDestinations,
-  createDemoFollowUpEvent
+  createDemoFollowUpEvent,
+  upgradeDemoState
 } from './core/demo'
 import { canonicalTicketKey } from './core/keys'
 import { OrcaBridge } from './core/orcaBridge'
@@ -368,6 +370,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       demoState.providerHealth = seed.providers
       demoState.baselineDone = [...PROVIDER_IDS]
       demoState.lastPollAt = Date.now()
+      demoState.datasetVersion = DEMO_DATASET_VERSION
     }
   }
 
@@ -455,6 +458,12 @@ export default function activate(orca: OrcaWorkerApi): void {
       demoState = normalizeLoadedState(await orca.storage.get(DEMO_STORAGE_KEY))
     } catch {
       demoState = createEmptyModeState()
+    }
+    const upgradedDemo = upgradeDemoState(demoState)
+    if (upgradedDemo !== demoState) {
+      const hadData = demoState.events.length > 0 || demoState.tickets.length > 0
+      demoState = upgradedDemo
+      if (hadData) await persistModeState('demo')
     }
 
     if (settings.demoMode) {

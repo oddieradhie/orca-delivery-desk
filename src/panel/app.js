@@ -46,6 +46,9 @@
     '<path fill="#e24329" d="M8 9h8l-4 13zM1 12l3-9 4 6zm22 0-3-9-4 6z"/>' +
     '<path fill="#fca326" d="m1 12 11 10-10-7zm22 0L12 22l10-7z"/></svg>';
 
+  // Stored link key for sends without a ticket. Kept as-is so existing links still match.
+  const NO_TICKET_KEY = 'UMUM';
+
   const CORR_META = {
     cocok: { label: 'Match', cls: 'green' },
     tidak_cocok: { label: 'Mismatch', cls: 'red' },
@@ -282,7 +285,7 @@
       const activeId = (currentEvent() && currentEvent().id) || null;
       container.innerHTML = filtered.map((e) => {
         const focus = e.id === activeId;
-        const keyText = e.ticketKey || (e.correlation && e.correlation.status === 'ambigu' ? 'AMBIGU' : 'LEPAS');
+        const keyText = e.ticketKey || (e.correlation && e.correlation.status === 'ambigu' ? 'AMBIGUOUS' : 'UNLINKED');
         return (
           '<button type="button" class="item ' + (focus ? 'active' : '') + '" data-action="choose-event" data-id="' + esc(e.id) + '" ' +
           'aria-label="' + esc(keyText + ' ' + e.title) + '"' + (focus ? ' aria-current="true"' : '') + '>' +
@@ -495,7 +498,7 @@
     });
     const syncDot = snap.polling ? 'info' : snap.paused ? 'off' : hasErr ? 'warn' : '';
     const syncText = snap.polling
-      ? 'Memeriksa…'
+      ? 'Checking…'
       : snap.paused
         ? 'Paused'
         : '<span class="hide">Polling </span>' + snap.settings.pollIntervalSec + ' s';
@@ -653,7 +656,7 @@
     };
 
     const body =
-      '<div class="spread"><span class="note"><b>' + esc(snap.brand + ' ' + snap.versionLabel) + '</b> · pemantauan read-only</span>' +
+      '<div class="spread"><span class="note"><b>' + esc(snap.brand + ' ' + snap.versionLabel) + '</b> · read-only monitoring</span>' +
       (snap.mode === 'demo' ? '<span class="demo">Demo</span>' : tag('Live', 'blue')) + '</div>' +
       '<div class="group"><div class="label">Polling interval</div>' +
       '<div class="switch">' +
@@ -667,7 +670,7 @@
       '<button type="button" class="btn" data-action="poll-now">' + icon('refresh', 14) + 'Check now</button>' +
       '</div>' +
       '<div class="break">' +
-      '<div class="section">Mode & opsi aman</div>' +
+      '<div class="section">Mode & safety options</div>' +
       '<div class="group"><label class="check"><input type="checkbox" data-setting="demoMode"' + (d.demoMode ? ' checked' : '') + '> Synthetic demo data (fully separate from real data)</label></div>' +
       '<div class="group"><label class="check"><input type="checkbox" data-setting="fetchBuildLogs"' + (d.fetchBuildLogs ? ' checked' : '') + '> Fetch the tail of failed Jenkins build logs (redacted)</label></div>' +
       '<div class="group"><label class="check"><input type="checkbox" data-setting="desktopNotifications"' + (d.desktopNotifications ? ' checked' : '') + '> Desktop notifications in addition to panel notifications</label></div>' +
@@ -676,37 +679,37 @@
       '<div class="break"><div class="section">Data sources (optional)</div>' +
       providerBlock('kerjan', 'Kerjan', 'MCP list_tickets & get_ticket',
         '<label class="field"><span>URL endpoint MCP</span><input type="url" placeholder="https://kerjan.example.invalid/mcp" data-setting="kerjanUrl" value="' + esc(d.kerjanUrl) + '"></label>' +
-        '<label class="field"><span>Scope project (opsional)</span><input type="text" placeholder="DEMO" data-setting="kerjanProject" value="' + esc(d.kerjanProject) + '"></label>'
+        '<label class="field"><span>Project scope (optional)</span><input type="text" placeholder="DEMO" data-setting="kerjanProject" value="' + esc(d.kerjanProject) + '"></label>'
       ) +
       providerBlock('gitlab', 'GitLab', 'GitLab.com & self-managed',
-        '<label class="field"><span>URL dasar GitLab</span><input type="url" placeholder="https://gitlab.com" data-setting="gitlabUrl" value="' + esc(d.gitlabUrl) + '"></label>' +
-        '<label class="field"><span>Scope project (koma)</span><input type="text" placeholder="grup/proyek-api, grup/aplikasi-web" data-setting="gitlabProjects" value="' + esc(d.gitlabProjects) + '"></label>'
+        '<label class="field"><span>GitLab base URL</span><input type="url" placeholder="https://gitlab.com" data-setting="gitlabUrl" value="' + esc(d.gitlabUrl) + '"></label>' +
+        '<label class="field"><span>Project scope (comma-separated)</span><input type="text" placeholder="group/api-project, group/web-app" data-setting="gitlabProjects" value="' + esc(d.gitlabProjects) + '"></label>'
       ) +
       providerBlock('jira', 'Jira', 'Jira Cloud (read-only)',
-        '<label class="field"><span>URL Jira Cloud</span><input type="url" placeholder="https://nama-situs.example.invalid" data-setting="jiraUrl" value="' + esc(d.jiraUrl) + '"></label>' +
+        '<label class="field"><span>Jira Cloud URL</span><input type="url" placeholder="https://site-name.example.invalid" data-setting="jiraUrl" value="' + esc(d.jiraUrl) + '"></label>' +
         '<div class="formrow">' +
-        '<label class="field"><span>Email akun pembaca</span><input type="email" placeholder="pembaca@example.invalid" data-setting="jiraEmail" value="' + esc(d.jiraEmail) + '"></label>' +
-        '<label class="field"><span>Scope proyek (koma)</span><input type="text" placeholder="SYN, LAY" data-setting="jiraProjects" value="' + esc(d.jiraProjects) + '"></label>' +
+        '<label class="field"><span>Reader account email</span><input type="email" placeholder="reader@example.invalid" data-setting="jiraEmail" value="' + esc(d.jiraEmail) + '"></label>' +
+        '<label class="field"><span>Project scope (comma-separated)</span><input type="text" placeholder="SYN, LAY" data-setting="jiraProjects" value="' + esc(d.jiraProjects) + '"></label>' +
         '</div>'
       ) +
       providerBlock('linear', 'Linear', 'GraphQL API (read-only)',
-        '<label class="field"><span>Scope tim (koma)</span><input type="text" placeholder="ENG, PRD" data-setting="linearTeams" value="' + esc(d.linearTeams) + '"></label>'
+        '<label class="field"><span>Team scope (comma-separated)</span><input type="text" placeholder="ENG, PRD" data-setting="linearTeams" value="' + esc(d.linearTeams) + '"></label>'
       ) +
       providerBlock('github', 'GitHub Issues', 'Issue repo (not pull requests)',
         '<label class="field"><span>Repo (owner/repo, comma-separated)</span><input type="text" placeholder="example/synthetic-service" data-setting="githubRepos" value="' + esc(d.githubRepos) + '"></label>'
       ) +
       providerBlock('jenkins', 'Jenkins', 'Remote API & multibranch',
-        '<label class="field"><span>URL dasar Jenkins</span><input type="url" placeholder="https://jenkins.example.invalid" data-setting="jenkinsUrl" value="' + esc(d.jenkinsUrl) + '"></label>' +
+        '<label class="field"><span>Jenkins base URL</span><input type="url" placeholder="https://jenkins.example.invalid" data-setting="jenkinsUrl" value="' + esc(d.jenkinsUrl) + '"></label>' +
         '<div class="formrow">' +
-        '<label class="field"><span>Scope job / folder (koma)</span><input type="text" placeholder="tim/layanan-api" data-setting="jenkinsJobs" value="' + esc(d.jenkinsJobs) + '"></label>' +
-        '<label class="field"><span>Username (opsional)</span><input type="text" placeholder="ci-reader" data-setting="jenkinsUsername" value="' + esc(d.jenkinsUsername) + '"></label>' +
+        '<label class="field"><span>Job / folder scope (comma-separated)</span><input type="text" placeholder="team/api-service" data-setting="jenkinsJobs" value="' + esc(d.jenkinsJobs) + '"></label>' +
+        '<label class="field"><span>Username (optional)</span><input type="text" placeholder="ci-reader" data-setting="jenkinsUsername" value="' + esc(d.jenkinsUsername) + '"></label>' +
         '</div>'
       ) +
       '</div>' +
       '<p class="note break">All connections are read-only. No credentials are stored in regular configuration files or sent to logs. Sending to Orca is always manual after you review the message.</p>';
 
     const footer =
-      '<button type="button" class="btn" data-action="close-layer">Batal</button>' +
+      '<button type="button" class="btn" data-action="close-layer">Cancel</button>' +
       '<button type="button" class="btn primary" data-action="save-settings">Save settings</button>';
 
     openDrawer('settings', 'Settings · ' + snap.versionLabel, body, footer);
@@ -801,7 +804,7 @@
     if (!ctx.event || !state.snapshot) return;
     const frozenEvent = ctx.event;
     const frozenTicket = ctx.ticket;
-    const ticketKey = frozenTicket ? frozenTicket.key : (frozenEvent.ticketKey || 'UMUM');
+    const ticketKey = frozenTicket ? frozenTicket.key : (frozenEvent.ticketKey || NO_TICKET_KEY);
 
     // L4 & L5: Never pre-select Home Chat, Agent, or Workspace — user chooses explicitly!
     // Freeze the source event/ticket/subject/snapshot mode so polling that inserts a new event
@@ -965,7 +968,7 @@
       : Boolean(d.agentId && d.workspaceId);
 
     const body =
-      '<div class="focus"><div class="mono">' + esc((ticket ? ticket.key : (ev.ticketKey || 'LEPAS')) + ' · ' + PROVIDER_NAMES[ev.provider]) + '</div>' +
+      '<div class="focus"><div class="mono">' + esc((ticket ? ticket.key : (ev.ticketKey || 'Unlinked')) + ' · ' + PROVIDER_NAMES[ev.provider]) + '</div>' +
       '<strong class="cut">' + esc(ev.title) + '</strong></div>' +
       (draftMode === 'demo' ? '<div class="hint-box warn">Demo mode is on. Targets are synthetic and sending only simulates locally.</div>' : '') +
       (senderBlocked ? '<div class="hint-box warn">' + esc(senderIdentityWarningText()) + '</div>' : '') +
@@ -987,7 +990,7 @@
       '<p class="note break">Nothing is sent automatically. You must choose the target explicitly and can edit the message before sending.</p>';
 
     const footer =
-      '<button type="button" class="btn" data-action="close-layer">Batal</button>' +
+      '<button type="button" class="btn" data-action="close-layer">Cancel</button>' +
       '<button type="button" class="btn primary" data-action="compose-preview"' + (canPreview ? '' : ' disabled') + '>Review message ' + icon('arrow', 14) + '</button>';
 
     openDrawer('compose', 'Send to Orca', body, footer);
@@ -1046,12 +1049,12 @@
       (newChatBlocked
         ? '<div class="hint-box warn">' + esc(state.botChatsState.newChatReason || 'Creating a new chat is not supported in this runtime. Use an active chat or Copy prompt.') + '</div>'
         : '') +
-      '<label class="field group"><span>Subjek</span><input id="previewSubject" maxlength="140" value="' + esc(d.subject) + '"' + (state.sending ? ' disabled' : '') + '></label>' +
+      '<label class="field group"><span>Subject</span><input id="previewSubject" maxlength="140" value="' + esc(d.subject) + '"' + (state.sending ? ' disabled' : '') + '></label>' +
       '<label class="field group"><span>Message body · editable</span><textarea id="previewMsg" rows="10"' + (state.sending ? ' disabled' : '') + '>' + esc(d.message) + '</textarea></label>' +
       '<p class="note group">' + (draftMode === 'demo' ? 'Demo mode: the send button only saves a local simulation.' : 'Sending uses the official Orca API/CLI without a shell. If the runtime rejects it, Home Chat is not changed.') + '</p>';
 
     const footer =
-      '<button type="button" class="btn" data-action="back-compose"' + (state.sending ? ' disabled' : '') + '>Kembali</button>' +
+      '<button type="button" class="btn" data-action="back-compose"' + (state.sending ? ' disabled' : '') + '>Back</button>' +
       '<button type="button" class="btn" data-action="copy-preview">' + icon('copy', 14) + 'Copy prompt</button>' +
       '<button type="button" class="btn primary" data-action="send-confirm"' + (state.sending ? ' disabled' : '') + '>' +
       icon(state.sending ? 'refresh' : 'send', 14) +
@@ -1094,7 +1097,7 @@
       hasReceiptId || (result.status === 'sent' && result.targetConfirmed === false)
         ? '<div class="hint-box">' +
           (result.messageId ? '<div><b>Receipt messageId:</b> <span class="mono">' + esc(result.messageId) + '</span></div>' : '') +
-          (result.recipients && result.recipients.length ? '<div><b>Penerima:</b> ' + esc(result.recipients.join(', ')) + '</div>' : '') +
+          (result.recipients && result.recipients.length ? '<div><b>Recipients:</b> ' + esc(result.recipients.join(', ')) + '</div>' : '') +
           (result.status === 'sent' && result.targetConfirmed === false
             ? '<div>' +
               (hasReceiptId
@@ -1123,7 +1126,7 @@
     try {
       if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
         await navigator.clipboard.writeText(text);
-        toast('Prompt disalin ke clipboard.');
+        toast('Prompt copied to clipboard.');
         return;
       }
     } catch {
@@ -1138,7 +1141,7 @@
     ta.select();
     try {
       document.execCommand('copy');
-      toast('Prompt disalin ke clipboard.');
+      toast('Prompt copied to clipboard.');
     } catch {
       toast('Could not copy automatically. Select the text, then press Ctrl/Cmd+C.');
     } finally {
@@ -1420,7 +1423,7 @@
 
       const payload = {
         mode: d.mode,
-        ticketKey: d.ticketKey || (ticket ? ticket.key : (ev && ev.ticketKey ? ev.ticketKey : 'UMUM')),
+        ticketKey: d.ticketKey || (ticket ? ticket.key : (ev && ev.ticketKey ? ev.ticketKey : NO_TICKET_KEY)),
         eventId: d.eventId || (ev ? ev.id : ''),
         targetId: d.mode === 'bot' ? (d.botId || d.botName) : d.agentId,
         targetName: d.mode === 'bot' ? d.botName : (d.agentName || d.agentId),

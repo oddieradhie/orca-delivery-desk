@@ -7,6 +7,8 @@ import type {
   TicketOrcaLink,
   TicketRecord
 } from '../protocol'
+import type { PersistedModeState } from './store'
+import { LEGACY_LABELS, LEGACY_NAMES } from './demoLegacy'
 
 const MINUTE = 60_000
 
@@ -24,26 +26,26 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
       title: 'Export transaction summary to CSV',
       state: 'In progress',
       tone: 'blue',
-      repo: 'layanan-laporan',
+      repo: 'reporting-service',
       url: 'https://kerjan.example.invalid/tickets/DEMO-101',
       follow: true,
       mr: {
         iid: 42,
-        repo: 'layanan-laporan',
+        repo: 'reporting-service',
         targetBranch: 'main',
         reviewLabel: 'Merged',
         reviewTone: 'violet',
         sha: 'a1b2c3d4e5f6',
-        url: 'https://gitlab.example.invalid/tim-demo/layanan-laporan/-/merge_requests/42'
+        url: 'https://gitlab.example.invalid/demo-team/reporting-service/-/merge_requests/42'
       },
       build: {
         number: 118,
-        jobName: 'layanan-laporan/main',
+        jobName: 'reporting-service/main',
         branch: 'main',
         resultLabel: 'Failed',
         resultTone: 'red',
         sha: 'a1b2c3d4e5f6',
-        url: 'https://jenkins.example.invalid/job/layanan-laporan/job/main/118/'
+        url: 'https://jenkins.example.invalid/job/reporting-service/job/main/118/'
       },
       correlation: {
         status: 'cocok',
@@ -57,26 +59,26 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
       title: 'Filter date range on the summary',
       state: 'In review',
       tone: 'amber',
-      repo: 'aplikasi-web',
+      repo: 'web-app',
       url: 'https://kerjan.example.invalid/tickets/DEMO-102',
       follow: true,
       mr: {
         iid: 57,
-        repo: 'aplikasi-web',
+        repo: 'web-app',
         targetBranch: 'development',
         reviewLabel: 'Changes requested',
         reviewTone: 'amber',
         sha: 'f0e1d2c3b4a5',
-        url: 'https://gitlab.example.invalid/tim-demo/aplikasi-web/-/merge_requests/57'
+        url: 'https://gitlab.example.invalid/demo-team/web-app/-/merge_requests/57'
       },
       build: {
         number: 204,
-        jobName: 'aplikasi-web/development',
+        jobName: 'web-app/development',
         branch: 'development',
         resultLabel: 'Succeeded',
         resultTone: 'green',
         sha: '998877665544',
-        url: 'https://jenkins.example.invalid/job/aplikasi-web/job/development/204/'
+        url: 'https://jenkins.example.invalid/job/web-app/job/development/204/'
       },
       correlation: {
         status: 'tidak_cocok',
@@ -91,26 +93,26 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
       title: 'Validate contact import file format',
       state: 'Done',
       tone: 'green',
-      repo: 'layanan-kontak',
+      repo: 'contact-service',
       url: 'https://kerjan.example.invalid/tickets/DEMO-103',
       follow: false,
       mr: {
         iid: 31,
-        repo: 'layanan-kontak',
+        repo: 'contact-service',
         targetBranch: 'development',
         reviewLabel: 'Merged',
         reviewTone: 'violet',
         sha: '112233445566',
-        url: 'https://gitlab.example.invalid/tim-demo/layanan-kontak/-/merge_requests/31'
+        url: 'https://gitlab.example.invalid/demo-team/contact-service/-/merge_requests/31'
       },
       build: {
         number: 89,
-        jobName: 'layanan-kontak/development',
+        jobName: 'contact-service/development',
         branch: 'development',
         resultLabel: 'Succeeded',
         resultTone: 'green',
         sha: '112233445566',
-        url: 'https://jenkins.example.invalid/job/layanan-kontak/job/development/89/'
+        url: 'https://jenkins.example.invalid/job/contact-service/job/development/89/'
       },
       correlation: {
         status: 'cocok',
@@ -124,7 +126,7 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
       title: 'Search the list by label',
       state: 'Not started',
       tone: 'gray',
-      repo: 'aplikasi-web',
+      repo: 'web-app',
       url: 'https://kerjan.example.invalid/tickets/DEMO-104',
       follow: false,
       correlation: {
@@ -147,23 +149,23 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
       subtitle: 'Sarah · Export date format',
       body: 'Can the date column use the user\'s local time zone? Right now the sample export still shows UTC.',
       url: 'https://kerjan.example.invalid/tickets/DEMO-101',
-      repo: 'layanan-laporan',
+      repo: 'reporting-service',
       timestamp: now - 2 * MINUTE,
       unread: true,
       correlation: { status: 'cocok', reason: 'Synthetic demo data.', matchedBy: ['key'] }
     },
     {
-      id: 'demo:jenkins:layanan-laporan:118',
+      id: 'demo:jenkins:reporting-service:118',
       provider: 'jenkins',
       ticketKey: 'DEMO-101',
       kind: 'build',
       title: 'Build #118 failed',
-      author: 'layanan-laporan',
-      subtitle: 'layanan-laporan · 1 test failed',
+      author: 'reporting-service',
+      subtitle: 'reporting-service · 1 test failed',
       body: 'The CSV export test failed because the time zone in the result file differs from what was expected.',
       logSnippet: 'TestExportDate   FAIL\nExpected   09.00 UTC+7\nGot        02.00 UTC',
-      url: 'https://jenkins.example.invalid/job/layanan-laporan/job/main/118/',
-      repo: 'layanan-laporan',
+      url: 'https://jenkins.example.invalid/job/reporting-service/job/main/118/',
+      repo: 'reporting-service',
       branch: 'main',
       sha: 'a1b2c3d4e5f6',
       buildNumber: 118,
@@ -180,10 +182,10 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
       kind: 'note',
       title: 'Changes requested',
       author: 'Ben',
-      subtitle: 'Ben · MR !57 · aplikasi-web',
+      subtitle: 'Ben · MR !57 · web-app',
       body: 'Please limit the end date so it cannot be picked earlier than the start date.',
-      url: 'https://gitlab.example.invalid/tim-demo/aplikasi-web/-/merge_requests/57',
-      repo: 'aplikasi-web',
+      url: 'https://gitlab.example.invalid/demo-team/web-app/-/merge_requests/57',
+      repo: 'web-app',
       branch: 'development',
       sha: 'f0e1d2c3b4a5',
       mrIid: 57,
@@ -205,10 +207,10 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
       kind: 'mr',
       title: 'MR !31 merged',
       author: 'Dana',
-      subtitle: 'layanan-kontak → development',
+      subtitle: 'contact-service → development',
       body: 'The contact import file format validation has been merged into the development branch.',
-      url: 'https://gitlab.example.invalid/tim-demo/layanan-kontak/-/merge_requests/31',
-      repo: 'layanan-kontak',
+      url: 'https://gitlab.example.invalid/demo-team/contact-service/-/merge_requests/31',
+      repo: 'contact-service',
       branch: 'development',
       sha: '112233445566',
       mrIid: 31,
@@ -228,7 +230,7 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
       subtitle: 'Adam · Search by label',
       body: 'Add a label filter to the sample data list. Several labels can be selected at once.',
       url: 'https://kerjan.example.invalid/tickets/DEMO-104',
-      repo: 'aplikasi-web',
+      repo: 'web-app',
       timestamp: now - 48 * MINUTE,
       unread: false,
       correlation: { status: 'cocok', reason: 'Synthetic demo data.', matchedBy: ['key'] }
@@ -278,7 +280,7 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
       provider: 'jira',
       ticketKey: 'JIRA:SYN-7',
       kind: 'status',
-      title: 'Status Ditinjau',
+      title: 'Status: In review',
       author: 'Rachel',
       subtitle: 'SYN-7 · SYN',
       body: 'Validate phone number on the contact form',
@@ -363,7 +365,7 @@ export function createDemoFollowUpEvent(seq: number, now = Date.now()): Activity
       subtitle: 'Sarah · Sample attachment',
       body: 'A sample synthetic CSV file was added to the demo ticket. Also check the time zone display, UTC+8.',
       url: 'https://kerjan.example.invalid/tickets/DEMO-101',
-      repo: 'layanan-laporan',
+      repo: 'reporting-service',
       timestamp: now,
       unread: true,
       correlation: { status: 'cocok', reason: 'Synthetic demo data.', matchedBy: ['key'] }
@@ -379,8 +381,8 @@ export function createDemoFollowUpEvent(seq: number, now = Date.now()): Activity
       author: 'Ben',
       subtitle: 'Ben · MR !57 approved',
       body: 'The date range validation on the demo data is correct and the review is approved.',
-      url: 'https://gitlab.example.invalid/tim-demo/aplikasi-web/-/merge_requests/57',
-      repo: 'aplikasi-web',
+      url: 'https://gitlab.example.invalid/demo-team/web-app/-/merge_requests/57',
+      repo: 'web-app',
       branch: 'development',
       sha: 'f0e1d2c3b4a5',
       mrIid: 57,
@@ -406,8 +408,8 @@ export function createDemoDestinations(): OrcaDestinations {
       { id: 'demo-agent-b', name: 'Agent Demo Beta' }
     ],
     workspaces: [
-      { id: 'demo-ws-1', name: 'layanan-laporan', kind: 'worktree', hostId: 'demo-local', path: '/demo/layanan-laporan', branch: 'main' },
-      { id: 'demo-ws-2', name: 'aplikasi-web', kind: 'worktree', hostId: 'demo-local', path: '/demo/aplikasi-web', branch: 'development' }
+      { id: 'demo-ws-1', name: 'reporting-service', kind: 'worktree', hostId: 'demo-local', path: '/demo/reporting-service', branch: 'main' },
+      { id: 'demo-ws-2', name: 'web-app', kind: 'worktree', hostId: 'demo-local', path: '/demo/web-app', branch: 'development' }
     ],
     capabilities: {
       orcaVersion: 'demo',
@@ -446,10 +448,48 @@ export function createDemoBotChats(botName: string, now = Date.now()): {
   return {
     ok: true,
     chats: [
-      { id: 'demo-chat-del-1', title: 'Ekspor CSV DEMO-101', lastActivityAt: now - 3 * MINUTE, home: false, closed: false },
+      { id: 'demo-chat-del-1', title: 'CSV export DEMO-101', lastActivityAt: now - 3 * MINUTE, home: false, closed: false },
       { id: 'demo-chat-del-home', title: 'Home Chat', lastActivityAt: now - 90 * MINUTE, home: true, closed: false }
     ],
     canCreateNew: false,
     newChatReason: 'Demo mode: creating a new chat is only simulated locally.'
+  }
+}
+
+// Synthetic demo data saved by 0.2.0 (dataset version 1) used Indonesian names and labels.
+// Version 2 is English. Upgrading renames the synthetic names inside stored keys and IDs, so
+// follows, links and read state still match, then refreshes the seeded events and tickets.
+export const DEMO_DATASET_VERSION = 2
+
+export function upgradeDemoState(state: PersistedModeState, now = Date.now()): PersistedModeState {
+  if ((state.datasetVersion ?? 1) >= DEMO_DATASET_VERSION) return state
+
+  let text = JSON.stringify(state)
+  for (const [from, to] of LEGACY_NAMES) text = text.split(from).join(to)
+  for (const [from, to] of LEGACY_LABELS) text = text.split(JSON.stringify(from)).join(JSON.stringify(to))
+  const renamed = JSON.parse(text) as PersistedModeState
+
+  const seed = createDemoDataset(now)
+  const seedEvents = new Map<string, ActivityEvent>()
+  for (const e of seed.events) seedEvents.set(e.id, e)
+  for (let seq = 0; seq <= state.demoSeq; seq++) {
+    const followUp = createDemoFollowUpEvent(seq, now)
+    if (followUp) seedEvents.set(followUp.id, followUp)
+  }
+  const seedTickets = new Map(seed.tickets.map((t) => [t.key, t]))
+
+  return {
+    ...renamed,
+    datasetVersion: DEMO_DATASET_VERSION,
+    events: renamed.events.map((e) => {
+      const fresh = seedEvents.get(e.id)
+      return fresh ? { ...fresh, timestamp: e.timestamp, unread: e.unread } : e
+    }),
+    tickets: renamed.tickets.map((t) => {
+      const fresh = seedTickets.get(t.key)
+      return fresh
+        ? { ...t, title: fresh.title, state: fresh.state, tone: fresh.tone, repo: fresh.repo, url: fresh.url, correlation: fresh.correlation }
+        : t
+    })
   }
 }

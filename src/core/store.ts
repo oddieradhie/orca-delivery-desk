@@ -42,6 +42,8 @@ const ENCODER = new TextEncoder()
 
 export interface PersistedModeState {
   version: 1
+  /** Synthetic demo dataset version (absent = 0.2.0 data). Live state never sets it. */
+  datasetVersion?: number
   paused: boolean
   lastPollAt: number | null
   demoSeq: number
@@ -239,6 +241,7 @@ export function normalizeLoadedState(raw: unknown): PersistedModeState {
 
   return {
     version: 1,
+    ...(typeof obj.datasetVersion === 'number' ? { datasetVersion: obj.datasetVersion } : {}),
     paused: Boolean(obj.paused),
     lastPollAt: typeof obj.lastPollAt === 'number' ? obj.lastPollAt : null,
     demoSeq: typeof obj.demoSeq === 'number' && Number.isFinite(obj.demoSeq) && obj.demoSeq >= 0 ? Math.floor(obj.demoSeq) : 0,
@@ -357,6 +360,7 @@ export function trimForPersistence(state: PersistedModeState, maxBytes = STORAGE
 
   const build = (): PersistedModeState => ({
     version: 1,
+    ...(state.datasetVersion !== undefined ? { datasetVersion: state.datasetVersion } : {}),
     paused: state.paused,
     lastPollAt: state.lastPollAt,
     demoSeq: state.demoSeq,
@@ -450,7 +454,7 @@ export function boundSnapshotForResult(
   const markTruncated = (next: AppSnapshot): AppSnapshot => ({
     ...next,
     truncated: true,
-    truncatedNotice: next.truncatedNotice || 'Sebagian data dipotong agar sesuai batas ukuran respons Orca.'
+    truncatedNotice: next.truncatedNotice || 'Some data was truncated to fit the Orca response size limit.'
   })
 
   let events = out.events.map((e) => capEvent(e, 800, 800))

@@ -558,6 +558,42 @@ window.__handlers['delivery.listBotChats'] = function (input) {
     }
   })
 
+  test('visible panel chrome is English: base, settings, compose and preview have no Indonesian UI words', async () => {
+    // UI words only: sample data such as chat titles or event text is not checked here.
+    const UI_WORDS = /\b(tidak|belum|pilih|salin|kirim|tautan|pengaturan|sintetis|terkirim|semua|diikuti|dibaca|selesai|dengan|untuk|yang|atau|sudah|memuat|tutup|buka|simpan|hapus|kembali|penerima|subjek|batal|memeriksa|lepas|umum|ganti|masukkan|tinjau|lanjutkan|jeda|aktifkan|izinkan|kredensial|peringatan|riwayat|tersimpan|tanpa)\b/i
+    const scenario = `
+window.__handlers['delivery.listDestinations'] = async function () { return ${JSON.stringify(DESTINATIONS)}; };
+window.__handlers['delivery.listBotChats'] = async function () {
+  return { ok: true, canCreateNew: false, chats: [{ id: 'chat-active', title: 'Synthetic topic', lastActivityAt: 200, home: false, closed: false }] };
+};
+`
+    const page = await openPage(makeSnapshot(), scenario)
+    try {
+      const visible = () => page.evaluate<string>('document.getElementById("app").innerText')
+      const checks: Array<[string, string]> = []
+      checks.push(['base', await visible()])
+      await click(page, '[data-action="open-settings"]')
+      await waitFor(page, 'document.getElementById("layer").innerText.includes("Settings")')
+      checks.push(['settings', await visible()])
+      await click(page, '[data-action="close-layer"]')
+      await openComposeReady(page)
+      checks.push(['compose', await visible()])
+      await selectValue(page, 'composeBot', 'Delivery')
+      await waitFor(page, 'document.querySelectorAll("#composeChat option").length >= 2')
+      await selectValue(page, 'composeChat', 'chat-active')
+      await waitFor(page, '!document.querySelector(\'[data-action="compose-preview"]\').disabled')
+      await click(page, '[data-action="compose-preview"]')
+      await waitFor(page, 'Boolean(document.querySelector("[data-action=\\"send-confirm\\"]"))')
+      checks.push(['preview', await visible()])
+      for (const [where, text] of checks) {
+        const hit = UI_WORDS.exec(text)
+        assert.equal(hit, null, `Indonesian UI word "${hit?.[0]}" visible in ${where}`)
+      }
+    } finally {
+      await page.close()
+    }
+  })
+
   test('send-confirm prevents double-click duplicates, passes deadline/signal, and shows timeout as uncertain without retry', async () => {
     const scenario = `
 window.__sendCalls = [];
@@ -625,7 +661,7 @@ window.__handlers['delivery.sendToOrca'] = function (input, options) {
       const resultText = await page.evaluate<string>('document.getElementById("layer").innerText')
       assert.ok(resultText.includes('Receipt messageId'))
       assert.ok(resultText.includes('msg-99'))
-      assert.ok(resultText.includes('Penerima'))
+      assert.ok(resultText.includes('Recipients'))
     } finally {
       await page.close()
     }
