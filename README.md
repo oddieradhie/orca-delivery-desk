@@ -1,320 +1,320 @@
-# Delivery Desk v0.2.0
+# Delivery Desk v0.2.1
 
-Plugin Orca untuk memantau aktivitas dari **Jira Cloud**, **Linear**, **GitHub Issues**, **Kerjan (MCP)**, **GitLab** (GitLab.com dan self-managed), dan **Jenkins** (termasuk multibranch job) dalam satu Inbox. Semua sumber dibaca **secara read-only**. Plugin mengkorelasikan aktivitas antar-sumber, lalu menyiapkan pengiriman **manual** ke Bot atau Agent Orca. Tidak ada pengiriman otomatis.
+An Orca plugin that monitors activity from **Jira Cloud**, **Linear**, **GitHub Issues**, **Kerjan (MCP)**, **GitLab** (GitLab.com and self-managed), and **Jenkins** (including multibranch jobs) in one Inbox. Every source is read **read-only**. The plugin correlates activity across sources, then prepares **manual** sending to an Orca Bot or Agent. Nothing is sent automatically.
 
-- Repositori: https://github.com/oddieradhie/orca-delivery-desk
-- Versi: **0.2.0** (`orca-plugin.json`, `CHANGELOG.md`)
-- Lisensi: [MIT](./LICENSE)
-- Status: rilis awal. Belum dipublikasikan ke katalog Orca.
+- Repository: https://github.com/oddieradhie/orca-delivery-desk
+- Version: **0.2.1** (`orca-plugin.json`, `CHANGELOG.md`)
+- License: [MIT](./LICENSE)
+- Status: initial release. Not yet published to the Orca catalog.
 
-![Panel Delivery Desk dalam mode Demo dengan data sintetis](docs/screenshots/demo-panel-412.png)
+![Delivery Desk panel in Demo mode with synthetic data](docs/screenshots/demo-panel-412.png)
 
-*Tangkapan di atas dirender dengan Chromium headless (chrome-headless-shell) pada lebar 412 px memakai data sintetis mode Demo. Ini bukan tangkapan Orca Desktop.*
+*The screenshot above was rendered with Chromium headless (chrome-headless-shell) at 412 px wide, using the synthetic data of Demo mode. It is not a screenshot of Orca Desktop.*
 
-## Persyaratan
+## Requirements
 
-- **Orca Desktop 1.4.291** atau lebih baru (`engines.orca` di manifest). Pemeriksaan kemampuan kirim di panel diuji terhadap **Orca 1.4.316**.
-- **OS keyring** aktif (Keychain di macOS, Secret Service/GNOME Keyring di Linux, atau Credential Manager di Windows). Token hanya disimpan jika keyring tersedia.
-- Akses jaringan HTTPS ke layanan yang ingin dipantau.
-- Untuk pengembangan dan tes: Node.js 22.6 atau lebih baru. Tes panel memakai `chrome-headless-shell` jika tersedia.
+- **Orca Desktop 1.4.291** or newer (`engines.orca` in the manifest). The send-capability check in the panel was tested against **Orca 1.4.316**.
+- An active **OS keyring** (Keychain on macOS, Secret Service/GNOME Keyring on Linux, or Credential Manager on Windows). Tokens are only stored when a keyring is available.
+- HTTPS network access to the services you want to monitor.
+- For development and tests: Node.js 22.6 or newer. The panel tests use `chrome-headless-shell` when it is available.
 
-## Instalasi
+## Installation
 
-### Lewat Orca Desktop
+### From Orca Desktop
 
-1. Buka bagian **Plugin** di Orca Desktop.
-2. Pilih instal dari sumber GitHub, lalu isi `oddieradhie/orca-delivery-desk`. Nama menu dapat berbeda antarversi Orca.
-3. Tinjau daftar izin dan fingerprint yang ditampilkan (lihat bagian di bawah), lalu setujui jika sesuai.
+1. Open the **Plugins** section in Orca Desktop.
+2. Choose to install from a GitHub source, then enter `oddieradhie/orca-delivery-desk`. Menu names can differ between Orca versions.
+3. Review the list of permissions and the fingerprint shown (see the section below), then approve if they match.
 
-### Lewat CLI
+### From the CLI
 
 ```bash
 orca plugin install oddieradhie/orca-delivery-desk
 ```
 
-Tanpa tag versi, Orca memasang branch default pada commit tepat yang diambil. Orca tidak menjalankan instalasi tanpa persetujuan jika plugin meminta akses menjalankan kode. Dalam kasus itu perintah gagal dengan `approval_required` dan menampilkan fingerprint, lalu Anda mengulang perintah dengan `--approve <fingerprint>` hanya setelah meninjau izinnya.
+Without a version tag, Orca installs the default branch at the exact commit it fetches. Orca does not install without approval if the plugin asks for permission to run code. In that case the command fails with `approval_required` and shows the fingerprint. You then repeat the command with `--approve <fingerprint>`, but only after you have reviewed the permissions.
 
-Cek hasilnya:
+Check the result:
 
 ```bash
 orca plugin list --json
 ```
 
-ID instalasi yang tampil di Orca menjadi acuan. Bila Orca menampilkan ID berbeda dari `oddieradhie.delivery-desk`, gunakan ID yang tampil.
+The installation ID shown in Orca is the reference. If Orca shows an ID other than `oddieradhie.delivery-desk`, use the ID Orca shows.
 
-## Sumber Tiket: Empat Tracker Baru dan Tiga yang Sudah Ada
+## Ticket Sources: Three Existing and Three New Trackers
 
-Semua sumber bersifat **opsional**, dimatikan secara default, dan hanya dibaca (polling). Tidak ada webhook, tidak ada pengiriman pesan uji, dan plugin tidak mengubah status atau menulis komentar di sumber mana pun.
+All sources are **optional**, off by default, and read-only (polling). There are no webhooks, no test messages, and the plugin never changes status or writes comments on any source.
 
-| Sumber | Status | Yang dibaca | Batas per siklus |
+| Source | Status | What is read | Limit per cycle |
 |---|---|---|---|
-| **Jira Cloud** | Baru di v0.2.0 | Issue per proyek, status, komentar | 10 proyek, 25 issue per halaman, 2 halaman |
-| **Linear** | Baru di v0.2.0 | Issue per tim, status, komentar | 5 tim, 25 issue per halaman, 2 halaman |
-| **GitHub Issues** | Baru di v0.2.0 | Issue per repo, komentar | 5 repo, 30 item per halaman, 2 halaman untuk issue dan 2 halaman untuk komentar |
-| Kerjan (MCP) | Sudah ada | `list_tickets`, `get_ticket` | sesuai bagian Kerjan |
-| GitLab | Sudah ada | Merge request, notes | sesuai bagian GitLab |
-| Jenkins | Sudah ada | Build dan multibranch | sesuai bagian Jenkins |
+| **Jira Cloud** | New in v0.2.0 | Issues per project, status, comments | 10 projects, 25 issues per page, 2 pages |
+| **Linear** | New in v0.2.0 | Issues per team, status, comments | 5 teams, 25 issues per page, 2 pages |
+| **GitHub Issues** | New in v0.2.0 | Issues per repo, comments | 5 repos, 30 items per page, 2 pages for issues and 2 pages for comments |
+| Kerjan (MCP) | Existing | `list_tickets`, `get_ticket` | see the Kerjan section |
+| GitLab | Existing | Merge requests, notes | see the GitLab section |
+| Jenkins | Existing | Builds and multibranch | see the Jenkins section |
 
-Ketentuan umum untuk ketiga tracker baru:
-- Hanya issue yang berubah dalam **7 hari terakhir** yang diambil. Issue lama tidak ikut.
-- Nilai scope yang melebihi batas **dipotong**, bukan ditolak. Pastikan daftar yang Anda isi sudah sesuai batas.
-- ID tiket dinamai dengan prefiks sumber agar tidak bertabrakan: `JIRA:SYN-7`, `LINEAR:ENG-42`, `GH:contoh/layanan-sintetis#18`. Kunci seperti `ABC-12` tanpa prefiks tetap milik Kerjan.
-- Jika kunci `ABC-12` ada di dua tracker sekaligus, korelasi ditandai **Ambigu** dan tidak ditebak.
-- Pull request GitHub **tidak** diimpor sebagai tiket, termasuk komentarnya.
+General rules for the three new trackers:
+- Only issues changed in the **last 7 days** are fetched. Older issues are not included.
+- Scope values beyond the limit are **truncated**, not rejected. Make sure your list fits the limit.
+- Ticket IDs are named with a source prefix so they cannot collide: `JIRA:SYN-7`, `LINEAR:ENG-42`, `GH:example/synthetic-service#18`. Keys such as `ABC-12` without a prefix belong to Kerjan.
+- If the key `ABC-12` exists in two trackers at once, the correlation is marked **Ambiguous** and is not guessed.
+- GitHub pull requests are **not** imported as tickets, and neither are their comments.
 
 ### Jira Cloud
 
-**Prasyarat**
-- Situs Jira Cloud (`https://<nama-situs>.atlassian.net`). **Jira Data Center dan Server belum didukung.**
-- Akun pembaca dengan email, dan API token dari pengaturan akun Atlassian.
+**Prerequisites**
+- A Jira Cloud site (`https://<site-name>.atlassian.net`). **Jira Data Center and Server are not supported yet.**
+- A reader account with its email, and an API token from your Atlassian account settings.
 
-**Hak akses minimum**
-- Izin **Browse projects** pada proyek yang Anda tentukan saja.
-- Jika memakai scoped API token, berikan scope baca `read:jira-work`.
+**Minimum access**
+- The **Browse projects** permission on the projects you specify only.
+- If you use a scoped API token, grant the read scope `read:jira-work`.
 
-**Contoh konfigurasi (sintetis)**
+**Example configuration (synthetic)**
 
-| Pengaturan | Nilai contoh |
+| Setting | Example value |
 |---|---|
-| Aktifkan Jira Cloud | aktif |
-| URL Jira Cloud | `https://nama-situs.example.invalid` (ganti dengan `*.atlassian.net` Anda) |
-| Email akun pembaca | `pembaca@example.invalid` |
-| Scope proyek | `SYN, LAY` |
-| Token | simpan di Orca secrets, bukan di pengaturan |
+| Enable Jira Cloud | on |
+| Jira Cloud URL | `https://site-name.example.invalid` (replace with your `*.atlassian.net`) |
+| Reader account email | `reader@example.invalid` |
+| Project scope | `SYN, LAY` |
+| Token | store in Orca secrets, not in settings |
 
-**Batas dukungan**: hanya Jira Cloud; tidak membaca lampiran, worklog, atau sprint; komentar diambil 5 terbaru per issue.
+**Support limits**: Jira Cloud only. Attachments, worklogs, and sprints are not read. The 5 most recent comments are fetched per issue.
 
 ### Linear
 
-**Prasyarat**
-- Workspace Linear dan **API key pribadi** (dibuat di pengaturan akun Linear).
+**Prerequisites**
+- A Linear workspace and a **personal API key** (created in your Linear account settings).
 
-**Hak akses minimum**
-- Buat API key Linear dengan izin **Read**. Di pengaturan API key Linear, batasi akses key tersebut langsung ke tim yang ingin dipantau, misalnya ENG.
-- Akun layanan khusus bersifat **opsional**.
-- Acuan dokumentasi Linear: https://linear.app/docs/api-and-webhooks
+**Minimum access**
+- Create the Linear API key with the **Read** permission. In the Linear API key settings, restrict the key directly to the team you want to monitor, for example ENG.
+- A dedicated service account is **optional**.
+- Linear API documentation: https://linear.app/docs/api-and-webhooks
 
-**Contoh konfigurasi (sintetis)**
+**Example configuration (synthetic)**
 
-| Pengaturan | Nilai contoh |
+| Setting | Example value |
 |---|---|
-| Aktifkan Linear | aktif |
-| Scope tim | `ENG, PRD` (kunci tim, maks. 5) |
-| API key | simpan di Orca secrets, bukan di pengaturan |
+| Enable Linear | on |
+| Team scope | `ENG, PRD` (team keys, 5 at most) |
+| API key | store in Orca secrets, not in settings |
 
-**Batas dukungan**: hanya Linear cloud (`api.linear.app`); 5 komentar terbaru per issue; tidak ada URL yang dapat diubah; saat Linear membalas rate limit, polling ditunda sesuai `Retry-After` (cadangan 60 detik); pesan kesalahan dipotong 180 karakter.
+**Support limits**: Linear cloud only (`api.linear.app`). The 5 most recent comments are fetched per issue. The URL cannot be changed. When Linear returns a rate limit, polling waits according to `Retry-After` (60 seconds as a fallback). Error messages are truncated to 180 characters.
 
 ### GitHub Issues
 
-**Prasyarat**
-- Repo GitHub yang dipantau dan **fine-grained personal access token**.
+**Prerequisites**
+- The GitHub repo to monitor and a **fine-grained personal access token**.
 
-**Hak akses minimum**
-- Token fine-grained dengan akses hanya ke **repo yang dipilih**.
-- Izin **Issues: Read-only** (metadata baca ikut otomatis).
-- Tidak perlu izin tulis, tidak perlu izin Contents atau Pull requests.
+**Minimum access**
+- A fine-grained token with access only to the **selected repos**.
+- The **Issues: Read-only** permission (the metadata read permission is included automatically).
+- No write permission is needed, and no Contents or Pull requests permission is needed.
 
-**Contoh konfigurasi (sintetis)**
+**Example configuration (synthetic)**
 
-| Pengaturan | Nilai contoh |
+| Setting | Example value |
 |---|---|
-| Aktifkan GitHub Issues | aktif |
-| Scope repo | `contoh/layanan-sintetis` (format `owner/repo`, maks. 5, dipisah koma) |
-| Token | simpan di Orca secrets, bukan di pengaturan |
+| Enable GitHub Issues | on |
+| Repo scope | `example/synthetic-service` (`owner/repo` format, 5 at most, comma-separated) |
+| Token | store in Orca secrets, not in settings |
 
-**Batas dukungan**: hanya github.com; GitHub Enterprise Server belum didukung; repo harus `owner/repo` yang valid (entri lain menggagalkan seluruh scope sebelum permintaan dikirim); pull request dan komentarnya diabaikan; komentar hanya diambil untuk issue yang muncul di 2 halaman issue pada siklus itu; rate limit dibaca dari `x-ratelimit-reset` saat kuota habis.
+**Support limits**: github.com only. GitHub Enterprise Server is not supported. Repos must be valid `owner/repo` values, and one invalid entry fails the whole scope before any request is sent. Pull requests and their comments are ignored. Comments are only fetched for issues that appear on the 2 issue pages in that cycle. The rate limit is read from `x-ratelimit-reset` when the quota runs out.
 
-## Meninjau Izin dan Fingerprint
+## Reviewing Permissions and the Fingerprint
 
-Plugin ini berjalan sebagai **trusted-worker**: kodenya dijalankan sebagai proses Node.js terpisah di komputer Anda dengan hak akun pengguna Anda. Izin yang diminta:
+The plugin runs as a **trusted-worker**: its code runs as a separate Node.js process on your computer, with your user account's rights. The permissions it requests:
 
-| Izin | Untuk apa |
+| Permission | What it is for |
 |---|---|
-| `storage:own` | Menyimpan state di folder plugin: tautan tiket, status baca, ID deduplikasi. |
-| `secrets:own` | Menyimpan token Jira, Linear, GitHub, Kerjan, GitLab, dan Jenkins di keyring lewat Orca. |
-| `settings:own` | Membaca dan mengubah pengaturan plugin (interval, URL, scope, mode demo). |
-| `workspace:read` | Membaca daftar workspace (nama, branch, path, status agent) saat mengirim dalam mode Agent. |
-| `agent:launch` | Meluncurkan agent di workspace yang Anda pilih **saat Anda mengirim secara manual**. Lihat bagian "Izin agent:launch". |
-| `notifications:show` | Menampilkan notifikasi desktop, hanya jika opsi terkait diaktifkan. |
+| `storage:own` | Saves state in the plugin folder: ticket links, read status, deduplication IDs. |
+| `secrets:own` | Saves the Jira, Linear, GitHub, Kerjan, GitLab, and Jenkins tokens in the keyring through Orca. |
+| `settings:own` | Reads and changes plugin settings (interval, URLs, scopes, demo mode). |
+| `workspace:read` | Reads the workspace list (name, branch, path, agent status) when sending in Agent mode. |
+| `agent:launch` | Launches an agent in the workspace you choose **when you send manually**. See "The agent:launch permission". |
+| `notifications:show` | Shows desktop notifications, only if the related option is enabled. |
 
-**Fingerprint** adalah sidik jari persetujuan yang dibuat Orca. Fingerprint terikat pada plugin, versi, berkas, dan izin tertentu. Jika versi atau izin berubah, Orca meminta persetujuan baru. Setujui hanya jika daftar izin sama dengan tabel di atas.
+The **fingerprint** is the approval fingerprint Orca creates. It is bound to the plugin, its version, its files, and specific permissions. If the version or permissions change, Orca asks for approval again. Approve only if the permission list matches the table above.
 
-## Membuka Panel
+## Opening the Panel
 
-Setelah terpasang, buka panel **Delivery Desk** dari sidebar kanan Orca. Plugin ini memakai ID `oddieradhie.delivery-desk` (sesuai permintaan instalasi). Jika ID yang tampil di Orca berbeda, gunakan ID tersebut.
+After installation, open the **Delivery Desk** panel from Orca's right sidebar. The plugin uses the ID `oddieradhie.delivery-desk` (as requested at install). If Orca shows a different ID, use that one.
 
-Ikon status bar menampilkan jumlah aktivitas belum dibaca. Klik ikon untuk memeriksa ulang sumber.
+The status bar icon shows the number of unread activities. Click the icon to check the sources again.
 
-## Mode Demo
+## Demo Mode
 
-Aktifkan **Mode demo sintetis** di pengaturan plugin untuk melihat panel dengan data contoh. Data demo disimpan terpisah dari data nyata (`deliveryDesk.demo.v1` dan `deliveryDesk.live.v1`), dan label **Demo** selalu tampil di header. Dalam mode demo, tujuan kirim bersifat sintetis dan langkah kirim hanya simulasi lokal. Tidak ada panggilan ke layanan atau CLI nyata.
+Turn on **Synthetic demo mode** in the plugin settings to see the panel with sample data. Demo data is stored separately from real data (`deliveryDesk.demo.v1` and `deliveryDesk.live.v1`), and the **Demo** label is always shown in the header. In demo mode, send targets are synthetic and the send step only simulates locally. No real service or CLI is called.
 
-## Konfigurasi Tiap Sumber
+## Configuring Each Source
 
-Semua sumber bersifat opsional dan nonaktif secara bawaan. Aktifkan hanya yang Anda perlukan. Contoh berikut memakai domain sintetis `.invalid` dan nilai contoh. Ganti dengan milik Anda.
+All sources are optional and off by default. Enable only the ones you need. The examples below use the synthetic `.invalid` domain and sample values. Replace them with your own.
 
 ### Kerjan (MCP)
 
-| Pengaturan di UI | Contoh |
+| Setting in the UI | Example |
 |---|---|
-| Aktifkan Kerjan MCP | aktif |
-| URL endpoint Kerjan MCP | `https://kerjan.example.invalid/mcp` |
-| Scope project Kerjan (opsional) | `DEMO` |
-| Token | disimpan di Orca secrets (`kerjan.token`) |
+| Enable Kerjan MCP | on |
+| Kerjan MCP endpoint URL | `https://kerjan.example.invalid/mcp` |
+| Kerjan project scope (optional) | `DEMO` |
+| Token | stored in Orca secrets (`kerjan.token`) |
 
-- Tool yang dipanggil: `list_tickets` dan `get_ticket` (membaca komentar dan riwayat status). Tidak ada tool tulis.
-- Scope minimum: token dengan hak **baca saja** sesuai kebijakan Kerjan Anda.
-- Endpoint harus Streamable HTTP dengan `https://`. Respons JSON dan SSE didukung.
+- Tools called: `list_tickets` and `get_ticket` (reads comments and status history). There are no write tools.
+- Minimum scope: a token with **read-only** access, according to your Kerjan policy.
+- The endpoint must be Streamable HTTP over `https://`. JSON and SSE responses are supported.
 
-### GitLab (GitLab.com atau self-managed)
+### GitLab (GitLab.com or self-managed)
 
-| Pengaturan di UI | Contoh |
+| Setting in the UI | Example |
 |---|---|
-| Aktifkan GitLab | aktif |
-| URL dasar GitLab | `https://gitlab.com` atau alamat instance Anda |
-| Scope project GitLab | `grup/proyek-api, grup/aplikasi-web` |
-| Token | disimpan di Orca secrets (`gitlab.token`) |
+| Enable GitLab | on |
+| GitLab base URL | `https://gitlab.com` or the address of your instance |
+| GitLab project scope | `group/api-project, group/web-app` |
+| Token | stored in Orca secrets (`gitlab.token`) |
 
-- Endpoint yang dibaca: `GET /merge_requests`, `GET /approvals` (best-effort), dan `GET /notes` (REST v4).
-- Scope minimum: **Personal atau Project Access Token dengan `read_api`**. Jangan beri scope tulis.
+- Endpoints read: `GET /merge_requests`, `GET /approvals` (best-effort), and `GET /notes` (REST v4).
+- Minimum scope: **a personal or project access token with `read_api`**. Do not grant any write scope.
 
-### Jenkins (Remote API dan multibranch)
+### Jenkins (Remote API and multibranch)
 
-| Pengaturan di UI | Contoh |
+| Setting in the UI | Example |
 |---|---|
-| Aktifkan Jenkins | aktif |
-| URL dasar Jenkins | `https://jenkins.example.invalid` |
-| Scope job Jenkins | `tim/layanan-api` (job atau folder multibranch, dipisah koma) |
-| Username Jenkins (opsional) | `pengguna-baca` (dipakai bersama API token untuk Basic auth; tanpa username dipakai Bearer) |
-| Token | disimpan di Orca secrets (`jenkins.token`) |
-| Ambil cuplikan log gagal (tersamarkan) | nonaktif secara bawaan |
+| Enable Jenkins | on |
+| Jenkins base URL | `https://jenkins.example.invalid` |
+| Jenkins job scope | `team/api-service` (job or multibranch folder, comma-separated) |
+| Jenkins username (optional) | `read-only-user` (used with the API token for Basic auth; without a username, Bearer is used) |
+| Token | stored in Orca secrets (`jenkins.token`) |
+| Fetch failed build log excerpts (redacted) | off by default |
 
-- Endpoint yang dibaca: Remote API `api/json` dengan `tree` terbatas, termasuk `lastBuild`.
-- Scope minimum: API token dengan hak **Overall/Read** dan **Job/Read** saja.
-- Cuplikan log adalah opt-in. Plugin hanya membaca maksimum **64 KiB** ekor log dan menyamarkan kredensial sebelum ditampilkan.
+- Endpoint read: the Remote API `api/json` with a limited `tree`, including `lastBuild`.
+- Minimum scope: an API token with **Overall/Read** and **Job/Read** only.
+- Log excerpts are opt-in. The plugin reads at most the last **64 KiB** of a log and redacts credentials before showing it.
 
-### Opsi keamanan
+### Security options
 
-- URL wajib `https://`. HTTP hanya diizinkan untuk `localhost`, `127.0.0.1`, atau `[::1]`, dan hanya jika **Izinkan HTTP lokal** diaktifkan.
-- Redirect HTTP (`3xx`) dan permintaan lintas origin diblokir agar header autentikasi tidak bocor.
-- Scope boleh diisi tanpa kredensial. URL tidak boleh memuat username atau token.
+- URLs must use `https://`. HTTP is only allowed for `localhost`, `127.0.0.1`, or `[::1]`, and only when **Allow local HTTP** is enabled.
+- HTTP redirects (`3xx`) and cross-origin requests are blocked so authentication headers do not leak.
+- A scope can be entered without credentials. A URL must not contain a username or token.
 
-## Polling dan Korelasi
+## Polling and Correlation
 
-- **Interval**: 30 detik, **60 detik** (bawaan), atau 3 menit.
-- **Jeda / Lanjutkan** menghentikan polling. **Periksa sekarang** memaksa satu siklus.
-- **Baseline awal** per sumber: aktivitas lama dicatat tanpa membanjiri notifikasi.
-- **Deduplikasi** berbasis ID. **Satu siklus berjalan sekaligus** (tidak ada overlap).
-- **Backoff eksponensial** bila sumber gagal, dengan menghormati `Retry-After`. Kegagalan satu sumber tidak menghentikan sumber lain.
-- **Korelasi** lintas sumber memakai key tiket, nama repo, dan SHA commit. Setiap tautan diberi status eksplisit:
-  - `Cocok`: key atau repo dan SHA sesuai.
-  - `Tidak cocok`: ada kandidat tetapi tidak sesuai.
-  - `Ambigu`: lebih dari satu kandidat. Plugin tidak menebak.
-  - `Belum terhubung`: belum ada bukti yang cukup.
+- **Interval**: 30 seconds, **60 seconds** (default), or 3 minutes.
+- **Pause / Resume** stops polling. **Check now** forces one cycle.
+- **Initial baseline** per source: old activity is recorded without flooding notifications.
+- **Deduplication** is ID-based. **Only one cycle runs at a time** (no overlap).
+- **Exponential backoff** when a source fails, respecting `Retry-After`. A failure in one source does not stop the others.
+- **Correlation** across sources uses ticket keys, repo names, and commit SHAs. Each link gets an explicit status:
+  - `Match`: the key, or the repo and SHA, agree.
+  - `Mismatch`: there is a candidate, but it does not agree.
+  - `Ambiguous`: more than one candidate. The plugin does not guess.
+  - `Not linked`: not enough evidence yet.
 
-## Inbox, Tiket, Ikuti, dan Chat terkait
+## Inbox, Tickets, Follow, and Related Chats
 
-- **Inbox**: daftar aktivitas terbaru dengan pencarian dan filter `Semua`, `Belum dibaca`, `Diikuti`, `Kerjan`, `GitLab`, `Jenkins`, `Jira`, `Linear`, dan `GitHub Issues`. Aktivitas bertanda belum dibaca sampai Anda membukanya.
-- **Tiket**: daftar tiket dengan aktivitas terkait dan riwayatnya.
-- **Ikuti**: tombol pada tiket untuk mengikuti perubahan. Aktivitas dari tiket yang diikuti ditandai pada filter `Diikuti`.
-- **Chat terkait**: tautan chat atau workspace yang sudah terhubung ke tiket. Tautan dibuat hanya setelah Orca mengonfirmasi pengiriman, dan ditampilkan dengan bukti ID pesan. Tombol **Pilih tujuan** di sini membuka alur kirim untuk tiket yang sama.
+- **Inbox**: the latest activity list, with search and the filters `All`, `Unread`, `Following`, `Kerjan`, `GitLab`, `Jenkins`, `Jira`, `Linear`, and `GitHub Issues`. Activity stays unread until you open it.
+- **Tickets**: the ticket list with related activity and its history.
+- **Follow**: a button on a ticket to follow its changes. Activity from followed tickets is marked under the `Following` filter.
+- **Related chat**: chat or workspace links already connected to a ticket. A link is created only after Orca confirms the send, and it is shown with proof of the message ID. The **Select target** button here opens the send flow for the same ticket.
 
-Panel menyesuaikan diri pada lebar 320 sampai 820 px dan mendukung tema terang dan gelap.
+The panel adapts to widths from 320 to 820 px and supports light and dark themes.
 
-## Kirim ke Orca (Manual)
+## Send to Orca (Manual)
 
-Tidak ada pengiriman otomatis. Alurnya:
+Nothing is sent automatically. The flow:
 
-1. Pilih aktivitas atau tiket, lalu **Kirim ke Orca**.
-2. Pilih **Bot** atau **Agent**:
-   - **Bot**: pilih bot, lalu pilih chat aktif (chat tertutup disembunyikan), `Home Chat` (hanya jika dipilih eksplisit), atau `Chat baru`.
-   - **Agent**: pilih agent terpasang dan workspace. Nama, host, branch, dan path ditampilkan sebelum kirim.
-3. Pilih **instruksi** dan konteks yang disertakan. Cuplikan log tersamarkan nonaktif secara bawaan.
-4. **Tinjau pesan**. Pesan dapat diedit sebelum dikirim.
-5. **Kirim**. Tombol kirim dikunci setelah diklik untuk mencegah pengiriman ganda. Jika hasil tidak pasti (misalnya timeout), plugin menandainya sebagai tidak pasti dan **tidak mengulang otomatis**.
+1. Select an activity or ticket, then choose **Send to Orca**.
+2. Choose a **Bot** or an **Agent**:
+   - **Bot**: choose a bot, then choose an active chat (closed chats are hidden), `Home Chat` (only if chosen explicitly), or `New chat`.
+   - **Agent**: choose an installed agent and a workspace. The name, host, branch, and path are shown before sending.
+3. Choose the **instruction** and the context to include. Redacted log excerpts are off by default.
+4. **Review message**. The message can be edited before it is sent.
+5. **Send**. The send button is locked after a click to prevent duplicate sends. If the result is uncertain (for example, a timeout), the plugin marks it as uncertain and **does not retry automatically**.
 
-### Batas pengiriman bot tanpa sender, dan Salin prompt
+### Limits for bot sends without a sender, and Copy prompt
 
-Pada Orca 1.4.316, `orca bot chats new` belum tersedia. Worker plugin juga tidak selalu memiliki identitas pengirim (`ORCA_AGENT_SESSION_ID` atau `ORCA_TERMINAL_HANDLE`). Dalam kondisi itu `orca orchestration send` ditolak dengan `no_active_sender_terminal` untuk **semua** mode bot (chat aktif, Home Chat, dan chat baru).
+On Orca 1.4.316, `orca bot chats new` is not available yet. The plugin worker also does not always have a sender identity (`ORCA_AGENT_SESSION_ID` or `ORCA_TERMINAL_HANDLE`). In that case `orca orchestration send` is rejected with `no_active_sender_terminal` for **every** bot mode (active chat, Home Chat, and new chat).
 
-Plugin mendeteksi kondisi ini **sebelum** menjalankan CLI, sehingga:
+The plugin detects this condition **before** it runs the CLI, so:
 
-- pengiriman diblokir dengan alasan yang jelas,
-- Home Chat tidak diubah dan tujuan tidak ditebak,
-- plugin tidak mengaku pesan terkirim,
-- tombol **Salin prompt** menyalin isi pesan agar Anda tempel sendiri.
+- the send is blocked with a clear reason,
+- Home Chat is not changed and no target is guessed,
+- the plugin does not claim the message was sent,
+- the **Copy prompt** button copies the message body so you can paste it yourself.
 
-Jalur `orca agent send` sengaja **tidak** dipakai. CLI itu hanya menerima isi pesan sebagai argumen (argv), sehingga isi pesan dapat terlihat di daftar proses dan log.
+The `orca agent send` path is deliberately **not** used. That CLI only accepts the message body as an argument (argv), so the message could appear in process lists and logs.
 
-Plugin memanggil CLI Orca dengan `execFile` tanpa shell. Argumen dipisah dan isi pesan dikirim lewat stdin (`--body-file -`).
+The plugin calls the Orca CLI with `execFile`, without a shell. Arguments are separated, and the message body is sent through stdin (`--body-file -`).
 
-## Izin agent:launch
+## The agent:launch Permission
 
-`agent:launch` dipakai **hanya** saat Anda memilih mode Agent lalu menekan **Kirim**. Plugin tidak meluncurkan agent di latar belakang, tidak meluncurkannya saat polling, dan tidak meluncurkannya tanpa tindakan Anda. Agent hanya berjalan di workspace yang Anda pilih, baik lokal maupun SSH.
+`agent:launch` is used **only** when you choose Agent mode and press **Send**. The plugin does not launch agents in the background, does not launch them during polling, and does not launch them without your action. Agents only run in the workspace you choose, either local or over SSH.
 
-## Penyimpanan dan Privasi
+## Storage and Privacy
 
-- **Token** (`kerjan.token`, `gitlab.token`, `jenkins.token`) disimpan melalui `secrets:own`, dienkripsi, dan dilindungi keyring OS. Plugin memeriksa `secrets.protection()` dan menolak menyimpan token bila keyring tidak tersedia. Token tidak pernah ditulis ke file pengaturan atau storage biasa.
-- **Pengaturan non-rahasia** (interval, URL, scope, mode demo, dan opsi lain) disimpan melalui `settings:own`.
-- **State** (aktivitas, tautan tiket, status baca, dan ID deduplikasi) disimpan melalui `storage:own` dalam dua ruang terpisah: `live` dan `demo`. Ukurannya dibatasi, dan pesan panel dibatasi sekitar 256 KiB dan hasil panel 1 MiB.
-- **Redaksi**: token, header Authorization, kredensial dalam URL, dan kunci privat dihapus sebelum data ditampilkan atau disimpan. Pesan error juga dibatasi dan diredaksi.
-- Plugin tidak mengirim data ke layanan selain sumber yang Anda konfigurasi dan CLI Orca lokal.
+- **Tokens** (`kerjan.token`, `gitlab.token`, `jenkins.token`) are stored through `secrets:own`, encrypted and protected by the OS keyring. The plugin checks `secrets.protection()` and refuses to store a token if no keyring is available. Tokens are never written to a settings file or to ordinary storage.
+- **Non-secret settings** (interval, URLs, scopes, demo mode, and other options) are stored through `settings:own`.
+- **State** (activity, ticket links, read status, and deduplication IDs) is stored through `storage:own` in two separate spaces, `live` and `demo`. Size is limited: panel messages are capped at about 256 KiB and panel results at 1 MiB.
+- **Redaction**: tokens, Authorization headers, credentials in URLs, and private keys are removed before data is shown or stored. Error messages are also limited and redacted.
+- The plugin does not send data to any service other than the sources you configure and the local Orca CLI.
 
 ## Troubleshooting
 
-| Gejala | Penyebab umum | Tindakan |
+| Symptom | Likely cause | Action |
 |---|---|---|
-| Token ditolak, ada peringatan keyring | OS keyring tidak tersedia atau tidak terbuka | Aktifkan keyring OS, lalu simpan ulang token. |
-| Sumber berstatus error di footer | Token salah, URL salah, atau layanan membatasi laju | Periksa URL dan scope. Plugin akan mencoba lagi dengan backoff. |
-| `approval_required` saat instal | Plugin meminta akses menjalankan kode | Tinjau izin dan fingerprint, lalu ulangi dengan `--approve` hanya jika sesuai. |
-| Kirim diblokir dengan `no_active_sender_terminal` | Worker tidak punya identitas pengirim atau Orca belum mendukung `bot chats new` | Gunakan **Salin prompt** lalu tempel ke chat Anda. |
-| URL ditolak | HTTP tanpa opsi loopback, atau URL memuat kredensial | Gunakan `https://`. Hapus username dan token dari URL. |
-| CLI Orca tidak ditemukan | Lokasi CLI tidak ada di PATH | Set `ORCA_CLI_COMMAND` ke lokasi CLI Orca. |
-| Tautan tampil "tujuan belum terkonfirmasi" | Receipt Orca tidak memuat ID chat yang cocok | Periksa chat tujuan di Orca. Plugin tidak menganggapnya terkirim. |
+| Token rejected, keyring warning | The OS keyring is not available or not unlocked | Enable the OS keyring, then save the token again. |
+| Source shows an error in the footer | Wrong token, wrong URL, or the service is rate limiting | Check the URL and scope. The plugin retries with backoff. |
+| `approval_required` during install | The plugin asks for permission to run code | Review the permissions and fingerprint, then repeat with `--approve` only if they match. |
+| Send blocked with `no_active_sender_terminal` | The worker has no sender identity, or Orca does not support `bot chats new` yet | Use **Copy prompt** and paste into your chat. |
+| URL rejected | HTTP without the loopback option, or the URL contains credentials | Use `https://`. Remove the username and token from the URL. |
+| Orca CLI not found | The CLI location is not on PATH | Set `ORCA_CLI_COMMAND` to the location of the Orca CLI. |
+| Link shows "target not confirmed" | The Orca receipt does not include a matching chat ID | Check the target chat in Orca. The plugin does not treat it as sent. |
 
-## Pembaruan
-
-```bash
-orca plugin list --json            # lihat ID dan versi terpasang
-orca plugin update <ID>            # atau: orca plugin update --all
-```
-
-Jika pembaruan menambah izin, Orca meminta persetujuan baru dengan fingerprint baru.
-
-Versi dan riwayat perubahan ada di [CHANGELOG.md](./CHANGELOG.md).
-
-## Pengembangan dan Pengujian
-
-Tidak ada dependensi runtime npm dan tidak ada langkah build. `devDependencies` (`typescript`, `@types/node`) hanya untuk `npm run typecheck`, yang memakai tipe resmi Orca di `.orca/types`.
+## Updating
 
 ```bash
-npm test                              # tes sintetis (tanpa jaringan eksternal)
-orca plugin validate . --json         # validasi manifest dan struktur
-orca plugin inspect . --json          # izin dan hash isi
-orca plugin check . --json            # validasi dan cek panel
-git diff --check                      # spasi dan akhir baris
+orca plugin list --json            # see the installed ID and version
+orca plugin update <ID>            # or: orca plugin update --all
 ```
 
-- `npm test` mencakup tes unit untuk keamanan, korelasi, provider, polling, bridge Orca, dan worker, serta tes interaksi panel di Chromium headless. Tes Chromium dilewati jika `chrome-headless-shell` tidak ditemukan. Set `CHROME_HEADLESS_SHELL` untuk lokasi yang berbeda.
-- `orca plugin types`, `orca plugin test`, dan `npm run typecheck` memerlukan paket runtime Orca dengan `resources/plugins/declarative`. Di host tanpa paket itu, perintah ini gagal.
+If an update adds permissions, Orca asks for approval again with a new fingerprint.
 
-### Batas verifikasi
+Versions and the change history are in [CHANGELOG.md](./CHANGELOG.md).
 
-- Tes di repositori berjalan dengan **data sintetis** dan **Chromium headless** yang memakai injeksi `window.orca` tiruan.
-- **Belum** diuji pada Orca Desktop yang sebenarnya. Pemasangan, persetujuan, dan interaksi di Orca Desktop perlu diverifikasi pada komputer Anda.
-- Pengiriman nyata ke bot atau agent belum diuji dalam rilis ini.
+## Development and Testing
 
-## Struktur Repositori
+There are no npm runtime dependencies and no build step. The `devDependencies` (`typescript`, `@types/node`) are only for `npm run typecheck`, which uses the official Orca types in `.orca/types`.
 
-- `orca-plugin.json`: manifest v2 (`id: delivery-desk`, `version: 0.2.0`).
-- `src/protocol.ts`: kontrak data, versi, dan tipe request/event.
-- `src/worker.ts`: entry worker, handler panel, polling, dan status bar.
-- `src/core/`: redaksi dan keamanan, korelasi, koordinator polling, storage terpisah, dataset demo, dan bridge Orca.
-- `src/providers/`: helper HTTP aman dan klien read-only Jira, Linear, GitHub Issues, Kerjan, GitLab, dan Jenkins.
-- `src/panel/`: antarmuka HTML, CSS, dan JS.
-- `tests/`: tes fixture sintetis.
-- `docs/screenshots/`: tangkapan panel demo.
+```bash
+npm test                              # synthetic tests (no external network)
+orca plugin validate . --json         # validate manifest and structure
+orca plugin inspect . --json          # permissions and content hash
+orca plugin check . --json            # validation and panel check
+git diff --check                      # whitespace and line endings
+```
 
-## Lisensi
+- `npm test` includes unit tests for security, correlation, providers, polling, the Orca bridge, and the worker, plus panel interaction tests in Chromium headless. Chromium tests are skipped if `chrome-headless-shell` is not found. Set `CHROME_HEADLESS_SHELL` to use a different location.
+- `orca plugin types`, `orca plugin test`, and `npm run typecheck` need an Orca runtime package with `resources/plugins/declarative`. On a host without that package, these commands fail.
+
+### Verification limits
+
+- Tests in the repository run with **synthetic data** and **Chromium headless** using a mock `window.orca` injection.
+- **Not yet** tested on a real Orca Desktop. Installation, approval, and interaction in Orca Desktop need to be checked on your computer.
+- Real sending to a bot or agent has not been tested in this release.
+
+## Repository Layout
+
+- `orca-plugin.json`: manifest v2 (`id: delivery-desk`, `version: 0.2.1`).
+- `src/protocol.ts`: data contract, version, and request/event types.
+- `src/worker.ts`: worker entry, panel handlers, polling, and status bar.
+- `src/core/`: redaction and security, correlation, polling coordinator, separate storage, demo dataset, and the Orca bridge.
+- `src/providers/`: safe HTTP helper and read-only clients for Jira, Linear, GitHub Issues, Kerjan, GitLab, and Jenkins.
+- `src/panel/`: HTML, CSS, and JS interface.
+- `tests/`: synthetic fixture tests.
+- `docs/screenshots/`: screenshot of the demo panel.
+
+## License
 
 [MIT](./LICENSE)

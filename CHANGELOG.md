@@ -1,61 +1,80 @@
 # Changelog
 
-Semua perubahan penting pada **Delivery Desk** dicatat di berkas ini.
-Format mengacu pada [Keep a Changelog](https://keepachangelog.com/id-ID/1.1.0/) dan [Semantic Versioning](https://semver.org/).
+All notable changes to **Delivery Desk** are recorded in this file.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
+
+## [0.2.1] - 2026-12-24
+
+### Changed
+- The plugin defaults to **English**. The panel (`lang="en"`), status bar, manifest labels and descriptions, filters, tooltips, accessibility labels, onboarding, settings, notifications, validation and error messages, correlation reasons, default prompts, demo mode and synthetic examples are now in English. The README and CHANGELOG are in English too.
+- The filter labels are `All`, `Unread`, and `Following`. The instruction labels are `Review update`, `Analyze failure`, `Draft plan`, `Review changes`, and `Custom instruction`.
+- The version is **0.2.1** in `orca-plugin.json`, `package.json`, the protocol constant, the panel title, the loading label, and the status bar tooltip.
+- The demo dataset uses English titles and names, and the time zones in demo logs are written as UTC offsets.
+
+### Kept
+- Permissions, behavior, IDs, protocol values (`cocok`, `tidak_cocok`, `ambigu`, `belum_terhubung`), storage keys (`deliveryDesk.live.v1`, `deliveryDesk.demo.v1`), and settings keys are unchanged. Data saved by 0.2.0 still loads.
+- The Indonesian keyword patterns used to read GitLab review notes and Kerjan status text are kept, because they match source content, not product text.
+
+### Added
+- A test that fails when Indonesian product words return to the user-facing files.
+- A new English demo screenshot, rendered with Chromium headless.
+
+### Not included
+- No language picker. No change to Git history or existing tags.
 
 ## [0.2.0] - 2026-12-24
 
-### Ditambahkan
-- Tracker **Jira Cloud** (opsional, read-only): pencarian JQL per proyek dengan paginasi token terbatas, autentikasi Basic email dan API token, komentar dalam format ADF diubah menjadi teks, dan maksimal 10 proyek.
-- Tracker **Linear** (opsional, read-only): GraphQL dengan paginasi kursor terbatas, autentikasi API key, dan maksimal 5 tim.
-- Tracker **GitHub Issues** (opsional, read-only): issue per repo dengan `owner/repo`, pull request diabaikan, dan maksimal 5 repo.
-- Kunci tiket bernamespace (`JIRA:`, `LINEAR:`, `GH:`) agar tidak bertabrakan dengan kunci Kerjan. Kunci native yang disebut di teks dikorelasikan ke tiket tracker; jika dua tracker memakai kunci yang sama, hasilnya **Ambigu**.
-- Filter Inbox `Jira`, `Linear`, dan `GitHub Issues`, serta bagian pengaturan dan kredensial untuk ketiga tracker di panel.
-- Penanganan rate limit GitHub (`x-ratelimit-reset`) dan Linear (`RATELIMITED`) dengan jeda polling.
-- Data demo sintetis mencakup contoh ketiga tracker.
-- Pengujian fixture dan korelasi untuk tracker baru (`tests/trackers.test.ts`).
-- README dalam Bahasa Indonesia dengan bagian prasyarat, hak akses minimum, contoh konfigurasi sintetis, dan batas dukungan untuk keempat tracker.
+### Added
+- **Jira Cloud** tracker (optional, read-only): per-project JQL search with limited token pagination, Basic email and API token authentication, comments in ADF format converted to text, and a maximum of 10 projects.
+- **Linear** tracker (optional, read-only): GraphQL with limited cursor pagination, API key authentication, and a maximum of 5 teams.
+- **GitHub Issues** tracker (optional, read-only): issues per repo using `owner/repo`, pull requests ignored, and a maximum of 5 repos.
+- Namespaced ticket keys (`JIRA:`, `LINEAR:`, `GH:`) so they do not collide with Kerjan keys. Native keys mentioned in text are correlated to tracker tickets; if two trackers use the same key, the result is **Ambiguous**.
+- Inbox filters `Jira`, `Linear`, and `GitHub Issues`, plus settings and credential sections for all three trackers in the panel.
+- GitHub (`x-ratelimit-reset`) and Linear (`RATELIMITED`) rate-limit handling with a polling pause.
+- The synthetic demo data includes examples for all three new trackers.
+- Fixture and correlation tests for the new trackers (`tests/trackers.test.ts`).
+- A README with prerequisites, minimum access, example synthetic configuration, and support limits for all four trackers.
 
-### Diubah
-- Tipe penyedia, nama, kunci rahasia, dan pengaturan diperluas dari tiga menjadi enam sumber. Pengaturan lama tidak berubah nilainya.
-- Versi plugin, panel, dan status bar naik ke **0.2.0**.
+### Changed
+- Provider types, names, secret keys, and settings expanded from three sources to six. The values of existing settings are unchanged.
+- The plugin, panel, and status bar version is **0.2.0**.
 
-### Batas
-- Hanya Jira Cloud (`*.atlassian.net`), Linear cloud, dan github.com. Jira Data Center/Server dan GitHub Enterprise Server belum didukung.
-- Hanya polling, tanpa webhook. Tidak ada perubahan status atau komentar ke sumber.
-- Hanya tiket yang berubah dalam 7 hari terakhir yang diambil. Nilai scope yang melebihi batas dipotong.
+### Limits
+- Jira Cloud (`*.atlassian.net`), Linear cloud, and github.com only. Jira Data Center/Server and GitHub Enterprise Server are not supported.
+- Polling only, no webhooks. No status changes or comments are written to any source.
+- Only tickets changed in the last 7 days are fetched. Scope values beyond the limit are truncated.
 
 ## [0.1.0] - 2026-12-24
 
-### Ditambahkan
-- Manifest plugin Orca v2 (`id: delivery-desk`, `name: Delivery Desk`, `version: 0.1.0`, `execution: trusted-worker`, `engines.orca: >=1.4.291`).
-- Antarmuka panel HTML responsif **320–820 px** dalam Bahasa Indonesia (`Inbox`, `Tiket`, pencarian, filter, baca/belum dibaca, `Ikuti`, riwayat tiket, status sumber, notifikasi dalam panel dengan tombol buka & tautan sumber, dukungan tema gelap/terang, serta aksesibilitas keyboard).
-- Ikon status bar dengan hitungan aktivitas belum dibaca dan indikator warna status.
-- Dataset demo sintetis opsional berlabel **Demo** yang terisolasi penuh dari data nyata.
-- Engine polling worker-only: interval default 60 detik (opsi 30/60/180 detik), jeda/lanjutkan, refresh manual, baseline awal, deduplikasi ID, pencegah overlap (single-flight), exponential backoff (`Retry-After`), isolasi error per sumber, dan persistensi terbatas.
-- Klien integrasi read-only opsional:
-  - **Kerjan MCP**: Streamable HTTP JSON-RPC (`list_tickets`, `get_ticket` untuk komentar dan riwayat status, mendukung JSON & SSE).
-  - **GitLab**: GitLab.com dan self-managed REST v4 (merge request, approvals best-effort, notes).
-  - **Jenkins**: Remote API termasuk multibranch/folder job dan ekor log gagal tersamarkan (opt-in).
-- Mesin korelasi berdasarkan key tiket, repo, dan SHA dengan status eksplisit `Cocok`, `Tidak cocok`, `Ambigu`, dan `Belum terhubung`.
-- Alur **Kirim ke Orca** manual dengan pratinjau yang dapat diedit, pemilihan bot lalu chat aktif/baru, pemilihan agent & workspace, penyimpanan tautan per tiket setelah sukses, log tersamarkan opt-in (default nonaktif), argumen `execFile` tanpa shell, serta deteksi kapabilitas runtime (`1.4.316`) dengan fallback **Salin prompt** tanpa mereset Home Chat.
-- Penyimpanan kredensial hanya melalui Orca `secrets:own` dengan pemeriksaan `secrets.protection()`.
-- Redaksi secret, validasi URL HTTPS/origin, pemblokiran redirect lintas origin, serta pengujian sintetis (`npm test`).
-- Dokumentasi konfigurasi dan penggunaan dalam `README.md`.
+### Added
+- Orca v2 plugin manifest (`id: delivery-desk`, `name: Delivery Desk`, `version: 0.1.0`, `execution: trusted-worker`, `engines.orca: >=1.4.291`).
+- A responsive HTML panel for widths of **320–820 px** in Indonesian (`Inbox`, `Tiket`, search, filters, read/unread, `Ikuti`, ticket history, source status, in-panel notifications with open buttons and source links, light and dark theme support, and keyboard accessibility).
+- A status bar icon with the unread activity count and a status color indicator.
+- An optional synthetic demo dataset labeled **Demo**, fully isolated from real data.
+- A worker-only polling engine: default interval of 60 seconds (30/60/180 second options), pause/resume, manual refresh, an initial baseline, ID deduplication, overlap prevention (single-flight), exponential backoff (`Retry-After`), per-source error isolation, and limited persistence.
+- Optional read-only integration clients:
+  - **Kerjan MCP**: Streamable HTTP JSON-RPC (`list_tickets`, `get_ticket` for comments and status history, supports JSON and SSE).
+  - **GitLab**: GitLab.com and self-managed REST v4 (merge requests, best-effort approvals, notes).
+  - **Jenkins**: Remote API including multibranch/folder jobs, and an opt-in redacted tail of failed logs.
+- A correlation engine based on ticket keys, repo, and SHA, with explicit statuses `Cocok`, `Tidak cocok`, `Ambigu`, and `Belum terhubung`.
+- A manual **Send to Orca** flow with an editable preview, bot selection then active or new chat, agent and workspace selection, per-ticket link storage after success, opt-in redacted logs (off by default), `execFile` arguments without a shell, and runtime capability detection (`1.4.316`) with a **Copy prompt** fallback that does not reset Home Chat.
+- Credential storage only through Orca `secrets:own`, with a `secrets.protection()` check.
+- Secret redaction, HTTPS/origin URL validation, blocking of cross-origin redirects, and synthetic tests (`npm test`).
+- Configuration and usage documentation in `README.md`.
 
-### Diperbaiki (review)
-- Resolusi CLI Orca aman di Linux (`ORCA_CLI_COMMAND` diutamakan, `orca-ide` sebelum fallback, menolak GNOME Orca) dan cache hasil probe agar panel di bawah batas 30 detik.
-- Batas byte UTF-8 storage/panel post 256 KiB (termasuk overhead), hasil panel 1 MiB/10k objek, sinyal perubahan ringan, persistensi restart, serta pengujian data besar.
-- Streaming HTTP terbatas dan ring buffer 64 KiB ekor log Jenkins (dengan/tanpa `Content-Length`) dengan redaksi sebelum dipakai.
-- Pencegahan double-click/duplikasi kirim, penghormatan abort/deadline, hasil timeout tidak pasti tanpa retry otomatis.
-- Korelasi key tiket case-insensitive, path repo bernamespace, tanpa menebak korelasi ambigu.
-- Handshake MCP Kerjan (`initialize`, `notifications/initialized`, session/versi, SSE multiline) dan `get_ticket` hanya key.
-- Receipt CLI nyata (`messageId`/`recipients`), pemisahan sukses vs bukti ID, tautan baru tanpa ID tidak digabung.
-- Pilihan Home, agent, dan workspace eksplisit (host/path/branch di dropdown & pratinjau), abaikan respons chat usang, demo hanya tujuan sintetis, dan kelanjutan urutan event demo setelah restart.
-- Tes regresi tambahan termasuk interaksi panel di mock Chromium headless.
+### Fixed (review)
+- Safe Orca CLI resolution on Linux (`ORCA_CLI_COMMAND` preferred, `orca-ide` before fallback, GNOME Orca rejected), and a cached probe result so the panel stays under the 30-second limit.
+- A 256 KiB UTF-8 byte limit on storage and panel posts (including overhead), a 1 MiB limit and 10k objects on panel results, lightweight change signals, restart persistence, and large-data tests.
+- Bounded HTTP streaming and a 64 KiB ring buffer for the Jenkins log tail (with and without `Content-Length`), with redaction before use.
+- Prevention of double-click and duplicate sends, respect for abort and deadlines, and uncertain results on timeout without automatic retry.
+- Case-insensitive ticket key correlation, namespaced repo paths, and no guessed correlation for ambiguous results.
+- Kerjan MCP handshake (`initialize`, `notifications/initialized`, session/version, multiline SSE) and `get_ticket` by key only.
+- Real CLI receipts (`messageId`/`recipients`), separation of success from ID proof, and new links without an ID are not merged.
+- Explicit Home, agent, and workspace choices (host/path/branch in the dropdown and preview), stale chat responses ignored, demo sends only to synthetic targets, and continuation of the demo event order after restart.
+- Additional regression tests, including panel interaction tests in mock Chromium headless.
 
-### Diperbaiki (review ulang)
-- Worker tanpa identitas pengirim (`ORCA_AGENT_SESSION_ID`/`ORCA_TERMINAL_HANDLE`) memblokir semua mode bot `orchestration send` sebelum CLI (`no_active_sender_terminal`), UI/README menjelaskan alasan dan Salin prompt; jalur `orca agent send` dievaluasi tetapi tidak dipakai karena isi pesan lewat argv (tidak privat).
-- `parseSendReceipt` membedakan `messageId` sebagai bukti penerimaan dari `targetConfirmed` yang hanya aktif bila ID/alamat receipt cocok dengan tujuan; UI/link menampilkan status tujuan belum terkonfirmasi dan tes mismatch.
-- Pratinjau/kirim menyimpan snapshot `eventId`, `ticketKey`, subjek, sumber event/tiket, dan mode sehingga polling yang menyisipkan event baru tidak mengubah draft yang sedang dikirim.
-- Typecheck resmi Orca (`Tone` tidak diekspor, `findLastIndex` ES2022, tipe Node, `devDependencies`, variance `mockWorker`, konfigurasi `tsconfig`).
+### Fixed (second review)
+- A worker without a sender identity (`ORCA_AGENT_SESSION_ID`/`ORCA_TERMINAL_HANDLE`) blocks every bot `orchestration send` mode before the CLI runs (`no_active_sender_terminal`). The UI and README explain the reason and offer Copy prompt. The `orca agent send` path was evaluated but not used, because the message body is passed through argv (not private).
+- `parseSendReceipt` separates `messageId` as proof of acceptance from `targetConfirmed`, which is only active when the receipt ID or address matches the target. The UI and links show the unconfirmed target status, with a mismatch test.
+- The preview and send keep a snapshot of `eventId`, `ticketKey`, subject, event/ticket source, and mode, so polling that inserts a new event does not change the draft being sent.
+- Orca official typecheck fixes (`Tone` not exported, `findLastIndex` ES2022, Node types, `devDependencies`, `mockWorker` variance, `tsconfig` configuration).

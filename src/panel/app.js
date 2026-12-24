@@ -141,12 +141,12 @@
   function relTime(ts) {
     if (!ts) return '-';
     const diff = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-    if (diff < 60) return 'Baru saja';
+    if (diff < 60) return 'Just now';
     const min = Math.floor(diff / 60);
-    if (min < 60) return min + ' mnt';
+    if (min < 60) return min + ' min';
     const hr = Math.floor(min / 60);
-    if (hr < 24) return hr + ' jam';
-    return Math.floor(hr / 24) + ' hr';
+    if (hr < 24) return hr + ' h';
+    return Math.floor(hr / 24) + ' d';
   }
 
   function safeHref(url) {
@@ -363,7 +363,7 @@
       '<div class="line grow">' + mark(ev.provider) +
       '<div class="grow"><div class="cut by"><strong>' + esc(ev.author) + '</strong> <span class="s">· ' + esc(PROVIDER_NAMES[ev.provider] || ev.provider) + '</span></div>' +
       '<span class="tiny cut">' + esc(ev.title) + '</span></div></div>' +
-      '<span class="when">' + esc(relTime(ev.timestamp)) + (Date.now() - ev.timestamp >= 60000 ? ' lalu' : '') + '</span>' +
+      '<span class="when">' + esc(relTime(ev.timestamp)) + (Date.now() - ev.timestamp >= 60000 ? ' ago' : '') + '</span>' +
       '</div>' +
       '<p>' + esc(ev.body) + '</p>' +
       (ev.logSnippet ? '<pre>' + esc(ev.logSnippet) + '</pre>' : '') +
@@ -422,9 +422,9 @@
     const timeline = ticket
       ? (
         '<div class="spread"><b class="section">Ticket activity</b>' +
-        '<button type="button" class="textbtn" data-action="open-history">Riwayat ' + icon('arrow', 13) + '</button></div>' +
+        '<button type="button" class="textbtn" data-action="open-history">History ' + icon('arrow', 13) + '</button></div>' +
         '<div class="track">' +
-        renderStep(primaryTracker, PROVIDER_NAMES[primaryTracker], primaryKeyText + ' · ' + primaryCommentCount + ' komentar', tag(ticket.state, ticket.tone), ticket.url) +
+        renderStep(primaryTracker, PROVIDER_NAMES[primaryTracker], primaryKeyText + ' · ' + primaryCommentCount + ' comments', tag(ticket.state, ticket.tone), ticket.url) +
         renderStep(
           'gitlab',
           'GitLab' + (ticket.mr ? ' · !' + ticket.mr.iid : ''),
@@ -659,7 +659,7 @@
       '<div class="switch">' +
       [30, 60, 180].map((v) =>
         '<button type="button" class="' + (d.pollIntervalSec === v ? 'on' : '') + '" data-action="pick-interval" data-interval="' + v + '">' +
-        (v === 180 ? '3 menit' : v + ' detik') + '</button>'
+        (v === 180 ? '3 min' : v + ' s') + '</button>'
       ).join('') +
       '</div></div>' +
       '<div class="group line" style="flex-wrap:wrap">' +
@@ -1433,7 +1433,7 @@
         workspaceHost: d.mode === 'agent' ? d.workspaceHost : undefined,
         workspacePath: d.mode === 'agent' ? d.workspacePath : undefined,
         workspaceBranch: d.mode === 'agent' ? d.workspaceBranch : undefined,
-        subject: subject || 'Pembaruan Delivery Desk',
+        subject: subject || 'Delivery Desk update',
         message: msg,
         demoMode: (d.snapshotMode || state.snapshot.mode) === 'demo',
         requestId: d.sendRequestId

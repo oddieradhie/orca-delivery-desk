@@ -19,7 +19,7 @@ const FILES = [
 ]
 // Indonesian words that never appear in English product text. Protocol values
 // (cocok, tidak_cocok), Kerjan/GitLab status regexes and source data are not scanned.
-const INDONESIAN = /\b(tidak|belum|gagal|berhasil|pengiriman|tiket|pilih|salin|kirim|tautan|aktivitas|pengaturan|sintetis|terkirim|semua|diikuti|dibaca|ditutup|digabung|disetujui|dikerjakan|berjalan|selesai|simpan|hapus|tutup|buka|dengan|untuk|yang|dari|atau|sudah|akan|harus|dtk|tanpa|terhubung|pemeriksaan|cuplikan|memuat)\b/i
+const INDONESIAN = /\b(tidak|belum|gagal|berhasil|pengiriman|tiket|pilih|salin|kirim|tautan|aktivitas|pengaturan|sintetis|terkirim|semua|diikuti|dibaca|ditutup|digabung|disetujui|dikerjakan|berjalan|selesai|simpan|hapus|tutup|buka|dengan|untuk|yang|dari|atau|sudah|akan|harus|dtk|tanpa|terhubung|pemeriksaan|cuplikan|memuat|jam|menit|mnt|detik|lalu|saja|riwayat|komentar|pembaruan|perlu|sumber|kredensial|pemberitahuan)\b/i
 
 // Drop full-line comments so Indonesian code comments do not fail the scan.
 function visibleText(source: string): string {
