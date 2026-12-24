@@ -90,8 +90,8 @@ Ketentuan umum untuk ketiga tracker baru:
 - Workspace Linear dan **API key pribadi** (dibuat di pengaturan akun Linear).
 
 **Hak akses minimum**
-- Gunakan API key dengan akses **Read**. Akses data dibatasi per tim: key hanya melihat tim yang diizinkan untuk pengguna pemiliknya, jadi pastikan pemilik key hanya anggota tim yang tercantum di scope.
-- **Membatasi ke tim yang dipilih**: buat akun layanan khusus yang hanya menjadi anggota tim yang ada di scope, lalu pakai API key dari akun itu. Data tim lain tidak ikut terbaca karena akses key mengikuti akses akunnya. Akun layanan bersifat opsional, tetapi disarankan agar akses tetap sempit dan terpisah dari akun pribadi.
+- Buat API key Linear dengan izin **Read**. Di pengaturan API key Linear, batasi akses key tersebut langsung ke tim yang ingin dipantau, misalnya ENG.
+- Akun layanan khusus bersifat **opsional**.
 - Acuan dokumentasi Linear: https://linear.app/docs/api-and-webhooks
 
 **Contoh konfigurasi (sintetis)**
