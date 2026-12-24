@@ -160,6 +160,16 @@ export const defaultExecFile: ExecCommandFn = (bin, args, options = {}) =>
     }
   })
 
+export function hasOrchestrationSenderIdentity(
+  env: Record<string, string | undefined> = process.env
+): boolean {
+  // Same caller identity sources the official CLI resolves for `orchestration send`.
+  return Boolean(
+    (env.ORCA_AGENT_SESSION_ID && env.ORCA_AGENT_SESSION_ID.trim()) ||
+      (env.ORCA_TERMINAL_HANDLE && env.ORCA_TERMINAL_HANDLE.trim())
+  )
+}
+
 export function isLikelyOrcaCliHelp(helpOutput: string): boolean {
   if (!helpOutput) return false
   // Guard against Linux GNOME Orca screen reader (/usr/bin/orca)
@@ -265,7 +275,53 @@ export function buildSendCopyPrompt(input: Pick<SendToOrcaInput, 'subject' | 'me
   return `${subj}\n\n${msg}`
 }
 
-export function parseSendReceipt(parsed: Record<string, unknown> | null): {
+export interface SendReceiptTarget {
+  botName?: string
+  botId?: string
+  chatId?: string
+  chatMode?: 'existing' | 'new' | 'home'
+}
+
+function normalizeReceiptChatId(value: string): string {
+  return value.trim().toLowerCase().replace(/^chat:/, '').replace(/^orca_session_id:/, '')
+}
+
+export function chatIdReceiptMatches(receiptChatId: string | undefined, targetChatId: string | undefined): boolean {
+  if (!receiptChatId || !targetChatId) return false
+  return normalizeReceiptChatId(receiptChatId) === normalizeReceiptChatId(targetChatId)
+}
+
+function receiptTargetMatches(addresses: readonly string[], target: SendReceiptTarget | undefined): boolean {
+  if (!target) return false
+  const expectedChatId = target.chatId ? normalizeReceiptChatId(target.chatId) : ''
+  const expectedBotNames = [target.botName, target.botId]
+    .map((v) => (v ? v.trim().toLowerCase() : ''))
+    .filter(Boolean)
+  if (!expectedChatId && expectedBotNames.length === 0) return false
+
+  for (const raw of addresses) {
+    const address = raw.trim().toLowerCase()
+    if (!address) continue
+    if (expectedChatId) {
+      if (
+        normalizeReceiptChatId(address) === expectedChatId ||
+        address === `chat:${expectedChatId}` ||
+        address === `orca_session_id:${expectedChatId}`
+      ) {
+        return true
+      }
+    }
+    for (const bot of expectedBotNames) {
+      if (address === `bot:${bot}` || address === bot) return true
+    }
+  }
+  return false
+}
+
+export function parseSendReceipt(
+  parsed: Record<string, unknown> | null,
+  target?: SendReceiptTarget
+): {
   messageId?: string
   recipients?: string[]
   chatId?: string
@@ -287,7 +343,9 @@ export function parseSendReceipt(parsed: Record<string, unknown> | null): {
         if (typeof r === 'string') return r.trim()
         if (r && typeof r === 'object') {
           const obj = r as Record<string, unknown>
-          return String(obj.address ?? obj.handle ?? obj.id ?? obj.name ?? '').trim()
+          return String(
+            obj.address ?? obj.handle ?? obj.id ?? obj.chatId ?? obj.chat ?? obj.name ?? ''
+          ).trim()
         }
         return ''
       })
@@ -302,11 +360,23 @@ export function parseSendReceipt(parsed: Record<string, unknown> | null): {
         ? result.chat.trim()
         : undefined
 
+  // Only the destination ID/address on the receipt can confirm the target; messageId alone
+  // proves the CLI accepted a message, not where it landed.
+  const targetAddresses: string[] = []
+  if (chatId) targetAddresses.push(chatId)
+  for (const key of ['to', 'target'] as const) {
+    const val = result[key]
+    if (typeof val === 'string' && val.trim()) targetAddresses.push(val.trim())
+  }
+  if (recipients) targetAddresses.push(...recipients)
+
+  const chatIdConflict = Boolean(chatId && target?.chatId && !chatIdReceiptMatches(chatId, target.chatId))
+
   return {
     messageId,
     recipients,
     chatId,
-    targetConfirmed: Boolean(chatId || messageId || (recipients && recipients.length > 0))
+    targetConfirmed: !chatIdConflict && receiptTargetMatches(targetAddresses, target)
   }
 }
 
@@ -393,10 +463,7 @@ export class OrcaBridge {
     let orchestrationSendAvailable = false
     let sendNewChatRequiresSenderIdentity = true
 
-    const hasSenderIdentity = Boolean(
-      (this.env.ORCA_SESSION_ID && this.env.ORCA_SESSION_ID.trim()) ||
-        (this.env.ORCA_TERMINAL_HANDLE && this.env.ORCA_TERMINAL_HANDLE.trim())
-    )
+    const hasSenderIdentity = hasOrchestrationSenderIdentity(this.env)
 
     const probeDeadline = Date.now() + CLI_PROBE_TIMEOUT_MS * 2
     const probeTimeout = () => Math.max(1, Math.min(CLI_PROBE_TIMEOUT_MS, probeDeadline - Date.now()))
@@ -431,12 +498,15 @@ export class OrcaBridge {
         sendNewChatRequiresSenderIdentity =
           sendHelp.stdout.includes('--from') || sendHelp.stdout.includes('chat you send from')
       }
+    }
 
-      if (!botChatsNewAvailable && !hasSenderIdentity) {
-        notes.push(
-          'Membuat chat baru via "orchestration send --chat new" dapat ditolak tanpa identitas pengirim. Gunakan chat aktif milik bot atau Salin prompt.'
-        )
-      }
+    if (!hasSenderIdentity) {
+      notes.push(
+        'Worker Orca ini berjalan tanpa identitas pengirim (ORCA_AGENT_SESSION_ID/ORCA_TERMINAL_HANDLE). ' +
+          'Perintah resmi "orca orchestration send" ditolak dengan no_active_sender_terminal untuk semua mode ' +
+          '(chat aktif, Home Chat, maupun chat baru). Jalur "orca agent send" tidak dipakai karena hanya menerima ' +
+          'isi pesan lewat argv sehingga tidak privat. Tidak ada pengiriman otomatis; gunakan tombol Salin prompt.'
+      )
     }
 
     const workspaceListAvailable = this.host.has('workspace.list')
@@ -597,8 +667,8 @@ export class OrcaBridge {
     const canCreateNew = caps.botChatsNewAvailable || (caps.orchestrationSendAvailable && caps.hasSenderIdentity)
     const newChatReason = canCreateNew
       ? undefined
-      : !caps.botChatsNewAvailable && !caps.hasSenderIdentity
-        ? `Chat baru tidak didukung otomatis di runtime${caps.orcaVersion ? ' ' + caps.orcaVersion : ''}: perintah "bot chats new" belum tersedia dan "orchestration send --chat new" membutuhkan identitas pengirim. Gunakan chat aktif atau Salin prompt.`
+      : !hasOrchestrationSenderIdentity(this.env)
+        ? `Worker Orca${caps.orcaVersion ? ' ' + caps.orcaVersion : ''} ini tidak memiliki identitas pengirim (ORCA_AGENT_SESSION_ID/ORCA_TERMINAL_HANDLE); "orca orchestration send" ditolak dengan no_active_sender_terminal untuk semua mode, termasuk chat baru. Jalur "orca agent send" tidak dipakai karena isi pesan lewat argv. Gunakan Salin prompt.`
         : 'Pembuatan chat baru belum tersedia pada runtime ini.'
 
     const cliBin = this.resolvedBin
@@ -806,6 +876,23 @@ export class OrcaBridge {
       }
     }
 
+    // Orca 1.4.316 standard plugin worker has no caller identity; `orchestration send` refuses all
+    // chat modes (existing, Home, new) with no_active_sender_terminal. Block before trying the CLI.
+    // `orca agent send` is not a private fallback: it only accepts message text in argv (`<text>` or
+    // `--text`), which would leak the message in the process list/logs.
+    if (!hasOrchestrationSenderIdentity(this.env)) {
+      return {
+        ok: false,
+        status: 'unsupported',
+        reason:
+          'Worker Orca ini tidak memiliki identitas pengirim (ORCA_AGENT_SESSION_ID/ORCA_TERMINAL_HANDLE), sehingga ' +
+          '"orca orchestration send" ditolak dengan no_active_sender_terminal untuk semua mode (chat aktif, Home Chat, ' +
+          'maupun chat baru). Jalur "orca agent send" tidak dipakai karena hanya menerima isi pesan lewat argv sehingga ' +
+          'tidak privat. Pesan tidak dikirim dan Home Chat tidak diubah; gunakan tombol Salin prompt.',
+        copyPrompt
+      }
+    }
+
     const caps = await this.detectCapabilities({ signal })
     const cliBin = this.resolvedBin
 
@@ -918,9 +1005,21 @@ export class OrcaBridge {
     }
 
     // L3: Parse real receipt fields (messageId / recipients) without assuming chatId exists.
-    // targetConfirmed reflects receipt evidence (ID/recipients/chatId), not the selected chat alone.
-    const receipt = parseSendReceipt(parsed)
-    const linkChatId = receipt.chatId ?? (chatMode === 'existing' ? input.chatId?.trim() : undefined)
+    // messageId proves acceptance; targetConfirmed only when a receipt ID/address matches the target.
+    const receiptTarget: SendReceiptTarget = {
+      botName,
+      botId: input.targetId,
+      chatId: chatMode === 'existing' ? input.chatId : undefined,
+      chatMode
+    }
+    const receipt = parseSendReceipt(parsed, receiptTarget)
+    const receiptChatMatches = chatIdReceiptMatches(receipt.chatId, receiptTarget.chatId)
+    const linkChatId =
+      receiptChatMatches && receipt.chatId
+        ? receipt.chatId
+        : chatMode === 'existing'
+          ? input.chatId?.trim()
+          : undefined
     const targetConfirmed = receipt.targetConfirmed
 
     const link: TicketOrcaLink = {

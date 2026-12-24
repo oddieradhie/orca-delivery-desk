@@ -1,4 +1,4 @@
-import type { OrcaWorkerApi, Tone } from 'orca/worker'
+import type { OrcaWorkerApi } from 'orca/worker'
 import type {
   ActivityEvent,
   AppSnapshot,
@@ -46,6 +46,7 @@ import { fetchJenkins, validateJenkinsConfig } from './providers/jenkins'
 import { fetchKerjanMcp, validateKerjanConfig } from './providers/kerjan'
 
 const STATUS_BAR_ITEM_ID = 'delivery-desk-unread'
+type StatusBarTone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
 
 let activeTimer: ReturnType<typeof setTimeout> | null = null
 let activeDeactivate: (() => void) | null = null
@@ -215,7 +216,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const hasError = (['kerjan', 'gitlab', 'jenkins'] as const).some(
       (p) => state.providerHealth[p].state === 'error' || state.providerHealth[p].state === 'backoff'
     )
-    let tone: Tone = 'neutral'
+    let tone: StatusBarTone = 'neutral'
     if (hasError) tone = 'warning'
     else if (unread > 0) tone = 'accent'
 

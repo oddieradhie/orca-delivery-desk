@@ -714,7 +714,7 @@
       '<div class="note group">Tautan chat atau workspace yang berhasil terhubung ke tiket ini.</div>' +
       (links.map((l) => {
         const sub = l.kind === 'bot'
-          ? (l.chatTitle || l.chatId || 'Chat') + (l.messageId ? ' · ' + l.messageId : '') + (l.targetConfirmed === false ? ' (ID tujuan belum terkonfirmasi)' : '')
+          ? (l.chatTitle || l.chatId || 'Chat') + (l.messageId ? ' · ' + l.messageId : '') + (l.targetConfirmed === false ? ' (tujuan belum terkonfirmasi)' : '')
           : [l.workspaceName || 'Workspace', l.workspaceHost, l.workspaceBranch, l.workspacePath].filter(Boolean).join(' · ');
         return (
           '<div class="chat">' +
@@ -738,6 +738,22 @@
     return [w.name, w.hostId || 'local', w.branch || 'tanpa branch', w.path].filter(Boolean).join(' · ');
   }
 
+  function senderIdentityWarningText() {
+    return 'Worker Orca ini tidak memiliki identitas pengirim (ORCA_AGENT_SESSION_ID/ORCA_TERMINAL_HANDLE). ' +
+      '"orca orchestration send" ditolak dengan no_active_sender_terminal untuk semua mode (chat aktif, Home Chat, chat baru). ' +
+      'Jalur "orca agent send" tidak dipakai karena hanya menerima isi pesan lewat argv. Gunakan tombol Salin prompt.';
+  }
+
+  function draftSourceEvent(d) {
+    if (d && Object.prototype.hasOwnProperty.call(d, 'sourceEvent')) return d.sourceEvent || null;
+    return currentEvent();
+  }
+
+  function draftSourceTicket(d) {
+    if (d && Object.prototype.hasOwnProperty.call(d, 'sourceTicket')) return d.sourceTicket || null;
+    return currentTicket();
+  }
+
   function makeRequestId() {
     return 'req-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
   }
@@ -747,19 +763,30 @@
     const ticket = currentTicket();
     const snap = state.snapshot;
     if (!ev || !snap) return;
+    const frozenEvent = JSON.parse(JSON.stringify(ev));
+    const frozenTicket = ticket ? JSON.parse(JSON.stringify(ticket)) : null;
+    const ticketKey = frozenTicket ? frozenTicket.key : (frozenEvent.ticketKey || 'UMUM');
 
     // L4 & L5: Never pre-select Home Chat, Agent, or Workspace — user chooses explicitly!
+    // Freeze the source event/ticket/subject/snapshot mode so polling that inserts a new event
+    // before this one cannot change the preview or the send payload mid-compose.
     state.sending = false;
     state.destinations = null;
     state.botChatsState = { loading: false, ok: false, chats: [], canCreateNew: false, reason: '', newChatReason: '' };
     state.draft = {
       mode: 'bot',
+      snapshotMode: snap.mode,
+      eventId: frozenEvent.id,
+      ticketKey: ticketKey,
+      provider: frozenEvent.provider,
+      sourceEvent: frozenEvent,
+      sourceTicket: frozenTicket,
       botName: '',
       botId: '',
       chatMode: '', // explicit selection required
       confirmHome: false,
       chatId: '',
-      chatTitle: (ticket ? ticket.key + ' · ' + ticket.title : ev.title).slice(0, 80),
+      chatTitle: (frozenTicket ? frozenTicket.key + ' · ' + frozenTicket.title : frozenEvent.title).slice(0, 80),
       agentId: '',
       agentName: '',
       workspaceId: '',
@@ -767,11 +794,11 @@
       workspaceHost: '',
       workspacePath: '',
       workspaceBranch: null,
-      action: ev.provider === 'jenkins' && ev.stateTone === 'red' ? 'Analisis kegagalan' : 'Tinjau pembaruan',
-      includeMr: Boolean(ticket && ticket.mr),
-      includeBuild: Boolean(ticket && ticket.build),
+      action: frozenEvent.provider === 'jenkins' && frozenEvent.stateTone === 'red' ? 'Analisis kegagalan' : 'Tinjau pembaruan',
+      includeMr: Boolean(frozenTicket && frozenTicket.mr),
+      includeBuild: Boolean(frozenTicket && frozenTicket.build),
       includeLog: false, // ALWAYS opt-in default OFF
-      subject: ((ticket ? ticket.key + ' · ' : '') + ev.title).slice(0, 120),
+      subject: ((frozenTicket ? frozenTicket.key + ' · ' : '') + frozenEvent.title).slice(0, 120),
       message: '',
       sendRequestId: makeRequestId()
     };
@@ -832,16 +859,20 @@
 
   function renderComposeDrawer() {
     const snap = state.snapshot;
-    const ev = currentEvent();
-    const ticket = currentTicket();
     const d = state.draft;
+    const ev = draftSourceEvent(d);
+    const ticket = draftSourceTicket(d);
     if (!snap || !ev || !d) return;
+    const draftMode = d.snapshotMode || snap.mode;
 
     const dest = state.destinations;
     const bots = dest ? dest.bots : [];
     const agents = dest ? dest.agents : [];
     const workspaces = dest ? dest.workspaces : [];
     const caps = dest ? dest.capabilities : null;
+    const senderBlocked = Boolean(
+      d.mode === 'bot' && draftMode !== 'demo' && caps && caps.hasSenderIdentity === false
+    );
 
     let targetFields = '';
     if (d.mode === 'bot') {
@@ -900,7 +931,8 @@
     const body =
       '<div class="focus"><div class="mono">' + esc((ticket ? ticket.key : (ev.ticketKey || 'LEPAS')) + ' · ' + PROVIDER_NAMES[ev.provider]) + '</div>' +
       '<strong class="cut">' + esc(ev.title) + '</strong></div>' +
-      (snap.mode === 'demo' ? '<div class="hint-box warn">Mode demo aktif. Tujuan bersifat sintetis dan langkah kirim hanya melakukan simulasi lokal.</div>' : '') +
+      (draftMode === 'demo' ? '<div class="hint-box warn">Mode demo aktif. Tujuan bersifat sintetis dan langkah kirim hanya melakukan simulasi lokal.</div>' : '') +
+      (senderBlocked ? '<div class="hint-box warn">' + esc(senderIdentityWarningText()) + '</div>' : '') +
       '<div class="switch group">' +
       '<button type="button" class="' + (d.mode === 'bot' ? 'on' : '') + '" data-action="compose-mode" data-mode="bot">' + icon('bot', 15) + 'Bot</button>' +
       '<button type="button" class="' + (d.mode === 'agent' ? 'on' : '') + '" data-action="compose-mode" data-mode="agent">' + icon('agent', 15) + 'Agent</button>' +
@@ -926,9 +958,10 @@
   }
 
   function buildDraftMessage() {
-    const ev = currentEvent();
-    const ticket = currentTicket();
     const d = state.draft;
+    const ev = draftSourceEvent(d);
+    const ticket = draftSourceTicket(d);
+    if (!ev) return '';
     const task = INSTRUCTIONS[d.action] || '';
     const lines = [
       ticket ? ticket.key + ' · ' + ticket.title : (ev.ticketKey ? ev.ticketKey + ' · ' : '') + ev.title,
@@ -946,6 +979,7 @@
     const snap = state.snapshot;
     const d = state.draft;
     if (!snap || !d) return;
+    const draftMode = d.snapshotMode || snap.mode;
     if (!d.message) d.message = buildDraftMessage();
 
     const targetSummary = d.mode === 'bot'
@@ -960,25 +994,32 @@
         '</div>'
       : '';
 
-    const newChatBlocked = d.mode === 'bot' && d.chatMode === 'new' && snap.mode !== 'demo' && !state.botChatsState.canCreateNew;
+    const caps = state.destinations ? state.destinations.capabilities : null;
+    const senderBlocked = Boolean(
+      d.mode === 'bot' && draftMode !== 'demo' && caps && caps.hasSenderIdentity === false
+    );
+    const newChatBlocked = d.mode === 'bot' && d.chatMode === 'new' && draftMode !== 'demo' && !state.botChatsState.canCreateNew;
 
     const body =
       '<div class="line">' + icon(d.mode === 'agent' ? 'agent' : 'bot', 18) +
       '<b class="cut">' + esc(targetSummary) + '</b></div>' +
       wsIdentity +
+      (senderBlocked
+        ? '<div class="hint-box warn">' + esc(senderIdentityWarningText()) + '</div>'
+        : '') +
       (newChatBlocked
         ? '<div class="hint-box warn">' + esc(state.botChatsState.newChatReason || 'Pembuatan chat baru tidak didukung pada runtime ini. Gunakan chat aktif atau Salin prompt.') + '</div>'
         : '') +
       '<label class="field group"><span>Subjek</span><input id="previewSubject" maxlength="140" value="' + esc(d.subject) + '"' + (state.sending ? ' disabled' : '') + '></label>' +
       '<label class="field group"><span>Isi pesan · dapat diedit</span><textarea id="previewMsg" rows="10"' + (state.sending ? ' disabled' : '') + '>' + esc(d.message) + '</textarea></label>' +
-      '<p class="note group">' + (snap.mode === 'demo' ? 'Mode demo: tombol kirim hanya menyimpan simulasi lokal.' : 'Pengiriman menggunakan API/CLI resmi Orca tanpa shell. Jika runtime menolak, Home Chat tidak diubah.') + '</p>';
+      '<p class="note group">' + (draftMode === 'demo' ? 'Mode demo: tombol kirim hanya menyimpan simulasi lokal.' : 'Pengiriman menggunakan API/CLI resmi Orca tanpa shell. Jika runtime menolak, Home Chat tidak diubah.') + '</p>';
 
     const footer =
       '<button type="button" class="btn" data-action="back-compose"' + (state.sending ? ' disabled' : '') + '>Kembali</button>' +
       '<button type="button" class="btn" data-action="copy-preview">' + icon('copy', 14) + 'Salin prompt</button>' +
       '<button type="button" class="btn primary" data-action="send-confirm"' + (state.sending ? ' disabled' : '') + '>' +
       icon(state.sending ? 'refresh' : 'send', 14) +
-      (state.sending ? 'Mengirim…' : (snap.mode === 'demo' ? 'Simulasi kirim' : 'Kirim sekarang')) +
+      (state.sending ? 'Mengirim…' : (draftMode === 'demo' ? 'Simulasi kirim' : 'Kirim sekarang')) +
       '</button>';
 
     openDrawer('preview', 'Pratinjau pesan', body, footer);
@@ -986,9 +1027,18 @@
 
   function renderSendResultDrawer(result) {
     state.lastResult = result;
+    const hasReceiptId = Boolean(result.messageId || (result.recipients && result.recipients.length));
+    const sentConfirmed = result.status === 'sent' && result.targetConfirmed === true;
     const badge =
       result.status === 'sent'
-        ? tag(result.targetConfirmed === false ? 'Terkirim (tanpa bukti ID)' : 'Terkirim & terkonfirmasi', result.targetConfirmed === false ? 'amber' : 'green')
+        ? tag(
+            sentConfirmed
+              ? 'Terkirim & tujuan terkonfirmasi'
+              : hasReceiptId
+                ? 'Terkirim (tujuan belum terkonfirmasi)'
+                : 'Terkirim (tanpa bukti ID)',
+            sentConfirmed ? 'green' : 'amber'
+          )
         : result.status === 'demo_simulated'
           ? tag('Simulasi demo', 'amber')
           : result.status === 'unsupported'
@@ -1005,11 +1055,17 @@
             : 'Tidak terkirim';
 
     const receiptLine =
-      result.messageId || (result.recipients && result.recipients.length) || (result.status === 'sent' && result.targetConfirmed === false)
+      hasReceiptId || (result.status === 'sent' && result.targetConfirmed === false)
         ? '<div class="hint-box">' +
           (result.messageId ? '<div><b>Receipt messageId:</b> <span class="mono">' + esc(result.messageId) + '</span></div>' : '') +
           (result.recipients && result.recipients.length ? '<div><b>Penerima:</b> ' + esc(result.recipients.join(', ')) + '</div>' : '') +
-          (result.status === 'sent' && result.targetConfirmed === false ? '<div>Bukti ID chat tujuan tidak dikembalikan oleh receipt CLI.</div>' : '') +
+          (result.status === 'sent' && result.targetConfirmed === false
+            ? '<div>' +
+              (hasReceiptId
+                ? 'Receipt membuktikan penerimaan, tetapi ID/alamat tujuan pada receipt tidak cocok dengan tujuan yang dipilih atau tidak disertakan.'
+                : 'Bukti ID chat tujuan tidak dikembalikan oleh receipt CLI.') +
+              '</div>'
+            : '') +
           '</div>'
         : '';
 
@@ -1304,38 +1360,39 @@
     if (action === 'send-confirm') {
       // M4: Strictly guard against double-clicks / duplicate concurrent sends!
       if (state.sending || !state.draft || !state.snapshot) return;
-      const ev = currentEvent();
-      const ticket = currentTicket();
-      const msg = (($('previewMsg') && $('previewMsg').value) || state.draft.message).trim();
-      const subject = (($('previewSubject') && $('previewSubject').value) || state.draft.subject).trim();
+      const d = state.draft;
+      const ev = draftSourceEvent(d);
+      const ticket = draftSourceTicket(d);
+      const msg = (($('previewMsg') && $('previewMsg').value) || d.message).trim();
+      const subject = (($('previewSubject') && $('previewSubject').value) || d.subject).trim();
       if (!msg) {
         toast('Isi pesan terlebih dahulu.');
         return;
       }
-      state.draft.message = msg;
-      state.draft.subject = subject;
+      d.message = msg;
+      d.subject = subject;
       state.sending = true;
       renderPreviewDrawer();
 
       const payload = {
-        mode: state.draft.mode,
-        ticketKey: ticket ? ticket.key : (ev && ev.ticketKey ? ev.ticketKey : 'UMUM'),
-        eventId: ev ? ev.id : '',
-        targetId: state.draft.mode === 'bot' ? (state.draft.botId || state.draft.botName) : state.draft.agentId,
-        targetName: state.draft.mode === 'bot' ? state.draft.botName : (state.draft.agentName || state.draft.agentId),
-        chatMode: state.draft.mode === 'bot' ? state.draft.chatMode : undefined,
-        confirmHome: state.draft.mode === 'bot' ? Boolean(state.draft.confirmHome) : undefined,
-        chatId: state.draft.mode === 'bot' && state.draft.chatMode === 'existing' ? state.draft.chatId : undefined,
-        chatTitle: state.draft.mode === 'bot' ? state.draft.chatTitle : undefined,
-        workspaceId: state.draft.mode === 'agent' ? state.draft.workspaceId : undefined,
-        workspaceName: state.draft.mode === 'agent' ? state.draft.workspaceName : undefined,
-        workspaceHost: state.draft.mode === 'agent' ? state.draft.workspaceHost : undefined,
-        workspacePath: state.draft.mode === 'agent' ? state.draft.workspacePath : undefined,
-        workspaceBranch: state.draft.mode === 'agent' ? state.draft.workspaceBranch : undefined,
+        mode: d.mode,
+        ticketKey: d.ticketKey || (ticket ? ticket.key : (ev && ev.ticketKey ? ev.ticketKey : 'UMUM')),
+        eventId: d.eventId || (ev ? ev.id : ''),
+        targetId: d.mode === 'bot' ? (d.botId || d.botName) : d.agentId,
+        targetName: d.mode === 'bot' ? d.botName : (d.agentName || d.agentId),
+        chatMode: d.mode === 'bot' ? d.chatMode : undefined,
+        confirmHome: d.mode === 'bot' ? Boolean(d.confirmHome) : undefined,
+        chatId: d.mode === 'bot' && d.chatMode === 'existing' ? d.chatId : undefined,
+        chatTitle: d.mode === 'bot' ? d.chatTitle : undefined,
+        workspaceId: d.mode === 'agent' ? d.workspaceId : undefined,
+        workspaceName: d.mode === 'agent' ? d.workspaceName : undefined,
+        workspaceHost: d.mode === 'agent' ? d.workspaceHost : undefined,
+        workspacePath: d.mode === 'agent' ? d.workspacePath : undefined,
+        workspaceBranch: d.mode === 'agent' ? d.workspaceBranch : undefined,
         subject: subject || 'Pembaruan Delivery Desk',
         message: msg,
-        demoMode: state.snapshot.mode === 'demo',
-        requestId: state.draft.sendRequestId
+        demoMode: (d.snapshotMode || state.snapshot.mode) === 'demo',
+        requestId: d.sendRequestId
       };
 
       const copyPrompt = (subject ? subject + '\n\n' : '') + msg;

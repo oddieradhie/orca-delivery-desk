@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import type { OrcaWorkerApi } from 'orca/worker'
 import { countJsonObjects, measureJsonBytes, measurePanelPostBytes, measureStructuredCloneBytes } from '../../src/core/store'
 
 const STORAGE_HOST_MAX_BYTES = 256 * 1024
@@ -52,7 +53,7 @@ const WORKER_METHODS = new Map<string, string | null>([
 ])
 
 export async function mountTestWorker(
-  workerModule: { default: (orca: unknown) => unknown; deactivate?: () => unknown },
+  workerModule: { default: (orca: OrcaWorkerApi) => unknown; deactivate?: () => unknown },
   options: {
     secretProtection?: 'os-keyring' | 'unavailable'
     settings?: Record<string, unknown>
@@ -205,7 +206,7 @@ export async function mountTestWorker(
     }
   }
 
-  await workerModule.default(orca)
+  await workerModule.default(orca as unknown as OrcaWorkerApi)
 
   return {
     calls,

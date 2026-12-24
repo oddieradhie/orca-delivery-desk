@@ -2,7 +2,9 @@
   "extends": "./.orca/types/tsconfig.json",
   "compilerOptions": {
     "strict": true,
-    "noEmit": true
+    "noEmit": true,
+    "types": ["node", "orca", "orca-host", "orca-frame", "orca-worker", "orca-services", "orca-testing"],
+    "typeRoots": ["./node_modules/@types", "./.orca/types"]
   },
   "include": [
     "src/**/*.ts",

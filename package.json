@@ -15,6 +15,11 @@
     "test": "node scripts/run-tests.mjs",
     "test:orca": "orca plugin test . --json",
     "check": "orca plugin check . --json",
-    "types": "orca plugin types . --json"
+    "types": "orca plugin types . --json",
+    "typecheck": "tsc -p ."
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "typescript": "^7.0.2"
   }
 }

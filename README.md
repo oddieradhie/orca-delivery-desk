@@ -24,7 +24,7 @@ Repositori: https://github.com/oddieradhie/orca-delivery-desk
   - Mode **Agent**: pilih agent terpasang dan workspace melalui API/CLI resmi.
   - **Cuplikan log tersamarkan** bersifat *opt-in* (nonaktif secara bawaan).
   - Menyimpan tautan chat/workspace per tiket setelah CLI mengonfirmasi sukses. Bukti ID receipt (`messageId`/`recipients`) ditampilkan terpisah; tautan baru tanpa ID tidak digabung otomatis dan tujuan Home/agent/workspace wajib dipilih eksplisit.
-  - **Deteksi kemampuan runtime**: jika `bot chats new` belum tersedia atau `orchestration send --chat new` ditolak tanpa identitas pengirim (mis. Orca `1.4.316`), plugin **tidak** mereset Home Chat, **tidak** menebak tujuan, **tidak** mengaku terkirim, serta menyediakan alasan jelas dan tombol **Salin prompt**.
+  - **Deteksi kemampuan runtime**: jika `bot chats new` belum tersedia atau worker tidak memiliki identitas pengirim (`ORCA_AGENT_SESSION_ID`/`ORCA_TERMINAL_HANDLE`), plugin **memblokir pengiriman sebelum mencoba CLI** (semua mode chat: chat aktif, Home Chat, maupun chat baru), tidak mereset Home Chat, tidak menebak tujuan, tidak mengaku terkirim, serta menyediakan alasan jelas dan tombol **Salin prompt**. Jalur resmi `orca agent send` sengaja tidak dipakai karena hanya menerima isi pesan lewat argumen posisi/`--text` (argv) sehingga tidak privat.
 
 ## Arsitektur & Konfigurasi
 
@@ -66,14 +66,14 @@ Plugin memakai profil `trusted-worker` (`pluginApi: 1`, `engines.orca: ">=1.4.29
 
 ## Keterbatasan Diketahui (v0.1.0)
 
-- Pada **Orca 1.4.316**, subperintah `orca bot chats new` belum tersedia, dan `orca orchestration send --chat new` dapat gagal bila worker berjalan tanpa identitas pengirim. Gunakan chat aktif milik bot atau tombol **Salin prompt**.
+- Pada **Orca 1.4.316**, subperintah `orca bot chats new` belum tersedia. Pada worker plugin standar tanpa identitas pengirim (`ORCA_AGENT_SESSION_ID`/`ORCA_TERMINAL_HANDLE`), `orca orchestration send` ditolak dengan `no_active_sender_terminal` untuk **semua** mode (chat aktif, Home Chat, chat baru); plugin mendeteksi ini sebelum menjalankan CLI dan menyediakan tombol **Salin prompt**. `orca agent send` resmi juga dievaluasi, tetapi tidak diterapkan karena CLI-nya hanya menerima isi pesan sebagai argumen posisi/`--text` (bocor di argv/log) dan tanpa verifikasi tujuan bot/host/chat yang memadai untuk kebutuhan ini.
 - API Host Orca belum menyediakan metode publik untuk membuka panel plugin tertentu saat ikon status bar ditekan, sehingga ikon status bar menjalankan `delivery-desk.refresh` untuk memeriksa ulang sumber dan memperbarui hitungan unread.
 - Panel menggunakan `ui: "html"` sehingga `orca plugin check` memvalidasi manifest dan struktur tanpa merender DOM HTML di dalam runner Node. Pengujian visual dilakukan melalui Chromium headless pada lebar 320–820 px.
 - Pada host Orca remote/headless tanpa paket `resources/plugins/declarative`, perintah `orca plugin types` dan `orca plugin test` tidak menemukan file runtime bawaan; pengujian unit dan integrasi tetap dapat dijalankan mandiri dengan `npm test` (Node.js ≥ 22.6).
 
 ## Pengembangan & Pengujian
 
-Tidak ada dependensi runtime npm dan tidak memerlukan langkah *build*.
+Tidak ada dependensi runtime npm dan tidak memerlukan langkah *build*. `devDependencies` (`typescript`, `@types/node`) hanya dipakai untuk `npm run typecheck` terhadap tipings resmi Orca di `.orca/types`.
 
 ```bash
 # Menjalankan seluruh suite pengujian sintetis (tanpa jaringan eksternal)
@@ -88,6 +88,8 @@ orca plugin check . --json
 
 # Pada desktop Orca yang memiliki resources/plugins/declarative:
 orca plugin types . --json
+npm install
+npm run typecheck
 orca plugin test . --json
 ```
 

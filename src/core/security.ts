@@ -149,9 +149,13 @@ export function extractLogTail(rawLog: string, maxLines = 18, maxChars = 1600, e
   const lines = cleaned.split('\n').filter((line) => line.trim().length > 0)
   if (lines.length === 0) return ''
   // Prefer lines around error/fail markers when present, otherwise last lines.
-  const failIdx = lines.findLastIndex((line) =>
-    /\b(fail(?:ed|ure)?|error|exception|fatal|panic|assert|unstable)\b/i.test(line)
-  )
+  let failIdx = -1
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (/\b(fail(?:ed|ure)?|error|exception|fatal|panic|assert|unstable)\b/i.test(lines[i])) {
+      failIdx = i
+      break
+    }
+  }
   let picked: string[]
   if (failIdx >= 0) {
     const start = Math.max(0, failIdx - Math.floor(maxLines / 2))

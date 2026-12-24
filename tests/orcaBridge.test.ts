@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import {
+  hasOrchestrationSenderIdentity,
   OrcaBridge,
   buildOrchestrationSendArgs,
   defaultExecFile,
@@ -12,6 +13,8 @@ import {
   type HostBridgeApi
 } from '../src/core/orcaBridge'
 
+const SENDER_ENV = { ORCA_AGENT_SESSION_ID: 'sess-test' }
+
 const REAL_HELP = [
   'orca',
   '',
@@ -21,7 +24,10 @@ const REAL_HELP = [
   '  plugin create             Scaffold a plugin from a template',
   '',
   'Orchestration:',
-  '  orchestration send        Ask, hand off or escalate to another agent'
+  '  orchestration send        Ask, hand off or escalate to another agent',
+  '',
+  'Agents:',
+  '  agent send                Send a message to a chat agent, by its Orca session ID (text in argv only)'
 ].join('\n')
 
 const GNOME_HELP = [
@@ -124,10 +130,13 @@ function makeCliExec(overrides: {
       return (
         overrides.sendOutcome ?? {
           code: 0,
-          stdout: JSON.stringify({ ok: true, result: { messageId: 'msg_1', recipients: ['bot:Delivery'] } }),
+          stdout: JSON.stringify({ ok: true, result: { messageId: 'msg_1' } }),
           stderr: ''
         }
       )
+    }
+    if (args[0] === 'agent' && args[1] === 'send') {
+      return { code: 1, stdout: '', stderr: 'agent send must never be invoked by the plugin' }
     }
     return { code: 1, stdout: '', stderr: 'unknown command' }
   }
@@ -282,32 +291,45 @@ describe('orcaBridge', () => {
     assert.deepEqual(chatsRes.chats.map((c) => c.id), ['chat-active', 'chat-home'])
   })
 
-  test('refuses chatMode=new without sender identity, never resets Home, returns copyPrompt', async () => {
+  test('refuses all bot orchestration send modes without sender identity before trying CLI', async () => {
+    assert.equal(hasOrchestrationSenderIdentity({ ORCA_SESSION_ID: 'not-real-cli-identity' }), false)
+    assert.equal(hasOrchestrationSenderIdentity({ ORCA_AGENT_SESSION_ID: 'sess-1' }), true)
+    assert.equal(hasOrchestrationSenderIdentity({ ORCA_TERMINAL_HANDLE: 'term_1' }), true)
+
     const { fn, calls } = makeCliExec({ hasBotChatsNew: false })
     const bridge = new OrcaBridge({ host: makeHost(), execFn: fn, env: {}, ...NO_HOST_FS })
-
-    const res = await bridge.sendToOrca({
-      mode: 'bot',
+    const base = {
+      mode: 'bot' as const,
       ticketKey: 'DEMO-101',
       eventId: 'e1',
       targetId: 'bot-1',
       targetName: 'Delivery',
-      chatMode: 'new',
-      chatTitle: 'Diskusi Baru',
       subject: 'DEMO-101 · Build gagal',
-      message: 'Isi pesan manual'
-    })
-
-    assert.equal(res.ok, false)
-    assert.equal(res.status, 'unsupported')
-    assert.equal(res.link, undefined)
-    assert.ok(res.reason?.includes('Home Chat tidak diubah'))
-    assert.ok(res.copyPrompt.includes('Isi pesan manual'))
-    // Must NEVER call orchestration send (excluding read-only --help probe)!
-    assert.equal(calls.some((c) => c.args[0] === 'orchestration' && c.args[1] === 'send' && c.args[2] !== '--help'), false)
+      message: 'Isi pesan manual $(literal)'
+    }
+    const cases = [
+      { ...base, chatMode: 'existing' as const, chatId: 'chat-active' },
+      { ...base, chatMode: 'home' as const, confirmHome: true },
+      { ...base, chatMode: 'new' as const, chatTitle: 'Diskusi Baru' }
+    ]
+    for (const input of cases) {
+      const res = await bridge.sendToOrca(input)
+      assert.equal(res.ok, false, `blocked ${input.chatMode}`)
+      assert.equal(res.status, 'unsupported', `blocked ${input.chatMode}`)
+      assert.equal(res.link, undefined)
+      assert.ok(res.reason?.includes('no_active_sender_terminal'), `reason ${input.chatMode}`)
+      assert.ok(res.reason?.includes('tidak memiliki identitas pengirim'), `reason ${input.chatMode}`)
+      assert.ok(res.reason?.includes('orca agent send'), `agent send evaluation ${input.chatMode}`)
+      assert.ok(res.reason?.includes('argv'), `privacy reason ${input.chatMode}`)
+      assert.ok(res.reason?.includes('Home Chat tidak diubah'), `home unchanged ${input.chatMode}`)
+      assert.ok(res.reason?.includes('Salin prompt'), `prompt fallback ${input.chatMode}`)
+      assert.ok(res.copyPrompt.includes('Isi pesan manual $(literal)'))
+    }
+    // Blocked before any CLI execution at all (no orchestration send, no agent send).
+    assert.equal(calls.length, 0)
   })
 
-  test('parses real CLI receipt messageId/recipients without assuming chatId', () => {
+  test('messageId alone proves acceptance but targetConfirmed only matches receipt ID/address', () => {
     assert.deepEqual(
       parseSendReceipt({
         result: { messageId: ' msg_77 ', recipients: [{ address: 'bot:Delivery' }, 'human'] }
@@ -316,8 +338,57 @@ describe('orcaBridge', () => {
         messageId: 'msg_77',
         recipients: ['bot:Delivery', 'human'],
         chatId: undefined,
-        targetConfirmed: true
+        targetConfirmed: false
       }
+    )
+    assert.equal(
+      parseSendReceipt(
+        { result: { messageId: 'msg_77', recipients: [{ address: 'bot:Delivery' }] } },
+        { botName: 'Delivery', chatId: 'chat-active' }
+      ).targetConfirmed,
+      true
+    )
+    assert.equal(
+      parseSendReceipt(
+        { result: { messageId: 'msg_77', recipients: ['bot:Other'] } },
+        { botName: 'Delivery', chatId: 'chat-active' }
+      ).targetConfirmed,
+      false
+    )
+    assert.equal(
+      parseSendReceipt(
+        { result: { messageId: 'msg_77' } },
+        { botName: 'Delivery', chatId: 'chat-active' }
+      ).targetConfirmed,
+      false
+    )
+    assert.equal(
+      parseSendReceipt(
+        { result: { messageId: 'msg_77', chatId: 'chat-other' } },
+        { botName: 'Delivery', chatId: 'chat-active' }
+      ).targetConfirmed,
+      false
+    )
+    assert.equal(
+      parseSendReceipt(
+        { result: { messageId: 'msg_77', chatId: 'chat-other', recipients: ['bot:Delivery'] } },
+        { botName: 'Delivery', chatId: 'chat-active' }
+      ).targetConfirmed,
+      false
+    )
+    assert.equal(
+      parseSendReceipt(
+        { result: { messageId: 'msg_77', chatId: 'chat-active' } },
+        { botName: 'Delivery', chatId: 'chat-active' }
+      ).targetConfirmed,
+      true
+    )
+    assert.equal(
+      parseSendReceipt(
+        { result: { messageId: 'msg_77', recipients: ['orca_session_id:chat-active'] } },
+        { botName: 'Delivery', chatId: 'chat-active' }
+      ).targetConfirmed,
+      true
     )
     assert.deepEqual(parseSendReceipt({ result: { id: 'not-a-message-id' } }), {
       messageId: undefined,
@@ -327,9 +398,9 @@ describe('orcaBridge', () => {
     })
   })
 
-  test('sends to explicit existing bot chat using stdin body-file and records real receipt evidence', async () => {
+  test('sends to explicit existing bot chat using stdin and stores messageId-only receipt as unconfirmed target', async () => {
     const { fn, calls } = makeCliExec()
-    const bridge = new OrcaBridge({ host: makeHost(), execFn: fn, env: {}, ...NO_HOST_FS })
+    const bridge = new OrcaBridge({ host: makeHost(), execFn: fn, env: SENDER_ENV, ...NO_HOST_FS })
 
     const res = await bridge.sendToOrca({
       mode: 'bot',
@@ -347,20 +418,82 @@ describe('orcaBridge', () => {
     assert.equal(res.ok, true)
     assert.equal(res.status, 'sent')
     assert.equal(res.messageId, 'msg_1')
-    assert.deepEqual(res.recipients, ['bot:Delivery'])
-    assert.equal(res.targetConfirmed, true)
+    assert.equal(res.recipients, undefined)
+    assert.equal(res.targetConfirmed, false)
     assert.equal(res.link?.chatId, 'chat-active')
     assert.equal(res.link?.messageId, 'msg_1')
+    assert.equal(res.link?.targetConfirmed, false)
     const sendCall = calls.find((c) => c.args[0] === 'orchestration' && c.args[1] === 'send' && c.args[2] !== '--help')
     assert.ok(sendCall)
     assert.equal(sendCall.stdin, 'Pesan uji $(literal)')
+  })
+
+  test('confirms target only on matching receipt address and rejects mismatched receipt fields', async () => {
+    const okExec = makeCliExec({
+      sendOutcome: {
+        code: 0,
+        stdout: JSON.stringify({ ok: true, result: { messageId: 'msg_9', recipients: ['bot:Delivery'] } }),
+        stderr: ''
+      }
+    })
+    const okBridge = new OrcaBridge({ host: makeHost(), execFn: okExec.fn, env: SENDER_ENV, ...NO_HOST_FS })
+    const ok = await okBridge.sendToOrca({
+      mode: 'bot',
+      ticketKey: 'DEMO-101',
+      eventId: 'e1',
+      targetId: 'bot-1',
+      targetName: 'Delivery',
+      chatMode: 'existing',
+      chatId: 'chat-active',
+      subject: 'DEMO-101',
+      message: 'Halo'
+    })
+    assert.equal(ok.ok, true)
+    assert.equal(ok.targetConfirmed, true)
+    assert.equal(ok.link?.targetConfirmed, true)
+    assert.equal(ok.link?.messageId, 'msg_9')
+
+    const mismatchExec = makeCliExec({
+      sendOutcome: {
+        code: 0,
+        stdout: JSON.stringify({
+          ok: true,
+          result: { messageId: 'msg_10', chatId: 'chat-other', recipients: ['bot:Other'] }
+        }),
+        stderr: ''
+      }
+    })
+    const mismatchBridge = new OrcaBridge({
+      host: makeHost(),
+      execFn: mismatchExec.fn,
+      env: SENDER_ENV,
+      ...NO_HOST_FS
+    })
+    const mismatch = await mismatchBridge.sendToOrca({
+      mode: 'bot',
+      ticketKey: 'DEMO-101',
+      eventId: 'e1',
+      targetId: 'bot-1',
+      targetName: 'Delivery',
+      chatMode: 'existing',
+      chatId: 'chat-active',
+      subject: 'DEMO-101',
+      message: 'Halo'
+    })
+    assert.equal(mismatch.ok, true)
+    assert.equal(mismatch.status, 'sent')
+    assert.equal(mismatch.messageId, 'msg_10')
+    assert.equal(mismatch.targetConfirmed, false)
+    assert.equal(mismatch.link?.targetConfirmed, false)
+    // Mismatched receipt chatId must not overwrite the explicitly selected destination link.
+    assert.equal(mismatch.link?.chatId, 'chat-active')
   })
 
   test('distinguishes CLI success from receipt ID evidence when receipt has no messageId', async () => {
     const { fn } = makeCliExec({
       sendOutcome: { code: 0, stdout: JSON.stringify({ ok: true, result: {} }), stderr: '' }
     })
-    const bridge = new OrcaBridge({ host: makeHost(), execFn: fn, env: {}, ...NO_HOST_FS })
+    const bridge = new OrcaBridge({ host: makeHost(), execFn: fn, env: SENDER_ENV, ...NO_HOST_FS })
     const res = await bridge.sendToOrca({
       mode: 'bot',
       ticketKey: 'DEMO-101',
@@ -384,7 +517,7 @@ describe('orcaBridge', () => {
     const pre = new AbortController()
     pre.abort()
     const preExec = makeCliExec()
-    const preBridge = new OrcaBridge({ host: makeHost(), execFn: preExec.fn, env: {}, ...NO_HOST_FS })
+    const preBridge = new OrcaBridge({ host: makeHost(), execFn: preExec.fn, env: SENDER_ENV, ...NO_HOST_FS })
     const preRes = await preBridge.sendToOrca(
       {
         mode: 'bot',
@@ -418,7 +551,7 @@ describe('orcaBridge', () => {
         })
       }
     })
-    const bridge = new OrcaBridge({ host: makeHost(), execFn: fn, env: {}, ...NO_HOST_FS })
+    const bridge = new OrcaBridge({ host: makeHost(), execFn: fn, env: SENDER_ENV, ...NO_HOST_FS })
     const ac = new AbortController()
     setTimeout(() => ac.abort(), 25)
     const res = await bridge.sendToOrca(
@@ -446,7 +579,7 @@ describe('orcaBridge', () => {
       hasBotChatsNew: false,
       sendOutcome: { code: 1, stdout: JSON.stringify({ ok: false, error: { message: 'Missing sender identity for --chat new' } }), stderr: '' }
     })
-    const bridge = new OrcaBridge({ host: makeHost(), execFn: fn, env: { ORCA_SESSION_ID: 'sess-test' }, ...NO_HOST_FS })
+    const bridge = new OrcaBridge({ host: makeHost(), execFn: fn, env: SENDER_ENV, ...NO_HOST_FS })
 
     const res = await bridge.sendToOrca({
       mode: 'bot',

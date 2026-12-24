@@ -31,3 +31,9 @@ Format mengacu pada [Keep a Changelog](https://keepachangelog.com/id-ID/1.1.0/) 
 - Receipt CLI nyata (`messageId`/`recipients`), pemisahan sukses vs bukti ID, tautan baru tanpa ID tidak digabung.
 - Pilihan Home, agent, dan workspace eksplisit (host/path/branch di dropdown & pratinjau), abaikan respons chat usang, demo hanya tujuan sintetis, dan kelanjutan urutan event demo setelah restart.
 - Tes regresi tambahan termasuk interaksi panel di mock Chromium headless.
+
+### Diperbaiki (review ulang)
+- Worker tanpa identitas pengirim (`ORCA_AGENT_SESSION_ID`/`ORCA_TERMINAL_HANDLE`) memblokir semua mode bot `orchestration send` sebelum CLI (`no_active_sender_terminal`), UI/README menjelaskan alasan dan Salin prompt; jalur `orca agent send` dievaluasi tetapi tidak dipakai karena isi pesan lewat argv (tidak privat).
+- `parseSendReceipt` membedakan `messageId` sebagai bukti penerimaan dari `targetConfirmed` yang hanya aktif bila ID/alamat receipt cocok dengan tujuan; UI/link menampilkan status tujuan belum terkonfirmasi dan tes mismatch.
+- Pratinjau/kirim menyimpan snapshot `eventId`, `ticketKey`, subjek, sumber event/tiket, dan mode sehingga polling yang menyisipkan event baru tidak mengubah draft yang sedang dikirim.
+- Typecheck resmi Orca (`Tone` tidak diekspor, `findLastIndex` ES2022, tipe Node, `devDependencies`, variance `mockWorker`, konfigurasi `tsconfig`).

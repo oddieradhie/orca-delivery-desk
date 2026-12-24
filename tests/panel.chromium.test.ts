@@ -225,8 +225,12 @@ function makeInjection(snapshot: AppSnapshot, scenarioJs: string): string {
   return `
 window.__calls = [];
 window.__handlers = {};
+window.__pluginListeners = {};
 window.__handlers['delivery.getState'] = async function () { return window.__snapshot; };
 window.__snapshot = ${JSON.stringify(snapshot)};
+window.__emitPlugin = function (event, payload) {
+  (window.__pluginListeners[event] || []).forEach(function (fn) { fn(payload); });
+};
 window.orca = {
   api: { major: 1, minor: 10 },
   on: function () { return { dispose: function () {} }; },
@@ -243,7 +247,10 @@ window.orca = {
       if (name === 'delivery.getState') return window.__snapshot;
       return null;
     },
-    on: function () { return { dispose: function () {} }; }
+    on: function (event, fn) {
+      (window.__pluginListeners[event] = window.__pluginListeners[event] || []).push(fn);
+      return { dispose: function () {} };
+    }
   },
   shell: { openExternal: async function () { return { opened: true }; } }
 };
@@ -649,6 +656,219 @@ window.__handlers['delivery.sendToOrca'] = async function () {
       assert.ok(text.includes('Terkirim (tanpa bukti ID)'))
       assert.ok(text.includes('Bukti ID chat tujuan tidak dikembalikan oleh receipt CLI.'))
       assert.ok(text.includes('Berhasil dikirim'))
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('result drawer distinguishes receipt messageId acceptance from confirmed target and mismatch', async () => {
+    const scenario = `
+window.__handlers['delivery.listDestinations'] = async function () { return ${JSON.stringify(DESTINATIONS)}; };
+window.__handlers['delivery.listBotChats'] = async function () {
+  return { ok: true, canCreateNew: false, chats: [{ id: 'chat-active', title: 'Topik aktif', lastActivityAt: 200, home: false, closed: false }] };
+};
+window.__handlers['delivery.sendToOrca'] = async function () {
+  return { ok: true, status: 'sent', messageId: 'msg-only', targetConfirmed: false, copyPrompt: 'DEMO-101\\n\\nPesan' };
+};
+`
+    const page = await openPage(makeSnapshot(), scenario)
+    try {
+      await openComposeReady(page)
+      await selectValue(page, 'composeBot', 'Delivery')
+      await waitFor(page, 'document.querySelectorAll("#composeChat option").length >= 2')
+      await selectValue(page, 'composeChat', 'chat-active')
+      await waitFor(page, '!document.querySelector(\'[data-action="compose-preview"]\').disabled')
+      await click(page, '[data-action="compose-preview"]')
+      await waitFor(page, 'Boolean(document.querySelector("[data-action=\\"send-confirm\\"]"))')
+      await click(page, '[data-action="send-confirm"]')
+      await waitFor(page, 'document.getElementById("layer").innerText.includes("Terkirim (tujuan belum terkonfirmasi)")')
+      const text = await page.evaluate<string>('document.getElementById("layer").innerText')
+      assert.ok(text.includes('Terkirim (tujuan belum terkonfirmasi)'))
+      assert.ok(text.includes('Receipt messageId:'))
+      assert.ok(text.includes('msg-only'))
+      assert.ok(text.includes('Receipt membuktikan penerimaan, tetapi ID/alamat tujuan pada receipt tidak cocok dengan tujuan yang dipilih atau tidak disertakan.'))
+      assert.equal(text.includes('Terkirim (tanpa bukti ID)'), false)
+    } finally {
+      await page.close()
+    }
+
+    const confirmedScenario = scenario
+      .replace("msg-only", "msg-confirmed")
+      .replace("targetConfirmed: false", "targetConfirmed: true")
+    const confirmedPage = await openPage(makeSnapshot(), confirmedScenario)
+    try {
+      await openComposeReady(confirmedPage)
+      await selectValue(confirmedPage, 'composeBot', 'Delivery')
+      await waitFor(confirmedPage, 'document.querySelectorAll("#composeChat option").length >= 2')
+      await selectValue(confirmedPage, 'composeChat', 'chat-active')
+      await waitFor(confirmedPage, '!document.querySelector(\'[data-action="compose-preview"]\').disabled')
+      await click(confirmedPage, '[data-action="compose-preview"]')
+      await waitFor(confirmedPage, 'Boolean(document.querySelector("[data-action=\\"send-confirm\\"]"))')
+      await click(confirmedPage, '[data-action="send-confirm"]')
+      await waitFor(confirmedPage, 'document.getElementById("layer").innerText.includes("Terkirim & tujuan terkonfirmasi")')
+      const text = await confirmedPage.evaluate<string>('document.getElementById("layer").innerText')
+      assert.ok(text.includes('Terkirim & tujuan terkonfirmasi'))
+      assert.ok(text.includes('msg-confirmed'))
+      assert.equal(text.includes('belum terkonfirmasi'), false)
+    } finally {
+      await confirmedPage.close()
+    }
+  })
+
+  test('compose freezes source event/ticket/subject/mode when polling inserts B before A with selectedEventId null', async () => {
+    const scenario = `
+window.__sendCalls = [];
+window.__handlers['delivery.listDestinations'] = async function () { return ${JSON.stringify(DESTINATIONS)}; };
+window.__handlers['delivery.listBotChats'] = async function () {
+  return { ok: true, canCreateNew: false, chats: [{ id: 'chat-active', title: 'Topik aktif', lastActivityAt: 200, home: false, closed: false }] };
+};
+window.__handlers['delivery.sendToOrca'] = async function (input, options) {
+  window.__sendCalls.push({ input: input, timeoutMs: options && options.timeoutMs, hasSignal: Boolean(options && options.signal) });
+  return { ok: true, status: 'sent', messageId: 'msg-freeze', targetConfirmed: true, copyPrompt: 'x' };
+};
+`
+    const snapshotA = makeSnapshot()
+    const eventA = snapshotA.events[0]
+    const ticketA = snapshotA.tickets[0]
+    const page = await openPage(snapshotA, scenario)
+    try {
+      await openComposeReady(page)
+      // Polling inserts B before A while selectedEventId is still null and compose stays open.
+      const snapshotB = makeSnapshot({
+        revision: 2,
+        unreadCount: 2,
+        events: [
+          {
+            ...eventA,
+            id: 'event-B',
+            ticketKey: 'DEMO-102',
+            title: 'Aktivitas B baru',
+            subtitle: 'B · baru masuk',
+            body: 'Isi B yang tidak boleh masuk ke draft A',
+            timestamp: eventA.timestamp + 10_000
+          },
+          eventA
+        ],
+        tickets: [
+          {
+            ...ticketA,
+            key: 'DEMO-102',
+            title: 'Tiket B',
+            updatedAt: ticketA.updatedAt + 10_000
+          },
+          ticketA
+        ]
+      })
+      await page.evaluate(
+        `window.__snapshot = ${JSON.stringify(snapshotB)}; window.__emitPlugin('delivery.changed', { mode: 'live', revision: 2, unreadCount: 2, lastPollAt: ${Date.now()}, polling: false });`
+      )
+      await waitFor(page, 'document.querySelector(".list") && document.querySelector(".list").innerText.includes("Aktivitas B baru")')
+
+      await selectValue(page, 'composeBot', 'Delivery')
+      await waitFor(page, 'document.querySelectorAll("#composeChat option").length >= 2')
+      await selectValue(page, 'composeChat', 'chat-active')
+      await waitFor(page, '!document.querySelector(\'[data-action="compose-preview"]\').disabled')
+      await click(page, '[data-action="compose-preview"]')
+      await waitFor(page, 'Boolean(document.querySelector("[data-action=\\"send-confirm\\"]"))')
+      let layerText = await page.evaluate<string>('document.getElementById("layer").innerText')
+      let msgValue = await page.evaluate<string>('document.getElementById("previewMsg").value')
+      assert.ok(msgValue.includes('Komentar baru'), 'preview keeps event A message')
+      assert.ok(msgValue.includes('Bisakah kolom tanggal'), 'preview keeps event A body')
+      assert.equal(msgValue.includes('Aktivitas B baru'), false)
+      assert.equal(layerText.includes('Aktivitas B baru'), false)
+
+      // Another poll inserting C before B/A must not affect the already-open preview/send payload.
+      const snapshotC = makeSnapshot({
+        revision: 3,
+        unreadCount: 3,
+        events: [
+          {
+            ...eventA,
+            id: 'event-C',
+            ticketKey: 'DEMO-103',
+            title: 'Aktivitas C terbaru',
+            subtitle: 'C · terbaru',
+            body: 'Isi C yang tidak boleh masuk ke draft A',
+            timestamp: eventA.timestamp + 20_000
+          },
+          ...snapshotB.events
+        ],
+        tickets: [
+          { ...ticketA, key: 'DEMO-103', title: 'Tiket C', updatedAt: ticketA.updatedAt + 20_000 },
+          ...snapshotB.tickets
+        ]
+      })
+      await page.evaluate(
+        `window.__snapshot = ${JSON.stringify(snapshotC)}; window.__emitPlugin('delivery.changed', { mode: 'live', revision: 3, unreadCount: 3, lastPollAt: ${Date.now()}, polling: false });`
+      )
+      await waitFor(page, 'document.querySelector(".list") && document.querySelector(".list").innerText.includes("Aktivitas C terbaru")')
+
+      await click(page, '[data-action="send-confirm"]')
+      await waitFor(page, 'window.__sendCalls.length === 1')
+      const payload = await page.evaluate<{
+        ticketKey: string
+        eventId: string
+        subject: string
+        message: string
+        demoMode: boolean
+      }>('window.__sendCalls[0].input')
+      assert.equal(payload.eventId, eventA.id)
+      assert.equal(payload.ticketKey, 'DEMO-101')
+      assert.ok(payload.subject.includes('Komentar baru'))
+      assert.ok(payload.message.includes('Bisakah kolom tanggal'))
+      assert.equal(payload.message.includes('Aktivitas B baru'), false)
+      assert.equal(payload.message.includes('Aktivitas C terbaru'), false)
+      assert.equal(payload.demoMode, false)
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('preview shows clear no-sender-identity warning and Salin prompt fallback for impacted modes', async () => {
+    const blockedDestinations = {
+      ...DESTINATIONS,
+      capabilities: { ...DESTINATIONS.capabilities, hasSenderIdentity: false, notes: [] }
+    }
+    const scenario = `
+window.__sendCalls = [];
+window.__handlers['delivery.listDestinations'] = async function () { return ${JSON.stringify(blockedDestinations)}; };
+window.__handlers['delivery.listBotChats'] = async function () {
+  return { ok: true, canCreateNew: false, chats: [{ id: 'chat-active', title: 'Topik aktif', lastActivityAt: 200, home: false, closed: false }] };
+};
+window.__handlers['delivery.sendToOrca'] = async function (input) {
+  window.__sendCalls.push(input);
+  return {
+    ok: false,
+    status: 'unsupported',
+    copyPrompt: 'DEMO-101\\n\\nPesan',
+    reason: 'Worker Orca ini tidak memiliki identitas pengirim; no_active_sender_terminal untuk semua mode. Gunakan Salin prompt.'
+  };
+};
+`
+    const page = await openPage(makeSnapshot(), scenario)
+    try {
+      await openComposeReady(page)
+      const composeText = await page.evaluate<string>('document.getElementById("layer").innerText')
+      assert.ok(composeText.includes('no_active_sender_terminal'))
+      assert.ok(composeText.includes('tidak memiliki identitas pengirim'))
+      await selectValue(page, 'composeBot', 'Delivery')
+      await waitFor(page, 'document.querySelectorAll("#composeChat option").length >= 2')
+      await selectValue(page, 'composeChat', 'chat-active')
+      await waitFor(page, '!document.querySelector(\'[data-action="compose-preview"]\').disabled')
+      await click(page, '[data-action="compose-preview"]')
+      await waitFor(page, 'Boolean(document.querySelector("[data-action=\\"send-confirm\\"]"))')
+      const previewText = await page.evaluate<string>('document.getElementById("layer").innerText')
+      assert.ok(previewText.includes('no_active_sender_terminal'))
+      assert.ok(previewText.includes('orca agent send'))
+      assert.ok(previewText.includes('argv'))
+      assert.ok(previewText.includes('Salin prompt'))
+      assert.equal(await page.evaluate<boolean>('Boolean(document.querySelector(\'[data-action="copy-preview"]\'))'), true)
+      await click(page, '[data-action="send-confirm"]')
+      await waitFor(page, 'document.getElementById("layer").innerText.includes("Tidak didukung runtime")')
+      const resultText = await page.evaluate<string>('document.getElementById("layer").innerText')
+      assert.ok(resultText.includes('Tidak didukung runtime'))
+      assert.ok(resultText.includes('Salin prompt'))
+      assert.equal(await page.evaluate<number>('window.__sendCalls.length'), 1)
     } finally {
       await page.close()
     }
