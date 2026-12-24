@@ -61,15 +61,15 @@ const BUILD_TREE =
 export function validateJenkinsConfig(settings: DeliverySettings, hasToken: boolean): { ok: boolean; reason?: string } {
   const urlCheck = validateServiceUrl(settings.jenkinsUrl, {
     allowLocalHttp: settings.allowLocalHttp,
-    label: 'URL Jenkins'
+    label: 'Jenkins URL'
   })
   if (!urlCheck.ok) return { ok: false, reason: urlCheck.error }
   const jobs = parseScopeList(settings.jenkinsJobs)
   if (jobs.length === 0) {
-    return { ok: false, reason: 'Scope job Jenkins belum diisi.' }
+    return { ok: false, reason: 'Jenkins job scope is not set.' }
   }
   if (!hasToken) {
-    return { ok: false, reason: 'Token Jenkins belum disimpan di Orca secrets.' }
+    return { ok: false, reason: 'The Jenkins token is not saved in Orca secrets.' }
   }
   return { ok: true }
 }
@@ -108,13 +108,13 @@ function encodeBase64(value: string): string {
 }
 
 function mapBuildResult(build: JenkinsBuild): { label: string; tone: BadgeTone; titleSuffix: string } {
-  if (build.building) return { label: 'Berjalan', tone: 'blue', titleSuffix: 'sedang berjalan' }
+  if (build.building) return { label: 'Running', tone: 'blue', titleSuffix: 'running' }
   const r = (build.result ?? '').toUpperCase()
-  if (r === 'SUCCESS') return { label: 'Berhasil', tone: 'green', titleSuffix: 'berhasil' }
-  if (r === 'UNSTABLE') return { label: 'Tidak stabil', tone: 'amber', titleSuffix: 'tidak stabil' }
-  if (r === 'ABORTED') return { label: 'Dibatalkan', tone: 'gray', titleSuffix: 'dibatalkan' }
-  if (r === 'FAILURE') return { label: 'Gagal', tone: 'red', titleSuffix: 'gagal' }
-  return { label: r || 'Selesai', tone: 'gray', titleSuffix: r ? r.toLowerCase() : 'selesai' }
+  if (r === 'SUCCESS') return { label: 'Succeeded', tone: 'green', titleSuffix: 'succeeded' }
+  if (r === 'UNSTABLE') return { label: 'Unstable', tone: 'amber', titleSuffix: 'unstable' }
+  if (r === 'ABORTED') return { label: 'Aborted', tone: 'gray', titleSuffix: 'aborted' }
+  if (r === 'FAILURE') return { label: 'Failed', tone: 'red', titleSuffix: 'failed' }
+  return { label: r || 'Done', tone: 'gray', titleSuffix: r ? r.toLowerCase() : 'finished' }
 }
 
 function extractBuildShaAndBranch(build: JenkinsBuild): { sha?: string; branch?: string; cause?: string } {
@@ -160,18 +160,18 @@ function deriveRepoAndBranch(fullName: string, explicitBranch?: string): { repo:
 export async function fetchJenkins(options: JenkinsProviderOptions): Promise<ProviderFetchResult> {
   const urlCheck = validateServiceUrl(options.settings.jenkinsUrl, {
     allowLocalHttp: options.settings.allowLocalHttp,
-    label: 'URL Jenkins'
+    label: 'Jenkins URL'
   })
   if (!urlCheck.ok || !urlCheck.url || !urlCheck.origin) {
-    throw new Error(urlCheck.error ?? 'URL Jenkins tidak valid.')
+    throw new Error(urlCheck.error ?? 'Jenkins URL is not valid.')
   }
   const jobPaths = parseScopeList(options.settings.jenkinsJobs)
   if (jobPaths.length === 0) {
-    throw new Error('Scope job Jenkins belum diisi.')
+    throw new Error('Jenkins job scope is not set.')
   }
   const token = options.token?.trim()
   if (!token) {
-    throw new Error('Token Jenkins belum tersedia di Orca secrets.')
+    throw new Error('The Jenkins token is not available in Orca secrets.')
   }
 
   const headers = buildAuthHeaders(options.settings.jenkinsUsername, token)
@@ -272,7 +272,7 @@ export async function fetchJenkins(options: JenkinsProviderOptions): Promise<Pro
     const durationSec = typeof build.duration === 'number' && build.duration > 0 ? Math.round(build.duration / 1000) : null
     const subParts = [derived.repo]
     if (derived.branch) subParts.push(derived.branch)
-    if (durationSec !== null) subParts.push(`${durationSec} dtk`)
+    if (durationSec !== null) subParts.push(`${durationSec} s`)
 
     events.push({
       id: `jenkins:build:${fullName}:${build.number}:${build.building ? 'RUNNING' : (build.result ?? 'UNKNOWN')}`,
@@ -282,7 +282,7 @@ export async function fetchJenkins(options: JenkinsProviderOptions): Promise<Pro
       title: `Build #${build.number} ${status.titleSuffix}`,
       author: redactSecrets(commitAuthor || derived.repo, extraSecrets),
       subtitle: subParts.join(' · '),
-      body: bodyParts.join('\n') || `Build #${build.number} pada ${fullName} berstatus ${status.label}.`,
+      body: bodyParts.join('\n') || `Build #${build.number} on ${fullName} has status ${status.label}.`,
       logSnippet,
       url: validateExternalLink(build.url),
       repo: derived.repo,

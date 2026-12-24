@@ -65,17 +65,17 @@ export function adfToText(node: unknown, depth = 0): string {
 }
 
 export function validateJiraConfig(settings: DeliverySettings, hasToken: boolean): { ok: boolean; reason?: string } {
-  const urlCheck = validateServiceUrl(settings.jiraUrl, { allowLocalHttp: settings.allowLocalHttp, label: 'URL Jira' })
+  const urlCheck = validateServiceUrl(settings.jiraUrl, { allowLocalHttp: settings.allowLocalHttp, label: 'Jira URL' })
   if (!urlCheck.ok) return { ok: false, reason: urlCheck.error }
   if (!isAtlassianCloudUrl(urlCheck.url ?? '')) {
-    return { ok: false, reason: 'URL Jira harus alamat Jira Cloud (*.atlassian.net). Jira Data Center belum didukung.' }
+    return { ok: false, reason: 'The Jira URL must be a Jira Cloud address (*.atlassian.net). Jira Data Center is not supported yet.' }
   }
   if (!EMAIL_PATTERN.test(settings.jiraEmail.trim())) {
-    return { ok: false, reason: 'Email akun Jira belum diisi dengan benar.' }
+    return { ok: false, reason: 'The Jira account email is missing or not valid.' }
   }
   const projects = parseJiraProjects(settings.jiraProjects)
-  if (projects.length === 0) return { ok: false, reason: 'Scope project Jira belum diisi.' }
-  if (!hasToken) return { ok: false, reason: 'API token Jira belum disimpan di Orca secrets.' }
+  if (projects.length === 0) return { ok: false, reason: 'Jira project scope is not set.' }
+  if (!hasToken) return { ok: false, reason: 'The Jira API token is not saved in Orca secrets.' }
   return { ok: true }
 }
 
@@ -109,17 +109,17 @@ function statusTone(category: string | undefined): BadgeTone {
 export async function fetchJira(options: JiraProviderOptions): Promise<ProviderFetchResult> {
   const urlCheck = validateServiceUrl(options.settings.jiraUrl, {
     allowLocalHttp: options.settings.allowLocalHttp,
-    label: 'URL Jira'
+    label: 'Jira URL'
   })
   if (!urlCheck.ok || !urlCheck.url || !urlCheck.origin) {
-    throw new Error(urlCheck.error ?? 'URL Jira tidak valid.')
+    throw new Error(urlCheck.error ?? 'Jira URL is not valid.')
   }
   const projects = parseJiraProjects(options.settings.jiraProjects)
-  if (projects.length === 0) throw new Error('Scope project Jira belum diisi.')
+  if (projects.length === 0) throw new Error('Jira project scope is not set.')
   const token = options.token?.trim()
-  if (!token) throw new Error('API token Jira belum tersedia di Orca secrets.')
+  if (!token) throw new Error('The Jira API token is not available in Orca secrets.')
   const email = options.settings.jiraEmail.trim()
-  if (!EMAIL_PATTERN.test(email)) throw new Error('Email akun Jira belum diisi dengan benar.')
+  if (!EMAIL_PATTERN.test(email)) throw new Error('The Jira account email is missing or not valid.')
 
   const auth = 'Basic ' + Buffer.from(`${email}:${token}`).toString('base64')
   const headers: Record<string, string> = {
@@ -175,12 +175,12 @@ function collectIssue(
   const fields = issue.fields ?? {}
   const ticketKey = jiraTicketKey(key)
   const title = truncateText(redactSecrets(fields.summary ?? key, extraSecrets), 180)
-  const statusName = redactSecrets(fields.status?.name ?? 'Tanpa status', extraSecrets)
+  const statusName = redactSecrets(fields.status?.name ?? 'No status', extraSecrets)
   const tone = statusTone(fields.status?.statusCategory?.key)
   const updatedAt = pickTimestamp(fields.updated, now)
   const issueUrl = validateExternalLink(`${baseUrl}/browse/${encodeURIComponent(key)}`)
   const projectKey = fields.project?.key ?? ''
-  const assignee = redactSecrets(fields.assignee?.displayName ?? 'Tidak ditugaskan', extraSecrets)
+  const assignee = redactSecrets(fields.assignee?.displayName ?? 'Unassigned', extraSecrets)
 
   tickets.push({
     key: ticketKey,
@@ -210,7 +210,7 @@ function collectIssue(
   const comments = Array.isArray(fields.comment?.comments) ? fields.comment!.comments!.slice(-COMMENTS_PER_ISSUE) : []
   for (const comment of comments) {
     if (!comment || !comment.id) continue
-    const author = redactSecrets(comment.author?.displayName ?? 'Pengguna Jira', extraSecrets)
+    const author = redactSecrets(comment.author?.displayName ?? 'Jira user', extraSecrets)
     const text = truncateText(redactSecrets(adfToText(comment.body).trim(), extraSecrets), 900)
     if (!text) continue
     events.push({
@@ -218,7 +218,7 @@ function collectIssue(
       provider: 'jira',
       ticketKey,
       kind: 'comment',
-      title: 'Komentar baru',
+      title: 'New comment',
       author,
       subtitle: `${author} · ${key}`,
       body: text,

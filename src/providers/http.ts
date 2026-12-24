@@ -198,12 +198,12 @@ async function readStreamTailRingBuffer(
 
 export async function safeFetchText(url: string, options: SafeFetchOptions): Promise<SafeFetchResponse> {
   if (!isSameOrigin(options.expectedOrigin, url)) {
-    throw new ProviderHttpError('Permintaan lintas origin diblokir demi keamanan kredensial.', 0)
+    throw new ProviderHttpError('Cross-origin request blocked to protect credentials.', 0)
   }
 
   const fetchFn = options.fetchImpl ?? globalThis.fetch
   if (typeof fetchFn !== 'function') {
-    throw new ProviderHttpError('Runtime tidak menyediakan fetch API.', 0)
+    throw new ProviderHttpError('The runtime does not provide the fetch API.', 0)
   }
 
   const timeoutMs = options.timeoutMs ?? 12_000
@@ -226,7 +226,7 @@ export async function safeFetchText(url: string, options: SafeFetchOptions): Pro
 
     if (res.status >= 300 && res.status < 400) {
       throw new ProviderHttpError(
-        `Server mengembalikan redirect HTTP ${res.status}. Periksa URL dasar agar kredensial tidak terkirim lintas origin.`,
+        `The server returned HTTP redirect ${res.status}. Check the base URL so credentials are not sent across origins.`,
         res.status
       )
     }
@@ -241,7 +241,7 @@ export async function safeFetchText(url: string, options: SafeFetchOptions): Pro
           if (res.body && typeof res.body.cancel === 'function') {
             await res.body.cancel().catch(() => undefined)
           }
-          throw new ProviderHttpError(`Ukuran respons melebihi batas aman (${maxBytes} byte).`, res.status)
+          throw new ProviderHttpError(`Response size exceeds the safe limit (${maxBytes} bytes).`, res.status)
         }
       }
     }
@@ -263,10 +263,10 @@ export async function safeFetchText(url: string, options: SafeFetchOptions): Pro
   } catch (err) {
     if (err instanceof ProviderHttpError) throw err
     if (options.signal?.aborted) {
-      throw new ProviderHttpError('Permintaan dibatalkan.', 0)
+      throw new ProviderHttpError('Request cancelled.', 0)
     }
     if (err instanceof Error && err.name === 'AbortError') {
-      throw new ProviderHttpError(`Permintaan melebihi batas waktu (${Math.round(timeoutMs / 1000)} dtk).`, 0)
+      throw new ProviderHttpError(`Request timed out (${Math.round(timeoutMs / 1000)} s).`, 0)
     }
     throw new ProviderHttpError(
       redactSecrets(err instanceof Error ? err.message : String(err), options.extraSecrets),

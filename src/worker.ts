@@ -193,7 +193,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       const payload = trimForPersistence(mode === 'demo' ? demoState : liveState)
       await orca.storage.set(key, payload as unknown as Parameters<typeof orca.storage.set>[1])
     } catch (err) {
-      logSafe(`Gagal menyimpan state ${mode}: ${sanitizeErrorMessage(err)}`)
+      logSafe(`Failed to save ${mode} state: ${sanitizeErrorMessage(err)}`)
     }
   }
 
@@ -234,10 +234,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     else if (unread > 0) tone = 'accent'
 
     const parts = [`${APP_BRAND} ${APP_VERSION_LABEL}`]
-    if (settings.demoMode) parts.push('mode demo')
-    if (state.paused) parts.push('polling dijeda')
-    parts.push(unread > 0 ? `${unread} belum dibaca` : 'tidak ada aktivitas belum dibaca')
-    if (hasError) parts.push('ada gangguan sumber')
+    if (settings.demoMode) parts.push('demo mode')
+    if (state.paused) parts.push('polling paused')
+    parts.push(unread > 0 ? `${unread} unread` : 'no unread activity')
+    if (hasError) parts.push('a source has a problem')
 
     try {
       await orca.host.call('statusBar.update', {
@@ -285,7 +285,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       const top = newEvents[0]
       const title =
         newEvents.length > 1
-          ? `${APP_BRAND}: ${newEvents.length} aktivitas baru`
+          ? `${APP_BRAND}: ${newEvents.length} new activity`
           : `${APP_BRAND} · ${top.ticketKey ?? top.provider}`
       try {
         await orca.host.call('notifications.show', {
@@ -392,10 +392,10 @@ export default function activate(orca: OrcaWorkerApi): void {
         if (nextEv) {
           demoState.demoSeq += 1
           demoState.events = [nextEv, ...demoState.events]
-          if (nextEv.ticketKey === 'DEMO-102' && nextEv.stateLabel === 'Disetujui') {
+          if (nextEv.ticketKey === 'DEMO-102' && nextEv.stateLabel === 'Approved') {
             demoState.tickets = demoState.tickets.map((t) =>
               t.key === 'DEMO-102' && t.mr
-                ? { ...t, mr: { ...t.mr, reviewLabel: 'Disetujui', reviewTone: 'green' }, updatedAt: nextEv.timestamp }
+                ? { ...t, mr: { ...t.mr, reviewLabel: 'Approved', reviewTone: 'green' }, updatedAt: nextEv.timestamp }
                 : t
             )
           }
@@ -488,7 +488,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.commands.register('delivery-desk.refresh', async () => {
     await ensureReady()
     const snap = await runPoll(true)
-    return `${APP_BRAND} ${APP_VERSION_LABEL}: diperiksa. ${snap.unreadCount} belum dibaca.`
+    return `${APP_BRAND} ${APP_VERSION_LABEL}: checked. ${snap.unreadCount} unread.`
   })
 
   orca.commands.register('delivery-desk.togglePause', async () => {
@@ -498,7 +498,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     await persistModeState(settings.demoMode ? 'demo' : 'live')
     scheduleNextPoll()
     await broadcastState()
-    return state.paused ? `${APP_BRAND}: polling dijeda.` : `${APP_BRAND}: polling dilanjutkan.`
+    return state.paused ? `${APP_BRAND}: polling paused.` : `${APP_BRAND}: polling resumed.`
   })
 
   orca.commands.register('delivery-desk.status', async () => {
@@ -507,7 +507,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const pStatus = PROVIDER_IDS
       .map((p) => `${p}=${snap.providers[p].state}`)
       .join(', ')
-    return `${APP_BRAND} ${APP_VERSION_LABEL} (${snap.mode}): ${snap.unreadCount} belum dibaca, polling ${snap.paused ? 'dijeda' : snap.settings.pollIntervalSec + ' dtk'} [${pStatus}]`
+    return `${APP_BRAND} ${APP_VERSION_LABEL} (${snap.mode}): ${snap.unreadCount} unread, polling ${snap.paused ? 'paused' : snap.settings.pollIntervalSec + ' s'} [${pStatus}]`
   })
 
   // Panel handlers
@@ -592,10 +592,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     const next = coerceSettings({ ...settings, ...patch })
 
     const urlChecks: Array<{ enabled: boolean; url: string; label: string }> = [
-      { enabled: next.kerjanEnabled, url: next.kerjanUrl, label: 'URL Kerjan MCP' },
-      { enabled: next.gitlabEnabled, url: next.gitlabUrl, label: 'URL GitLab' },
-      { enabled: next.jenkinsEnabled, url: next.jenkinsUrl, label: 'URL Jenkins' },
-      { enabled: next.jiraEnabled, url: next.jiraUrl, label: 'URL Jira' }
+      { enabled: next.kerjanEnabled, url: next.kerjanUrl, label: 'Kerjan MCP URL' },
+      { enabled: next.gitlabEnabled, url: next.gitlabUrl, label: 'GitLab URL' },
+      { enabled: next.jenkinsEnabled, url: next.jenkinsUrl, label: 'Jenkins URL' },
+      { enabled: next.jiraEnabled, url: next.jiraUrl, label: 'Jira URL' }
     ]
     for (const check of urlChecks) {
       if (check.enabled && check.url) {
@@ -645,7 +645,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     scheduleNextPoll()
     await broadcastState()
 
-    return { ok: true, message: 'Pengaturan disimpan.', snapshot: buildSnapshot() }
+    return { ok: true, message: 'Settings saved.', snapshot: buildSnapshot() }
   })
 
   orca.panels.handle('delivery.saveSecret', async (input): Promise<SecretSaveResult> => {
@@ -653,10 +653,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     const provider = input?.provider
     const token = typeof input?.token === 'string' ? input.token.trim() : ''
     if (!isProviderId(provider)) {
-      return { ok: false, code: 'invalid_input', message: 'Sumber data tidak valid.' }
+      return { ok: false, code: 'invalid_input', message: 'Invalid data source.' }
     }
     if (!token) {
-      return { ok: false, code: 'invalid_input', message: 'Token tidak boleh kosong.' }
+      return { ok: false, code: 'invalid_input', message: 'Token must not be empty.' }
     }
 
     await refreshSecrets()
@@ -664,7 +664,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       return {
         ok: false,
         code: 'secrets_unavailable',
-        message: 'Penyimpanan rahasia sistem operasi (OS keyring) tidak tersedia. Token tidak disimpan demi keamanan.',
+        message: 'The operating system keyring (OS keyring) is not available. The token was not saved for security reasons.',
         secretStatus: currentSecretStatus()
       }
     }
@@ -686,14 +686,14 @@ export default function activate(orca: OrcaWorkerApi): void {
       await broadcastState()
       return {
         ok: true,
-        message: `Token ${provider} disimpan secara terenkripsi di Orca secrets.`,
+        message: `The ${provider} token is saved encrypted in Orca secrets.`,
         secretStatus: currentSecretStatus()
       }
     } catch (err) {
       return {
         ok: false,
         code: 'failed',
-        message: `Gagal menyimpan token: ${sanitizeErrorMessage(err, [token])}`,
+        message: `Failed to save the token: ${sanitizeErrorMessage(err, [token])}`,
         secretStatus: currentSecretStatus()
       }
     }
@@ -703,26 +703,26 @@ export default function activate(orca: OrcaWorkerApi): void {
     await ensureReady()
     const provider = input?.provider
     if (!isProviderId(provider)) {
-      return { ok: false, code: 'invalid_input', message: 'Sumber data tidak valid.' }
+      return { ok: false, code: 'invalid_input', message: 'Invalid data source.' }
     }
     try {
       await orca.secrets.delete(SECRET_KEYS[provider])
       secretCache[provider] = null
       if (makeRunners()[provider].isEnabled(settings)) {
         liveState.providerHealth[provider].state = 'unconfigured'
-        liveState.providerHealth[provider].lastError = `Token ${provider} belum disimpan di Orca secrets.`
+        liveState.providerHealth[provider].lastError = `The ${provider} token is not saved in Orca secrets.`
       }
       await broadcastState()
       return {
         ok: true,
-        message: `Token ${provider} dihapus dari Orca secrets.`,
+        message: `The ${provider} token was removed from Orca secrets.`,
         secretStatus: currentSecretStatus()
       }
     } catch (err) {
       return {
         ok: false,
         code: 'failed',
-        message: `Gagal menghapus token: ${sanitizeErrorMessage(err)}`,
+        message: `Failed to remove the token: ${sanitizeErrorMessage(err)}`,
         secretStatus: currentSecretStatus()
       }
     }
@@ -786,7 +786,7 @@ export default function activate(orca: OrcaWorkerApi): void {
             status: 'failed',
             uncertain: true,
             reason:
-              'Pengiriman melewati batas waktu. Hasil tidak pasti — periksa tujuan sebelum mencoba lagi; tidak ada pengiriman ulang otomatis.',
+              'Sending timed out. The result is uncertain: check the destination before trying again. There is no automatic resend.',
             copyPrompt: result.copyPrompt || input.message
           }
         }

@@ -67,12 +67,12 @@ function repoPath(repo: string): string {
 
 export function validateGitHubConfig(settings: DeliverySettings, hasToken: boolean): { ok: boolean; reason?: string } {
   if (parseGitHubRepos(settings.githubRepos).length === 0) {
-    return { ok: false, reason: 'Scope repo GitHub belum diisi (format owner/repo).' }
+    return { ok: false, reason: 'GitHub repo scope is not set (format owner/repo).' }
   }
   if (invalidGitHubRepos(settings.githubRepos).length > 0) {
-    return { ok: false, reason: 'Scope repo GitHub memuat entri yang bukan format owner/repo.' }
+    return { ok: false, reason: 'GitHub repo scope contains an entry that is not in owner/repo format.' }
   }
-  if (!hasToken) return { ok: false, reason: 'Token GitHub belum disimpan di Orca secrets.' }
+  if (!hasToken) return { ok: false, reason: 'The GitHub token is not saved in Orca secrets.' }
   return { ok: true }
 }
 
@@ -89,12 +89,12 @@ function issueNumberFromUrl(url: string | undefined): number | null {
 
 export async function fetchGitHub(options: GitHubProviderOptions): Promise<ProviderFetchResult> {
   const repos = parseGitHubRepos(options.settings.githubRepos)
-  if (repos.length === 0) throw new Error('Scope repo GitHub belum diisi.')
+  if (repos.length === 0) throw new Error('GitHub repo scope is not set.')
   if (invalidGitHubRepos(options.settings.githubRepos).length > 0) {
-    throw new Error('Scope repo GitHub memuat entri yang bukan format owner/repo.')
+    throw new Error('GitHub repo scope contains an entry that is not in owner/repo format.')
   }
   const token = options.token?.trim()
-  if (!token) throw new Error('Token GitHub belum tersedia di Orca secrets.')
+  if (!token) throw new Error('The GitHub token is not available in Orca secrets.')
 
   const headers: Record<string, string> = {
     Accept: 'application/vnd.github+json',
@@ -171,7 +171,7 @@ function collectIssue(
   const updatedAt = pickTimestamp(issue.updated_at, now)
   const issueUrl = validateExternalLink(issue.html_url)
   const author = redactSecrets(issue.user?.login ?? 'GitHub', extraSecrets)
-  const stateLabel = closed ? 'Ditutup' : 'Terbuka'
+  const stateLabel = closed ? 'Closed' : 'Open'
 
   tickets.push({
     key: ticketKey,
@@ -188,7 +188,7 @@ function collectIssue(
     provider: 'github',
     ticketKey,
     kind: 'ticket',
-    title: closed ? 'Issue ditutup' : 'Issue diperbarui',
+    title: closed ? 'Issue closed' : 'Issue updated',
     author,
     subtitle: `${repo} · #${issue.number}`,
     body: truncateText(redactSecrets(`${title}${issue.body ? '\n' + issue.body : ''}`, extraSecrets), 600),
@@ -210,13 +210,13 @@ function collectComment(
 ): void {
   const text = truncateText(redactSecrets((comment.body ?? '').trim(), extraSecrets), 900)
   if (!text) return
-  const author = redactSecrets(comment.user?.login ?? 'Pengguna GitHub', extraSecrets)
+  const author = redactSecrets(comment.user?.login ?? 'GitHub user', extraSecrets)
   events.push({
     id: `github:comment:${repo}:${comment.id}`,
     provider: 'github',
     ticketKey: githubTicketKey(repo, issueNumber),
     kind: 'comment',
-    title: 'Komentar baru',
+    title: 'New comment',
     author,
     subtitle: `${author} · ${repo} #${issueNumber}`,
     body: text,

@@ -59,15 +59,15 @@ export function parseScopeList(raw: string): string[] {
 export function validateGitLabConfig(settings: DeliverySettings, hasToken: boolean): { ok: boolean; reason?: string } {
   const urlCheck = validateServiceUrl(settings.gitlabUrl, {
     allowLocalHttp: settings.allowLocalHttp,
-    label: 'URL GitLab'
+    label: 'GitLab URL'
   })
   if (!urlCheck.ok) return { ok: false, reason: urlCheck.error }
   const projects = parseScopeList(settings.gitlabProjects)
   if (projects.length === 0) {
-    return { ok: false, reason: 'Scope project GitLab belum diisi.' }
+    return { ok: false, reason: 'GitLab project scope is not set.' }
   }
   if (!hasToken) {
-    return { ok: false, reason: 'Token GitLab belum disimpan di Orca secrets.' }
+    return { ok: false, reason: 'The GitLab token is not saved in Orca secrets.' }
   }
   return { ok: true }
 }
@@ -78,18 +78,18 @@ function mapReviewStatus(
   notes: GitLabNote[]
 ): { label: string; tone: BadgeTone } {
   const state = (mr.state ?? '').toLowerCase()
-  if (state === 'merged') return { label: 'Digabung', tone: 'violet' }
-  if (state === 'closed') return { label: 'Ditutup', tone: 'gray' }
+  if (state === 'merged') return { label: 'Merged', tone: 'violet' }
+  if (state === 'closed') return { label: 'Closed', tone: 'gray' }
   if (mr.draft || mr.work_in_progress) return { label: 'Draft', tone: 'gray' }
 
   if (approvals?.approved === true || (approvals?.approved_by && approvals.approved_by.length > 0)) {
-    return { label: 'Disetujui', tone: 'green' }
+    return { label: 'Approved', tone: 'green' }
   }
   const hasRevisionCue = notes.some(
     (n) => !n.system && /\b(revisi|perlu perbaikan|request(?:ed)? changes|ubah|tolong perbaiki|block(?:er)?)\b/i.test(n.body ?? '')
   )
-  if (hasRevisionCue) return { label: 'Perlu revisi', tone: 'amber' }
-  return { label: 'Menunggu review', tone: 'blue' }
+  if (hasRevisionCue) return { label: 'Changes requested', tone: 'amber' }
+  return { label: 'Waiting for review', tone: 'blue' }
 }
 
 function pickTimestamp(raw: string | undefined, fallback: number): number {
@@ -108,18 +108,18 @@ function isUsefulNote(note: GitLabNote): boolean {
 export async function fetchGitLab(options: GitLabProviderOptions): Promise<ProviderFetchResult> {
   const urlCheck = validateServiceUrl(options.settings.gitlabUrl, {
     allowLocalHttp: options.settings.allowLocalHttp,
-    label: 'URL GitLab'
+    label: 'GitLab URL'
   })
   if (!urlCheck.ok || !urlCheck.url || !urlCheck.origin) {
-    throw new Error(urlCheck.error ?? 'URL GitLab tidak valid.')
+    throw new Error(urlCheck.error ?? 'GitLab URL is not valid.')
   }
   const projects = parseScopeList(options.settings.gitlabProjects)
   if (projects.length === 0) {
-    throw new Error('Scope project GitLab belum diisi.')
+    throw new Error('GitLab project scope is not set.')
   }
   const token = options.token?.trim()
   if (!token) {
-    throw new Error('Token GitLab belum tersedia di Orca secrets.')
+    throw new Error('The GitLab token is not available in Orca secrets.')
   }
 
   const headers: Record<string, string> = {
@@ -152,7 +152,7 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
       const targetBranch = mr.target_branch ?? 'main'
       const sourceBranch = mr.source_branch ?? ''
       const title = truncateText(redactSecrets(mr.title ?? `MR !${mr.iid}`, extraSecrets), 180)
-      const author = redactSecrets(mr.author?.name ?? mr.author?.username ?? 'Pengulas', extraSecrets)
+      const author = redactSecrets(mr.author?.name ?? mr.author?.username ?? 'Reviewer', extraSecrets)
       const webUrl = validateExternalLink(mr.web_url)
       const updatedAt = pickTimestamp(mr.merged_at ?? mr.updated_at ?? mr.created_at, now)
 
@@ -194,9 +194,9 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
       const guessedKey = hintKeys.length === 1 ? hintKeys[0] : null
       const stateTitle =
         mr.state === 'merged'
-          ? `MR !${mr.iid} digabung`
+          ? `MR !${mr.iid} merged`
           : mr.state === 'closed'
-            ? `MR !${mr.iid} ditutup`
+            ? `MR !${mr.iid} closed`
             : `MR !${mr.iid} · ${review.label}`
 
       events.push({
@@ -219,17 +219,17 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
       })
 
       for (const note of notes.slice(0, 5)) {
-        const noteAuthor = redactSecrets(note.author?.name ?? note.author?.username ?? 'Pengulas', extraSecrets)
+        const noteAuthor = redactSecrets(note.author?.name ?? note.author?.username ?? 'Reviewer', extraSecrets)
         const noteBody = truncateText(redactSecrets(note.body ?? '', extraSecrets), 900)
         if (!noteBody) continue
         const noteTs = pickTimestamp(note.updated_at ?? note.created_at, updatedAt)
         const noteTitle = note.system
-          ? 'Pembaruan review'
+          ? 'Review update'
           : /\b(revisi|perlu perbaikan|request(?:ed)? changes|block)\b/i.test(noteBody)
-            ? 'Revisi diminta'
+            ? 'Changes requested'
             : /\b(lgtm|approved|disetujui|ok siap)\b/i.test(noteBody)
-              ? 'Review disetujui'
-              : `Catatan MR !${mr.iid}`
+              ? 'Review approved'
+              : `MR !${mr.iid} note`
 
         events.push({
           id: `gitlab:note:${projectPath}:${mr.iid}:${note.id}`,

@@ -94,7 +94,7 @@ describe('GitHub Issues fetch', () => {
 describe('correlation across trackers', () => {
   const now = Date.now()
   const ticket = (key: string, title: string) => ({
-    key, title, state: 'Terbuka', tone: 'blue', repo: '', updatedAt: now, url: ''
+    key, title, state: 'Open', tone: 'blue', repo: '', updatedAt: now, url: ''
   })
   const event = (id: string, provider: string, ticketKey: string | null, body: string) => ({
     id, provider, ticketKey, kind: 'comment', title: 'Komentar', author: 'pembaca', subtitle: 's', body, timestamp: now, url: ''
@@ -144,14 +144,14 @@ describe('Jira Cloud fetch', () => {
         key: page === 1 ? 'SYN-7' : 'LAY-3',
         fields: {
           summary: page === 1 ? 'Ekspor CSV' : 'Sinkron tagihan',
-          status: { name: 'Dikerjakan', statusCategory: { key: 'indeterminate' } },
+          status: { name: 'In progress', statusCategory: { key: 'indeterminate' } },
           updated: new Date(Date.now() - page * 1000).toISOString(),
           project: { key: page === 1 ? 'SYN' : 'LAY' },
           comment: {
             comments: [
               {
                 id: `c${page}`,
-                author: { displayName: 'Sari' },
+                author: { displayName: 'Sarah' },
                 updated: new Date().toISOString(),
                 body: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Catatan ADF' }] }] }
               }
@@ -226,7 +226,7 @@ describe('Linear fetch rate limits and errors', () => {
       state: { name: 'Mulai', type: 'started' },
       team: { key: 'ENG' },
       assignee: null,
-      comments: { nodes: [{ id: `k-${identifier}`, body: 'Catatan', updatedAt: new Date().toISOString(), user: { name: 'Budi' } }] }
+      comments: { nodes: [{ id: `k-${identifier}`, body: 'Catatan', updatedAt: new Date().toISOString(), user: { name: 'Ben' } }] }
     })
     const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
       const vars = (JSON.parse(String(init?.body)) as { variables: { after: unknown } }).variables
@@ -280,7 +280,7 @@ describe('GitHub scope validation and comment paging', () => {
 
 describe('correlation of plain keys through the native index', () => {
   const now = Date.now()
-  const ticket = (key: string) => ({ key, title: key, state: 'Terbuka', tone: 'blue', repo: '', updatedAt: now, url: '' })
+  const ticket = (key: string) => ({ key, title: key, state: 'Open', tone: 'blue', repo: '', updatedAt: now, url: '' })
   const note = (id: string, provider: string, body: string) => ({
     id, provider, ticketKey: null, kind: 'note', title: 'Catatan', author: 'pembaca', subtitle: 's', body, timestamp: now, url: ''
   })
@@ -370,7 +370,7 @@ function jenkinsJobFetch(displayName: string, commitMsg?: string): typeof fetch 
       displayName,
       url: 'https://jenkins.example.invalid/job/tim/job/layanan-api/412/',
       timestamp: Date.now(),
-      changeSets: commitMsg ? [{ items: [{ msg: commitMsg, author: { fullName: 'Dewi' } }] }] : []
+      changeSets: commitMsg ? [{ items: [{ msg: commitMsg, author: { fullName: 'Dana' } }] }] : []
     }
   }
   return (async () => jsonResponse(job)) as typeof fetch
@@ -379,7 +379,7 @@ function jenkinsJobFetch(displayName: string, commitMsg?: string): typeof fetch 
 function correlateWith(rawTickets: Array<{ key: string }>, rawEvents: unknown[]) {
   const now = Date.now()
   return correlateData({
-    rawTickets: rawTickets.map((t) => ({ ...t, title: t.key, state: 'Terbuka', tone: 'blue', repo: '', updatedAt: now, url: '' })),
+    rawTickets: rawTickets.map((t) => ({ ...t, title: t.key, state: 'Open', tone: 'blue', repo: '', updatedAt: now, url: '' })),
     rawEvents: rawEvents as never,
     followedKeys: new Set<string>(),
     existingUnreadById: new Map<string, boolean>(),
@@ -393,7 +393,7 @@ describe('real GitLab and Jenkins events with a guessed plain key resolve throug
       const mr = {
         iid: 18, title: 'Perbaikan ekspor', description, source_branch: 'SYN-7-ekspor', target_branch: 'main',
         state: 'opened', updated_at: new Date().toISOString(), web_url: 'https://gitlab.com/grup/layanan-laporan/-/merge_requests/18',
-        sha: 'abc1234def5678', author: { name: 'Budi' }
+        sha: 'abc1234def5678', author: { name: 'Ben' }
       }
       const events = await fetchGitLab({ settings: GITLAB_SETTINGS, token: 'glpat-sintetis-uji', fetchImpl: gitlabMrFetch(mr) })
       assert.equal(events.events[0].ticketKey, 'SYN-7', 'provider guesses the plain key')
@@ -426,7 +426,7 @@ describe('real GitLab and Jenkins events with a guessed plain key resolve throug
     const mr = {
       iid: 7, title: 'Perbaikan', description: '', source_branch: 'ABC-12-uji', target_branch: 'main',
       state: 'opened', updated_at: new Date().toISOString(), web_url: 'https://gitlab.com/grup/layanan-laporan/-/merge_requests/7',
-      sha: 'fedcba9876', author: { name: 'Budi' }
+      sha: 'fedcba9876', author: { name: 'Ben' }
     }
     const events = await fetchGitLab({ settings: GITLAB_SETTINGS, token: 'glpat-sintetis-uji', fetchImpl: gitlabMrFetch(mr) })
     const res = correlateWith([{ key: 'ABC-12' }, { key: 'JIRA:ABC-12' }], events.events)
@@ -439,7 +439,7 @@ describe('real GitLab and Jenkins events with a guessed plain key resolve throug
     const mr = {
       iid: 9, title: 'Perbaikan', description: '', source_branch: 'SYN-99-uji', target_branch: 'main',
       state: 'opened', updated_at: new Date().toISOString(), web_url: 'https://gitlab.com/grup/layanan-laporan/-/merge_requests/9',
-      sha: '0123456789', author: { name: 'Budi' }
+      sha: '0123456789', author: { name: 'Ben' }
     }
     const events = await fetchGitLab({ settings: GITLAB_SETTINGS, token: 'glpat-sintetis-uji', fetchImpl: gitlabMrFetch(mr) })
     const res = correlateWith([{ key: 'JIRA:SYN-7' }], events.events)

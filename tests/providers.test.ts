@@ -106,7 +106,7 @@ describe('providers (synthetic fixtures)', () => {
             {
               key: 'DEMO-101',
               title: 'Ekspor CSV',
-              status: 'Dikerjakan',
+              status: 'In progress',
               repo: 'layanan-laporan'
             }
           ]
@@ -135,14 +135,14 @@ describe('providers (synthetic fixtures)', () => {
               structuredContent: {
                 key: 'DEMO-101',
                 title: 'Ekspor CSV',
-                status: 'Dikerjakan',
+                status: 'In progress',
                 repo: 'layanan-laporan',
                 url: 'https://kerjan.example.invalid/tickets/DEMO-101',
                 comments: [
-                  { id: 'c1', author: 'Sari', body: 'Mohon pakai zona waktu lokal token=supersecret123', created_at: '2026-12-20T09:00:00Z' }
+                  { id: 'c1', author: 'Sarah', body: 'Mohon pakai zona waktu lokal token=supersecret123', created_at: '2026-12-20T09:00:00Z' }
                 ],
                 status_history: [
-                  { id: 'h1', from: 'Belum mulai', to: 'Dikerjakan', actor: 'Andi', changed_at: '2026-12-20T08:00:00Z' }
+                  { id: 'h1', from: 'Not started', to: 'In progress', actor: 'Adam', changed_at: '2026-12-20T08:00:00Z' }
                 ]
               }
             }
@@ -180,7 +180,7 @@ describe('providers (synthetic fixtures)', () => {
     const comment = result.events.find((e) => e.kind === 'comment')
     assert.ok(comment)
     assert.ok(!comment.body.includes('supersecret123'))
-    assert.ok(result.events.some((e) => e.kind === 'status' && e.subtitle.includes('Dikerjakan')))
+    assert.ok(result.events.some((e) => e.kind === 'status' && e.subtitle.includes('In progress')))
   })
 
   test('GitLab self-managed fetches MRs, approvals, and notes safely', async () => {
@@ -198,7 +198,7 @@ describe('providers (synthetic fixtures)', () => {
               id: 77,
               body: 'Tolong revisi validasi tanggal akhir.',
               system: false,
-              author: { name: 'Budi' },
+              author: { name: 'Ben' },
               created_at: '2026-12-20T10:00:00Z'
             }
           ])
@@ -215,7 +215,7 @@ describe('providers (synthetic fixtures)', () => {
             sha: 'f0e1d2c3b4a5',
             web_url: 'https://gitlab.example.invalid/tim/aplikasi-web/-/merge_requests/57',
             updated_at: '2026-12-20T10:05:00Z',
-            author: { name: 'Budi' }
+            author: { name: 'Ben' }
           }
         ])
       )
@@ -232,10 +232,10 @@ describe('providers (synthetic fixtures)', () => {
     assert.equal(res.events.length, 2)
     const mr = res.events.find((e) => e.kind === 'mr')
     assert.equal(mr?.ticketKey, 'DEMO-102')
-    assert.equal(mr?.stateLabel, 'Perlu revisi')
+    assert.equal(mr?.stateLabel, 'Changes requested')
     assert.equal(mr?.sha, 'f0e1d2c3b4a5')
     const note = res.events.find((e) => e.kind === 'note')
-    assert.equal(note?.title, 'Revisi diminta')
+    assert.equal(note?.title, 'Changes requested')
   })
 
   test('safeFetchText bounds head streams and keeps 64 KiB tail ring for huge streams with/without Content-Length', async () => {
@@ -307,7 +307,7 @@ describe('providers (synthetic fixtures)', () => {
                   }
                 ],
                 changeSets: [
-                  { items: [{ commitId: 'a1b2c3d4e5f6', msg: 'DEMO-101 export fix', author: { fullName: 'Dewi' } }] }
+                  { items: [{ commitId: 'a1b2c3d4e5f6', msg: 'DEMO-101 export fix', author: { fullName: 'Dana' } }] }
                 ]
               }
             }
@@ -329,7 +329,7 @@ describe('providers (synthetic fixtures)', () => {
     assert.equal(res.events.length, 1)
     const build = res.events[0]
     assert.equal(build.ticketKey, 'DEMO-101')
-    assert.equal(build.stateLabel, 'Gagal')
+    assert.equal(build.stateLabel, 'Failed')
     assert.equal(build.sha, 'a1b2c3d4e5f6')
     assert.equal(build.branch, 'DEMO-101-csv')
     assert.ok(build.logSnippet?.includes('TestExportDate FAIL'))
@@ -413,7 +413,7 @@ describe('providers (synthetic fixtures)', () => {
           expectedOrigin: 'https://gitlab.example.invalid',
           fetchImpl
         }),
-      /lintas origin/
+      /cross-origin/i
     )
   })
 })

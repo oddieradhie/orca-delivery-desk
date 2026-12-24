@@ -138,7 +138,7 @@ describe('worker integration', () => {
     assert.equal(intSnap.settings.pollIntervalSec, 180)
 
     const toggleOut = await worker.command<string>('delivery-desk.togglePause')
-    assert.ok(toggleOut.includes('dijeda'))
+    assert.ok(toggleOut.includes('paused'))
 
     const statusOut = await worker.command<string>('delivery-desk.status')
     assert.ok(statusOut.includes('v0.2.0'))
@@ -195,7 +195,7 @@ describe('worker integration', () => {
     seeded.tickets = Array.from({ length: 40 }, (_, i) => ({
       key: `DEMO-${i + 100}`,
       title: `Tiket ${i} ${huge.slice(0, 1200)}`,
-      state: 'Dikerjakan',
+      state: 'In progress',
       tone: 'blue' as const,
       repo: `team/repo-${i % 3}`,
       follow: false,
@@ -296,7 +296,7 @@ describe('worker integration', () => {
     assert.ok(dest.bots.every((b) => b.name.includes('Demo')))
     assert.ok(dest.workspaces.length > 0)
     assert.ok(dest.workspaces.every((w) => w.hostId === 'demo-local' && w.path.startsWith('/demo/')))
-    assert.ok(dest.capabilities.notes.some((n) => n.includes('sintetis')))
+    assert.ok(dest.capabilities.notes.some((n) => n.includes('synthetic')))
 
     const chats = await worker.request<{ ok: boolean; chats: Array<{ id: string }> }>('delivery.listBotChats', {
       botName: 'Bot Demo Review'

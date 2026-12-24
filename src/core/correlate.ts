@@ -149,7 +149,7 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
       follow: input.followedKeys.has(key),
       correlation: {
         status: 'cocok',
-        reason: 'Sumber utama Kerjan.',
+        reason: 'Primary Kerjan source.',
         matchedBy: ['key']
       }
     })
@@ -211,8 +211,8 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
         status: 'cocok',
         reason:
           rawEv.provider === 'kerjan'
-            ? 'Tercatat langsung pada tiket Kerjan.'
-            : `Tercatat langsung pada tiket ${PROVIDER_NAMES[rawEv.provider]}.`,
+            ? 'Recorded directly on the Kerjan ticket.'
+            : `Recorded directly on the ${PROVIDER_NAMES[rawEv.provider]} ticket.`,
         matchedBy: ['key']
       }
     } else {
@@ -223,7 +223,7 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
         resolvedKey = null
         correlation = {
           status: 'ambigu',
-          reason: `Aktivitas menyebut beberapa key tiket (${explicitKeys.join(', ')}). Pilih sumber untuk memeriksa.`,
+          reason: `The activity mentions several ticket keys (${explicitKeys.join(', ')}). Choose a source to check.`,
           candidateTicketKeys: explicitKeys
         }
       } else if (explicitKeys.length === 1) {
@@ -240,11 +240,11 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
               matchedBy.push('repo')
             } else if (cmp === 'ambiguous') {
               ambiguousReasons.push(
-                `Nama repo "${normalizeRepoName(rawEv.repo)}" ambigu terhadap beberapa namespace`
+                `Repo name "${normalizeRepoName(rawEv.repo)}" is ambiguous across several namespaces`
               )
             } else if (cmp === 'mismatch') {
               mismatches.push(
-                `Repo berbeda (tiket: ${normalizeRepoPath(ticket.repo)}, sumber: ${normalizeRepoPath(rawEv.repo)})`
+                `Different repo (ticket: ${normalizeRepoPath(ticket.repo)}, source: ${normalizeRepoPath(rawEv.repo)})`
               )
             }
           }
@@ -253,7 +253,7 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
               matchedBy.push('sha')
             } else {
               mismatches.push(
-                `SHA berbeda (MR: ${normalizeSha(ticket.mr.sha).slice(0, 7)}, build: ${normalizeSha(rawEv.sha).slice(0, 7)})`
+                `Different SHA (MR: ${normalizeSha(ticket.mr.sha).slice(0, 7)}, build: ${normalizeSha(rawEv.sha).slice(0, 7)})`
               )
             }
           }
@@ -264,14 +264,14 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
           if (existingMr) {
             const cmp = compareRepos(existingMr.repo, rawEv.repo, knownNamespacedPaths)
             if (cmp === 'mismatch') {
-              const msg = `Repo build (${normalizeRepoPath(rawEv.repo)}) tidak cocok dengan MR (${normalizeRepoPath(existingMr.repo)})`
+              const msg = `Build repo (${normalizeRepoPath(rawEv.repo)}) does not match MR (${normalizeRepoPath(existingMr.repo)})`
               if (!mismatches.includes(msg)) mismatches.push(msg)
             } else if (cmp === 'ambiguous') {
-              const msg = `Repo build (${normalizeRepoPath(rawEv.repo)}) ambigu dengan MR (${normalizeRepoPath(existingMr.repo)})`
+              const msg = `Build repo (${normalizeRepoPath(rawEv.repo)}) is ambiguous with MR (${normalizeRepoPath(existingMr.repo)})`
               if (!ambiguousReasons.includes(msg)) ambiguousReasons.push(msg)
             }
             if (existingMr.sha && rawEv.sha && !shaMatches(existingMr.sha, rawEv.sha)) {
-              const msg = `SHA build (${normalizeSha(rawEv.sha).slice(0, 7)}) tidak cocok dengan MR (${normalizeSha(existingMr.sha).slice(0, 7)})`
+              const msg = `Build SHA (${normalizeSha(rawEv.sha).slice(0, 7)}) does not match MR (${normalizeSha(existingMr.sha).slice(0, 7)})`
               if (!mismatches.includes(msg)) mismatches.push(msg)
             }
           }
@@ -296,13 +296,13 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
         } else if (!ticket) {
           correlation = {
             status: 'cocok',
-            reason: `Terhubung melalui key ${resolvedKey} (tiket belum ada di daftar Kerjan).`,
+            reason: `Linked through key ${resolvedKey} (ticket is not in the Kerjan list yet).`,
             matchedBy
           }
         } else {
           correlation = {
             status: 'cocok',
-            reason: `Terhubung melalui ${matchedBy.join(', ')}.`,
+            reason: `Linked through ${matchedBy.join(', ')}.`,
             matchedBy
           }
         }
@@ -313,7 +313,7 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
         if (cmp === 'mismatch') {
           correlation = {
             status: 'tidak_cocok',
-            reason: `SHA cocok dengan ${hit.ticketKey}, tetapi repo berbeda (${normalizeRepoPath(rawEv.repo)} vs ${normalizeRepoPath(hit.repo)}).`,
+            reason: `SHA matches ${hit.ticketKey}, but the repo is different (${normalizeRepoPath(rawEv.repo)} vs ${normalizeRepoPath(hit.repo)}).`,
             matchedBy: ['sha'],
             candidateTicketKeys: [hit.ticketKey]
           }
@@ -321,7 +321,7 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
         } else if (cmp === 'ambiguous') {
           correlation = {
             status: 'ambigu',
-            reason: `SHA cocok dengan ${hit.ticketKey}, tetapi nama repo "${normalizeRepoName(rawEv.repo)}" ambigu terhadap beberapa namespace.`,
+            reason: `SHA matches ${hit.ticketKey}, but repo name "${normalizeRepoName(rawEv.repo)}" is ambiguous across several namespaces.`,
             matchedBy: ['sha'],
             candidateTicketKeys: [hit.ticketKey]
           }
@@ -329,7 +329,7 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
         } else {
           correlation = {
             status: 'cocok',
-            reason: `Terhubung melalui SHA ${normalizeSha(rawEv.sha).slice(0, 7)}.`,
+            reason: `Linked through SHA ${normalizeSha(rawEv.sha).slice(0, 7)}.`,
             matchedBy: cmp === 'match' ? ['sha', 'repo'] : ['sha']
           }
         }
@@ -338,14 +338,14 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
         resolvedKey = null
         correlation = {
           status: 'ambigu',
-          reason: `SHA cocok dengan beberapa tiket (${cands.join(', ')}).`,
+          reason: `SHA matches several tickets (${cands.join(', ')}).`,
           candidateTicketKeys: cands
         }
       } else {
         resolvedKey = null
         correlation = {
           status: 'belum_terhubung',
-          reason: 'Tidak ditemukan key tiket atau SHA yang cocok dengan tiket aktif.'
+          reason: 'No ticket key or SHA matching an active ticket was found.'
         }
       }
     }
@@ -357,7 +357,7 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
           iid: rawEv.mrIid,
           repo: rawEv.repo ?? '',
           targetBranch: rawEv.branch ?? 'development',
-          reviewLabel: rawEv.stateLabel ?? (prev?.reviewLabel ?? 'Menunggu review'),
+          reviewLabel: rawEv.stateLabel ?? (prev?.reviewLabel ?? 'Waiting for review'),
           reviewTone: rawEv.stateTone ?? (prev?.reviewTone ?? 'gray'),
           sha: rawEv.sha ?? prev?.sha,
           url: rawEv.url ?? prev?.url,
@@ -372,7 +372,7 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
           number: rawEv.buildNumber,
           jobName: rawEv.repo ?? 'job',
           branch: rawEv.branch,
-          resultLabel: rawEv.stateLabel ?? 'Selesai',
+          resultLabel: rawEv.stateLabel ?? 'Done',
           resultTone: rawEv.stateTone ?? 'gray',
           sha: rawEv.sha ?? prev?.sha,
           url: rawEv.url ?? prev?.url,
@@ -404,12 +404,12 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
       if (mr) {
         const cmp = compareRepos(mr.repo, ev.repo, knownNamespacedPaths)
         if (cmp === 'mismatch') {
-          mismatches.push(`Repo build (${normalizeRepoPath(ev.repo)}) berbeda dari MR (${normalizeRepoPath(mr.repo)})`)
+          mismatches.push(`Build repo (${normalizeRepoPath(ev.repo)}) differs from MR (${normalizeRepoPath(mr.repo)})`)
         } else if (cmp === 'ambiguous') {
-          ambigs.push(`Repo build (${normalizeRepoPath(ev.repo)}) ambigu terhadap MR (${normalizeRepoPath(mr.repo)})`)
+          ambigs.push(`Build repo (${normalizeRepoPath(ev.repo)}) is ambiguous against MR (${normalizeRepoPath(mr.repo)})`)
         }
         if (mr.sha && ev.sha && !shaMatches(mr.sha, ev.sha)) {
-          mismatches.push(`SHA build (${normalizeSha(ev.sha).slice(0, 7)}) berbeda dari MR (${normalizeSha(mr.sha).slice(0, 7)})`)
+          mismatches.push(`Build SHA (${normalizeSha(ev.sha).slice(0, 7)}) differs from MR (${normalizeSha(mr.sha).slice(0, 7)})`)
         }
       }
       if (mismatches.length > 0) {
@@ -437,8 +437,8 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
     if (!ticketMap.has(ev.ticketKey)) {
       ticketMap.set(ev.ticketKey, {
         key: ev.ticketKey,
-        title: ev.title || `Aktivitas ${ev.ticketKey}`,
-        state: ev.stateLabel || 'Terdeteksi',
+        title: ev.title || `Activity ${ev.ticketKey}`,
+        state: ev.stateLabel || 'Detected',
         tone: ev.stateTone || 'gray',
         repo: ev.repo || '',
         follow: input.followedKeys.has(ev.ticketKey),

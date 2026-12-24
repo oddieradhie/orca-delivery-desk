@@ -72,7 +72,7 @@ function defaultIsExecutable(filePath: string): boolean {
 export const defaultExecFile: ExecCommandFn = (bin, args, options = {}) =>
   new Promise((resolve) => {
     if (options.signal?.aborted) {
-      resolve({ code: -1, stdout: '', stderr: 'Permintaan dibatalkan.', aborted: true })
+      resolve({ code: -1, stdout: '', stderr: 'Request cancelled.', aborted: true })
       return
     }
 
@@ -244,22 +244,22 @@ export function buildOrchestrationSendArgs(params: {
 }): string[] {
   const cleanBot = params.botName.trim()
   if (!cleanBot || /[\r\n\0]/.test(cleanBot)) {
-    throw new Error('Nama bot tidak valid.')
+    throw new Error('Bot name is not valid.')
   }
-  const cleanSubject = params.subject.replace(/[\r\n\0]+/g, ' ').trim().slice(0, 140) || 'Pembaruan Delivery Desk'
+  const cleanSubject = params.subject.replace(/[\r\n\0]+/g, ' ').trim().slice(0, 140) || 'Delivery Desk update'
   const args = ['orchestration', 'send', '--to', `bot:${cleanBot}`]
 
   if (params.chatMode === 'existing') {
     const cid = (params.chatId ?? '').trim()
     if (!cid || /[\r\n\0]/.test(cid)) {
-      throw new Error('ID chat tujuan wajib dipilih untuk mode chat aktif.')
+      throw new Error('A target chat ID is required for the active chat mode.')
     }
     args.push('--chat', cid)
   } else if (params.chatMode === 'new') {
     args.push('--chat', 'new')
   } else if (params.chatMode === 'home') {
     if (!params.confirmHome) {
-      throw new Error('Home Chat wajib dipilih secara eksplisit sebelum mengirim.')
+      throw new Error('Home Chat must be selected explicitly before sending.')
     }
   }
 
@@ -470,7 +470,7 @@ export class OrcaBridge {
     const probeTimeout = () => Math.max(1, Math.min(CLI_PROBE_TIMEOUT_MS, probeDeadline - Date.now()))
     const cliBin = await this.resolveCliBinary(signal)
     if (!cliBin) {
-      notes.push('CLI Orca yang valid tidak ditemukan (atau ditolak karena bukan Orca CLI). Gunakan tombol Salin prompt.')
+      notes.push('No valid Orca CLI was found (or it was rejected because it is not the Orca CLI). Use the Copy prompt button.')
     } else {
       const [verRes, botHelp, sendHelp] = await Promise.all([
         this.execFn(cliBin, ['--version'], { timeoutMs: probeTimeout(), signal }),
@@ -489,7 +489,7 @@ export class OrcaBridge {
         botChatsNewAvailable = /^\s*chats\s+new\b/m.test(botHelp.stdout)
         if (!botChatsNewAvailable) {
           notes.push(
-            `Perintah "orca bot chats new" belum tersedia pada runtime${orcaVersion ? ' ' + orcaVersion : ''}.`
+            `The "orca bot chats new" command is not available in this runtime${orcaVersion ? ' ' + orcaVersion : ''}.`
           )
         }
       }
@@ -503,17 +503,17 @@ export class OrcaBridge {
 
     if (!hasSenderIdentity) {
       notes.push(
-        'Worker Orca ini berjalan tanpa identitas pengirim (ORCA_AGENT_SESSION_ID/ORCA_TERMINAL_HANDLE). ' +
-          'Perintah resmi "orca orchestration send" ditolak dengan no_active_sender_terminal untuk semua mode ' +
-          '(chat aktif, Home Chat, maupun chat baru). Jalur "orca agent send" tidak dipakai karena hanya menerima ' +
-          'isi pesan lewat argv sehingga tidak privat. Tidak ada pengiriman otomatis; gunakan tombol Salin prompt.'
+        'This Orca worker runs without a sender identity (ORCA_AGENT_SESSION_ID/ORCA_TERMINAL_HANDLE). ' +
+          'The official "orca orchestration send" command is rejected with no_active_sender_terminal for every mode ' +
+          '(active chat, Home Chat, or new chat). The "orca agent send" path is not used because it only accepts the message body through argv ' +
+          'so it is not private. Nothing is sent automatically; use the Copy prompt button.'
       )
     }
 
     const workspaceListAvailable = this.host.has('workspace.list')
     const agentLaunchAvailable = this.host.has('agent.launch')
     if (!workspaceListAvailable || !agentLaunchAvailable) {
-      notes.push('API Host Orca untuk daftar workspace atau launch agent tidak tersedia di runtime ini.')
+      notes.push('The Orca API host for the workspace list or agent launch is not available in this runtime.')
     }
 
     const caps: RuntimeCapabilities = {
@@ -577,7 +577,7 @@ export class OrcaBridge {
               }
             }
           } else {
-            warnings.push('Daftar bot Orca tidak dapat dimuat saat ini.')
+            warnings.push('The Orca bot list cannot be loaded right now.')
           }
         })()
       )
@@ -604,7 +604,7 @@ export class OrcaBridge {
               }
             }
           } else if (capabilities.orcaVersion) {
-            warnings.push('Daftar agent terpasang tidak dapat dibaca dari CLI Orca.')
+            warnings.push('The installed agent list cannot be read from the Orca CLI.')
           }
         })()
       )
@@ -633,7 +633,7 @@ export class OrcaBridge {
               }
             }
           } catch (err) {
-            warnings.push(`Daftar workspace tidak dapat dibaca: ${sanitizeErrorMessage(err)}`)
+            warnings.push(`The workspace list cannot be read: ${sanitizeErrorMessage(err)}`)
           }
         })()
       )
@@ -658,9 +658,9 @@ export class OrcaBridge {
       return {
         ok: false,
         chats: [],
-        reason: 'Nama bot tidak valid.',
+        reason: 'Bot name is not valid.',
         canCreateNew: false,
-        newChatReason: 'Pilih bot yang valid terlebih dahulu.'
+        newChatReason: 'Select a valid bot first.'
       }
     }
 
@@ -669,15 +669,15 @@ export class OrcaBridge {
     const newChatReason = canCreateNew
       ? undefined
       : !hasOrchestrationSenderIdentity(this.env)
-        ? `Worker Orca${caps.orcaVersion ? ' ' + caps.orcaVersion : ''} ini tidak memiliki identitas pengirim (ORCA_AGENT_SESSION_ID/ORCA_TERMINAL_HANDLE); "orca orchestration send" ditolak dengan no_active_sender_terminal untuk semua mode, termasuk chat baru. Jalur "orca agent send" tidak dipakai karena isi pesan lewat argv. Gunakan Salin prompt.`
-        : 'Pembuatan chat baru belum tersedia pada runtime ini.'
+        ? `This Orca worker${caps.orcaVersion ? ' ' + caps.orcaVersion : ''} has no sender identity (ORCA_AGENT_SESSION_ID/ORCA_TERMINAL_HANDLE); "orca orchestration send" is rejected with no_active_sender_terminal for every mode, including new chats. The "orca agent send" path is not used because it passes the message through argv. Use Copy prompt.`
+        : 'Creating new chats is not available in this runtime yet.'
 
     const cliBin = this.resolvedBin
     if (!cliBin || !caps.botChatsAvailable) {
       return {
         ok: false,
         chats: [],
-        reason: 'Perintah "orca bot chats" tidak tersedia pada runtime ini.',
+        reason: 'The "orca bot chats" command is not available in this runtime.',
         canCreateNew,
         newChatReason
       }
@@ -691,7 +691,7 @@ export class OrcaBridge {
       return {
         ok: false,
         chats: [],
-        reason: 'Permintaan daftar chat dibatalkan.',
+        reason: 'The chat list request was cancelled.',
         canCreateNew,
         newChatReason
       }
@@ -704,7 +704,7 @@ export class OrcaBridge {
         reason: sanitizeErrorMessage(
           (parsed?.error as { message?: string } | undefined)?.message ||
             res.stderr ||
-            'Gagal memuat chat aktif milik bot.'
+            'Failed to load the bot\'s active chats.'
         ),
         canCreateNew,
         newChatReason
@@ -750,7 +750,7 @@ export class OrcaBridge {
       return {
         ok: false,
         status: 'failed',
-        reason: 'Isi pesan masih kosong.',
+        reason: 'The message body is still empty.',
         copyPrompt
       }
     }
@@ -759,7 +759,7 @@ export class OrcaBridge {
       return {
         ok: false,
         status: 'failed',
-        reason: 'Pengiriman dibatalkan sebelum dimulai.',
+        reason: 'Sending was cancelled before it started.',
         copyPrompt
       }
     }
@@ -767,13 +767,13 @@ export class OrcaBridge {
     // L4/L5: Destination choices must be explicit even in demo mode.
     if (input.mode === 'bot') {
       if (!input.targetName.trim()) {
-        return { ok: false, status: 'failed', reason: 'Pilih bot tujuan terlebih dahulu.', copyPrompt }
+        return { ok: false, status: 'failed', reason: 'Select the target bot first.', copyPrompt }
       }
       if (!input.chatMode) {
         return {
           ok: false,
           status: 'failed',
-          reason: 'Pilih chat tujuan secara eksplisit terlebih dahulu (tidak ditebak otomatis).',
+          reason: 'Select the target chat explicitly first (it is not guessed).',
           copyPrompt
         }
       }
@@ -781,7 +781,7 @@ export class OrcaBridge {
         return {
           ok: false,
           status: 'failed',
-          reason: 'Home Chat wajib dipilih secara eksplisit sebelum mengirim.',
+          reason: 'Home Chat must be selected explicitly before sending.',
           copyPrompt
         }
       }
@@ -789,19 +789,19 @@ export class OrcaBridge {
         return {
           ok: false,
           status: 'failed',
-          reason: 'Pilih chat aktif milik bot terlebih dahulu (tujuan tidak ditebak otomatis).',
+          reason: 'Select one of the bot\'s active chats first (the target is not guessed).',
           copyPrompt
         }
       }
     } else {
       if (!input.targetId.trim()) {
-        return { ok: false, status: 'failed', reason: 'Pilih agent tujuan terlebih dahulu.', copyPrompt }
+        return { ok: false, status: 'failed', reason: 'Select the target agent first.', copyPrompt }
       }
       if (!(input.workspaceId ?? '').trim()) {
         return {
           ok: false,
           status: 'failed',
-          reason: 'Pilih workspace tujuan terlebih dahulu (tidak ditebak otomatis).',
+          reason: 'Select the target workspace first (it is not guessed).',
           copyPrompt
         }
       }
@@ -811,15 +811,15 @@ export class OrcaBridge {
       const chatLabel =
         input.mode === 'bot'
           ? input.chatMode === 'new'
-            ? input.chatTitle?.trim() || 'Chat baru (demo)'
+            ? input.chatTitle?.trim() || 'New chat (demo)'
             : input.chatMode === 'home'
               ? 'Home Chat (demo)'
-              : input.chatTitle?.trim() || input.chatId || 'Chat demo'
-          : input.workspaceName?.trim() || 'Workspace demo'
+              : input.chatTitle?.trim() || input.chatId || 'Demo chat'
+          : input.workspaceName?.trim() || 'Demo workspace'
       return {
         ok: true,
         status: 'demo_simulated',
-        reason: 'Mode demo aktif: pratinjau disimpan sebagai simulasi lokal tanpa mengirim pesan nyata ke Orca.',
+        reason: 'Demo mode is on: the preview is saved as a local simulation without sending a real message to Orca.',
         copyPrompt,
         targetConfirmed: true,
         link: {
@@ -855,7 +855,7 @@ export class OrcaBridge {
   ): Promise<SendToOrcaResult> {
     const botName = input.targetName.trim()
     if (!botName) {
-      return { ok: false, status: 'failed', reason: 'Pilih bot tujuan terlebih dahulu.', copyPrompt }
+      return { ok: false, status: 'failed', reason: 'Select the target bot first.', copyPrompt }
     }
 
     const chatMode = input.chatMode
@@ -863,7 +863,7 @@ export class OrcaBridge {
       return {
         ok: false,
         status: 'failed',
-        reason: 'Pilih chat tujuan secara eksplisit terlebih dahulu (tidak ditebak otomatis).',
+        reason: 'Select the target chat explicitly first (it is not guessed).',
         copyPrompt
       }
     }
@@ -872,7 +872,7 @@ export class OrcaBridge {
       return {
         ok: false,
         status: 'failed',
-        reason: 'Home Chat wajib dipilih secara eksplisit sebelum mengirim.',
+        reason: 'Home Chat must be selected explicitly before sending.',
         copyPrompt
       }
     }
@@ -886,10 +886,10 @@ export class OrcaBridge {
         ok: false,
         status: 'unsupported',
         reason:
-          'Worker Orca ini tidak memiliki identitas pengirim (ORCA_AGENT_SESSION_ID/ORCA_TERMINAL_HANDLE), sehingga ' +
-          '"orca orchestration send" ditolak dengan no_active_sender_terminal untuk semua mode (chat aktif, Home Chat, ' +
-          'maupun chat baru). Jalur "orca agent send" tidak dipakai karena hanya menerima isi pesan lewat argv sehingga ' +
-          'tidak privat. Pesan tidak dikirim dan Home Chat tidak diubah; gunakan tombol Salin prompt.',
+          'This Orca worker has no sender identity (ORCA_AGENT_SESSION_ID/ORCA_TERMINAL_HANDLE), so ' +
+          '"orca orchestration send" is rejected with no_active_sender_terminal for every mode (active chat, Home Chat, ' +
+          'or new chat). The "orca agent send" path is not used because it only accepts the message body through argv, so ' +
+          'it is not private. The message was not sent and Home Chat was not changed; use the Copy prompt button.',
         copyPrompt
       }
     }
@@ -901,7 +901,7 @@ export class OrcaBridge {
       return {
         ok: false,
         status: 'failed',
-        reason: 'Pengiriman dibatalkan sebelum pesan dikirim.',
+        reason: 'Sending was cancelled before the message was sent.',
         copyPrompt
       }
     }
@@ -910,7 +910,7 @@ export class OrcaBridge {
       return {
         ok: false,
         status: 'unsupported',
-        reason: 'Perintah resmi "orca orchestration send" tidak tersedia pada runtime ini. Gunakan tombol Salin prompt.',
+        reason: 'The official "orca orchestration send" command is not available in this runtime. Use the Copy prompt button.',
         copyPrompt
       }
     }
@@ -920,9 +920,9 @@ export class OrcaBridge {
         ok: false,
         status: 'unsupported',
         reason:
-          `Runtime Orca${caps.orcaVersion ? ' ' + caps.orcaVersion : ''} belum menyediakan "bot chats new" dan ` +
-          'worker tidak memiliki identitas pengirim untuk "orchestration send --chat new". ' +
-          'Pesan tidak dikirim dan Home Chat tidak diubah. Gunakan chat aktif milik bot atau tombol Salin prompt.',
+          `This Orca runtime${caps.orcaVersion ? ' ' + caps.orcaVersion : ''} does not provide "bot chats new" yet, and ` +
+          'the worker has no sender identity for "orchestration send --chat new". ' +
+          'The message was not sent and Home Chat was not changed. Use one of the bot\'s active chats or the Copy prompt button.',
         copyPrompt
       }
     }
@@ -931,7 +931,7 @@ export class OrcaBridge {
       return {
         ok: false,
         status: 'failed',
-        reason: 'Pilih chat aktif milik bot terlebih dahulu (tujuan tidak ditebak otomatis).',
+        reason: 'Select one of the bot\'s active chats first (the target is not guessed).',
         copyPrompt
       }
     }
@@ -961,7 +961,7 @@ export class OrcaBridge {
         ok: false,
         status: 'failed',
         uncertain: true,
-        reason: `Hasil pengiriman tidak pasti (${sanitizeErrorMessage(err)}). Periksa chat tujuan sebelum mencoba lagi; tidak ada pengiriman ulang otomatis.`,
+        reason: `The send result is uncertain (${sanitizeErrorMessage(err)}). Check the target chat before trying again. There is no automatic resend.`,
         copyPrompt
       }
     }
@@ -972,8 +972,8 @@ export class OrcaBridge {
         status: 'failed',
         uncertain: true,
         reason:
-          (res.timedOut ? 'Pengiriman melewati batas waktu.' : 'Pengiriman dibatalkan saat proses berjalan.') +
-          ' Hasil tidak pasti — periksa chat tujuan sebelum mencoba lagi; tidak ada pengiriman ulang otomatis.',
+          (res.timedOut ? 'Sending timed out.' : 'Sending was cancelled while it was running.') +
+          ' The result is uncertain: check the target chat before trying again. There is no automatic resend.',
         copyPrompt
       }
     }
@@ -983,13 +983,13 @@ export class OrcaBridge {
       const errMsg = redactSecrets(
         (parsed?.error as { message?: string } | undefined)?.message ||
           res.stderr ||
-          'Pengiriman ditolak oleh runtime Orca.'
+          'Sending was rejected by the Orca runtime.'
       )
       const isIdentityError = /sender|identity|--from|unknown chat|not supported|chat new/i.test(errMsg)
       return {
         ok: false,
         status: isIdentityError ? 'unsupported' : 'failed',
-        reason: `${errMsg} Pesan belum terkirim. Gunakan Salin prompt bila perlu.`,
+        reason: `${errMsg} The message has not been sent. Use Copy prompt if needed.`,
         copyPrompt
       }
     }
@@ -1000,7 +1000,7 @@ export class OrcaBridge {
         status: 'failed',
         uncertain: true,
         reason:
-          'CLI Orca selesai tanpa receipt JSON yang valid. Hasil tidak pasti — periksa chat tujuan sebelum mencoba lagi; tidak ada pengiriman ulang otomatis.',
+          'The Orca CLI finished without a valid JSON receipt. The result is uncertain: check the target chat before trying again. There is no automatic resend.',
         copyPrompt
       }
     }
@@ -1033,7 +1033,7 @@ export class OrcaBridge {
       chatTitle:
         chatMode === 'home'
           ? 'Home Chat'
-          : input.chatTitle?.trim() || (linkChatId ? linkChatId : receipt.messageId ? `Terkirim (${receipt.messageId})` : 'Chat bot'),
+          : input.chatTitle?.trim() || (linkChatId ? linkChatId : receipt.messageId ? `Sent (${receipt.messageId})` : 'Bot chat'),
       messageId: receipt.messageId,
       recipients: receipt.recipients,
       targetConfirmed,
@@ -1061,13 +1061,13 @@ export class OrcaBridge {
     const workspaceId = (input.workspaceId ?? '').trim()
 
     if (!agentId) {
-      return { ok: false, status: 'failed', reason: 'Pilih agent tujuan terlebih dahulu.', copyPrompt }
+      return { ok: false, status: 'failed', reason: 'Select the target agent first.', copyPrompt }
     }
     if (!workspaceId) {
       return {
         ok: false,
         status: 'failed',
-        reason: 'Pilih workspace tujuan terlebih dahulu (tidak ditebak otomatis).',
+        reason: 'Select the target workspace first (it is not guessed).',
         copyPrompt
       }
     }
@@ -1076,7 +1076,7 @@ export class OrcaBridge {
       return {
         ok: false,
         status: 'unsupported',
-        reason: 'API Host "agent.launch" atau "workspace.list" tidak tersedia pada runtime ini. Gunakan tombol Salin prompt.',
+        reason: 'The "agent.launch" or "workspace.list" API host is not available in this runtime. Use the Copy prompt button.',
         copyPrompt
       }
     }
@@ -1104,7 +1104,7 @@ export class OrcaBridge {
       return {
         ok: false,
         status: 'failed',
-        reason: `Gagal memverifikasi workspace: ${sanitizeErrorMessage(err)}`,
+        reason: `Failed to verify the workspace: ${sanitizeErrorMessage(err)}`,
         copyPrompt
       }
     }
@@ -1113,7 +1113,7 @@ export class OrcaBridge {
       return {
         ok: false,
         status: 'unsupported',
-        reason: 'Workspace tujuan tidak ditemukan di daftar workspace Orca saat ini. Pilih ulang workspace yang valid.',
+        reason: 'The target workspace was not found in the current Orca workspace list. Select a valid workspace again.',
         copyPrompt
       }
     }
@@ -1124,7 +1124,7 @@ export class OrcaBridge {
       return {
         ok: false,
         status: 'failed',
-        reason: 'Pengiriman dibatalkan sebelum agent diluncurkan.',
+        reason: 'Sending was cancelled before the agent was launched.',
         copyPrompt
       }
     }
@@ -1144,7 +1144,7 @@ export class OrcaBridge {
             return {
               ok: false,
               status: 'unsupported',
-              reason: `Agent "${agentId}" tidak tercantum sebagai agent terpasang di runtime ini. Pilih agent yang didukung atau Salin prompt.`,
+              reason: `Agent "${agentId}" is not listed as an installed agent in this runtime. Select a supported agent or use Copy prompt.`,
               copyPrompt
             }
           }
@@ -1169,7 +1169,7 @@ export class OrcaBridge {
           status: 'failed',
           uncertain: true,
           reason:
-            'Orca tidak mengembalikan terminal ID untuk peluncuran agent. Hasil tidak pasti — periksa workspace sebelum mencoba lagi.',
+            'Orca did not return a terminal ID for the agent launch. The result is uncertain: check the workspace before trying again.',
           copyPrompt
         }
       }
@@ -1195,7 +1195,7 @@ export class OrcaBridge {
         ok: false,
         status: 'failed',
         uncertain: true,
-        reason: `Gagal meluncurkan agent (${sanitizeErrorMessage(err)}). Hasil tidak pasti — periksa workspace sebelum mencoba lagi.`,
+        reason: `Failed to launch the agent (${sanitizeErrorMessage(err)}). The result is uncertain: check the workspace before trying again.`,
         copyPrompt
       }
     }

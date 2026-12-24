@@ -56,9 +56,9 @@ export function redactSecrets(input: string, extraSecrets: readonly string[] = [
 }
 
 export function sanitizeErrorMessage(err: unknown, extraSecrets: readonly string[] = []): string {
-  const raw = err instanceof Error ? err.message : String(err ?? 'Terjadi kesalahan tidak dikenal.')
+  const raw = err instanceof Error ? err.message : String(err ?? 'An unknown error occurred.')
   const cleaned = redactSecrets(raw, extraSecrets).replace(/\s+/g, ' ').trim()
-  if (!cleaned) return 'Terjadi kesalahan tidak dikenal.'
+  if (!cleaned) return 'An unknown error occurred.'
   return cleaned.length > 260 ? cleaned.slice(0, 257) + '...' : cleaned
 }
 
@@ -81,16 +81,16 @@ export function validateServiceUrl(
   const label = options.label ?? 'URL'
   const trimmed = String(raw ?? '').trim()
   if (!trimmed) {
-    return { ok: false, error: `${label} belum diisi.` }
+    return { ok: false, error: `${label} is not set.` }
   }
   let parsed: URL
   try {
     parsed = new URL(trimmed)
   } catch {
-    return { ok: false, error: `${label} tidak valid.` }
+    return { ok: false, error: `${label} is not valid.` }
   }
   if (parsed.username || parsed.password) {
-    return { ok: false, error: `${label} tidak boleh memuat username atau password di dalam URL.` }
+    return { ok: false, error: `${label} must not contain a username or password in the URL.` }
   }
   if (parsed.protocol === 'https:') {
     return { ok: true, url: parsed.toString().replace(/\/+$/, ''), origin: parsed.origin }
@@ -101,10 +101,10 @@ export function validateServiceUrl(
     }
     return {
       ok: false,
-      error: `${label} harus menggunakan HTTPS (HTTP hanya diizinkan untuk localhost bila opsi HTTP lokal aktif).`
+      error: `${label} must use HTTPS (HTTP is only allowed for localhost when the local HTTP option is on).`
     }
   }
-  return { ok: false, error: `Protokol ${label} tidak didukung. Gunakan HTTPS.` }
+  return { ok: false, error: `The ${label} protocol is not supported. Use HTTPS.` }
 }
 
 export function validateExternalLink(raw: string | undefined | null): string | undefined {

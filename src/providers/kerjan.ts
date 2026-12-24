@@ -20,11 +20,11 @@ interface RawRecord {
 export function validateKerjanConfig(settings: DeliverySettings, hasToken: boolean): { ok: boolean; reason?: string } {
   const urlCheck = validateServiceUrl(settings.kerjanUrl, {
     allowLocalHttp: settings.allowLocalHttp,
-    label: 'URL Kerjan MCP'
+    label: 'Kerjan MCP URL'
   })
   if (!urlCheck.ok) return { ok: false, reason: urlCheck.error }
   if (!hasToken) {
-    return { ok: false, reason: 'Token Kerjan belum disimpan di Orca secrets.' }
+    return { ok: false, reason: 'The Kerjan token is not saved in Orca secrets.' }
   }
   return { ok: true }
 }
@@ -60,7 +60,7 @@ export function parseMcpResponseBody(text: string, contentType: string | null, e
       }
     }
     if (messages.length === 0) {
-      throw new Error('Respons SSE MCP tidak memuat JSON yang valid.')
+      throw new Error('The MCP SSE response does not contain valid JSON.')
     }
     if (expectedId !== undefined) {
       const match = messages.find(
@@ -75,16 +75,16 @@ export function parseMcpResponseBody(text: string, contentType: string | null, e
 
 function unwrapToolPayload(rpcResponse: unknown): unknown {
   if (!rpcResponse || typeof rpcResponse !== 'object') {
-    throw new Error('Respons MCP tidak valid.')
+    throw new Error('The MCP response is not valid.')
   }
   const obj = rpcResponse as RawRecord
   if (obj.error && typeof obj.error === 'object') {
     const errObj = obj.error as RawRecord
-    throw new Error(`Kesalahan MCP: ${String(errObj.message ?? errObj.code ?? 'ditolak')}`)
+    throw new Error(`MCP error: ${String(errObj.message ?? errObj.code ?? 'rejected')}`)
   }
   const result = (obj.result ?? obj) as RawRecord
   if (result.isError === true) {
-    const msg = extractTextContent(result) || 'Tool MCP mengembalikan error.'
+    const msg = extractTextContent(result) || 'The MCP tool returned an error.'
     throw new Error(msg)
   }
   if (result.structuredContent !== undefined) {
@@ -179,14 +179,14 @@ function normalizeTicketUrl(raw: string, baseUrl: string): string | undefined {
 export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<ProviderFetchResult> {
   const urlCheck = validateServiceUrl(options.settings.kerjanUrl, {
     allowLocalHttp: options.settings.allowLocalHttp,
-    label: 'URL Kerjan MCP'
+    label: 'Kerjan MCP URL'
   })
   if (!urlCheck.ok || !urlCheck.url || !urlCheck.origin) {
-    throw new Error(urlCheck.error ?? 'URL Kerjan MCP tidak valid.')
+    throw new Error(urlCheck.error ?? 'Kerjan MCP URL is not valid.')
   }
   const token = options.token?.trim()
   if (!token) {
-    throw new Error('Token Kerjan belum tersedia di Orca secrets.')
+    throw new Error('The Kerjan token is not available in Orca secrets.')
   }
 
   const extraSecrets = [token]
@@ -254,11 +254,11 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
     }
   })) as RawRecord | null
   if (!initRes || typeof initRes !== 'object') {
-    throw new Error('Respons initialize MCP tidak valid.')
+    throw new Error('The MCP initialize response is not valid.')
   }
   if (initRes.error && typeof initRes.error === 'object') {
     const errObj = initRes.error as RawRecord
-    throw new Error(`Kesalahan initialize MCP: ${String(errObj.message ?? errObj.code ?? 'ditolak')}`)
+    throw new Error(`MCP initialize error: ${String(errObj.message ?? errObj.code ?? 'rejected')}`)
   }
   const result = initRes.result as RawRecord | undefined
   if (typeof result?.protocolVersion === 'string' && result.protocolVersion.trim()) {
@@ -306,7 +306,7 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
       180
     )
     const state =
-      pickString(detail, ['status', 'state', 'stage']) || pickString(item, ['status', 'state', 'stage']) || 'Terbuka'
+      pickString(detail, ['status', 'state', 'stage']) || pickString(item, ['status', 'state', 'stage']) || 'Open'
     const repo =
       pickString(detail, ['repo', 'repository', 'service', 'component', 'project']) ||
       pickString(item, ['repo', 'repository', 'project'])
@@ -342,7 +342,7 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
         provider: 'kerjan',
         ticketKey: baseKey,
         kind: 'comment',
-        title: 'Komentar baru',
+        title: 'New comment',
         author: redactSecrets(author, extraSecrets),
         subtitle: `${redactSecrets(author, extraSecrets)} · ${truncateText(title, 60)}`,
         body,
@@ -360,11 +360,11 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
       const hid = pickString(h, ['id', 'transition_id']) || `${pickString(h, ['to', 'status', 'new_status', 'state'])}-${i}`
       const from = pickString(h, ['from', 'old_status', 'previous_status'])
       const to = pickString(h, ['to', 'new_status', 'status', 'state']) || state
-      const actor = pickString(h, ['author', 'actor', 'changed_by', 'user']) || 'Sistem'
+      const actor = pickString(h, ['author', 'actor', 'changed_by', 'user']) || 'System'
       const ts = parseTimestamp(h.created_at ?? h.changed_at ?? h.timestamp ?? h.at, updatedAt)
       const note = pickString(h, ['note', 'reason', 'comment'])
       const body = redactSecrets(
-        [from ? `Status berubah dari ${from} ke ${to}.` : `Status tiket: ${to}.`, note].filter(Boolean).join('\n'),
+        [from ? `Status changed from ${from} to ${to}.` : `Ticket status: ${to}.`, note].filter(Boolean).join('\n'),
         extraSecrets
       )
       events.push({
@@ -391,7 +391,7 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
         provider: 'kerjan',
         ticketKey: baseKey,
         kind: 'ticket',
-        title: `Tiket ${state}`,
+        title: `Ticket ${state}`,
         author: redactSecrets(pickString(detail, ['assignee', 'owner', 'reporter']) || 'Kerjan', extraSecrets),
         subtitle: `${baseKey} · ${truncateText(title, 60)}`,
         body: desc,

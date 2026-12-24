@@ -318,11 +318,11 @@ describe('orcaBridge', () => {
       assert.equal(res.status, 'unsupported', `blocked ${input.chatMode}`)
       assert.equal(res.link, undefined)
       assert.ok(res.reason?.includes('no_active_sender_terminal'), `reason ${input.chatMode}`)
-      assert.ok(res.reason?.includes('tidak memiliki identitas pengirim'), `reason ${input.chatMode}`)
+      assert.ok(res.reason?.includes('has no sender identity'), `reason ${input.chatMode}`)
       assert.ok(res.reason?.includes('orca agent send'), `agent send evaluation ${input.chatMode}`)
       assert.ok(res.reason?.includes('argv'), `privacy reason ${input.chatMode}`)
-      assert.ok(res.reason?.includes('Home Chat tidak diubah'), `home unchanged ${input.chatMode}`)
-      assert.ok(res.reason?.includes('Salin prompt'), `prompt fallback ${input.chatMode}`)
+      assert.ok(res.reason?.includes('Home Chat was not changed'), `home unchanged ${input.chatMode}`)
+      assert.ok(res.reason?.includes('Copy prompt'), `prompt fallback ${input.chatMode}`)
       assert.ok(res.copyPrompt.includes('Isi pesan manual $(literal)'))
     }
     // Blocked before any CLI execution at all (no orchestration send, no agent send).
@@ -605,7 +605,7 @@ describe('orcaBridge', () => {
     )
     assert.equal(res.ok, false)
     assert.equal(res.uncertain, true)
-    assert.ok(res.reason?.includes('tidak pasti'))
+    assert.ok(res.reason?.includes('uncertain'))
     assert.equal(sendCalls, 1)
   })
 
@@ -636,7 +636,7 @@ describe('orcaBridge', () => {
   test('requires explicit Home Chat confirmation and omits --chat for Home', async () => {
     assert.throws(
       () => buildOrchestrationSendArgs({ botName: 'Delivery', chatMode: 'home', confirmHome: false, subject: 'x' }),
-      /Home Chat wajib dipilih secara eksplisit/
+      /Home Chat must be selected explicitly/
     )
     const homeArgs = buildOrchestrationSendArgs({
       botName: 'Delivery',

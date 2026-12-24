@@ -27,24 +27,24 @@ describe('correlation engine', () => {
   test('matches ticket across Kerjan, GitLab, and Jenkins by key, repo, and SHA', () => {
     const res = correlateData({
       rawTickets: [
-        { key: 'DEMO-101', title: 'Ekspor CSV', state: 'Dikerjakan', tone: 'blue', repo: 'layanan-laporan', updatedAt: 100 }
+        { key: 'DEMO-101', title: 'Ekspor CSV', state: 'In progress', tone: 'blue', repo: 'layanan-laporan', updatedAt: 100 }
       ],
       rawEvents: [
         {
           id: 'k1', provider: 'kerjan', ticketKey: 'DEMO-101', kind: 'comment',
-          title: 'Komentar', author: 'Sari', subtitle: 's', body: 'cek', repo: 'layanan-laporan', timestamp: 100
+          title: 'Komentar', author: 'Sarah', subtitle: 's', body: 'cek', repo: 'layanan-laporan', timestamp: 100
         },
         {
           id: 'g1', provider: 'gitlab', ticketKey: null, kind: 'mr',
-          title: 'DEMO-101 Ekspor CSV', author: 'Budi', subtitle: 'tim/layanan-laporan -> main',
+          title: 'DEMO-101 Ekspor CSV', author: 'Ben', subtitle: 'tim/layanan-laporan -> main',
           body: 'MR', repo: 'tim/layanan-laporan', branch: 'main', sha: 'a1b2c3d4e5f6',
-          mrIid: 42, stateLabel: 'Disetujui', stateTone: 'green', timestamp: 200
+          mrIid: 42, stateLabel: 'Approved', stateTone: 'green', timestamp: 200
         },
         {
           id: 'j1', provider: 'jenkins', ticketKey: null, kind: 'build',
           title: 'Build #10 berhasil', author: 'ci', subtitle: 'layanan-laporan',
           body: 'build ok', repo: 'layanan-laporan', branch: 'main', sha: 'a1b2c3d4e5f6',
-          buildNumber: 10, stateLabel: 'Berhasil', stateTone: 'green', timestamp: 300
+          buildNumber: 10, stateLabel: 'Succeeded', stateTone: 'green', timestamp: 300
         }
       ],
       followedKeys: new Set(['DEMO-101']),
@@ -65,18 +65,18 @@ describe('correlation engine', () => {
   test('flags tidak_cocok when SHA or repo conflicts', () => {
     const res = correlateData({
       rawTickets: [
-        { key: 'DEMO-102', title: 'Filter tanggal', state: 'Dalam review', tone: 'amber', repo: 'aplikasi-web', updatedAt: 100 }
+        { key: 'DEMO-102', title: 'Filter tanggal', state: 'In review', tone: 'amber', repo: 'aplikasi-web', updatedAt: 100 }
       ],
       rawEvents: [
         {
           id: 'g2', provider: 'gitlab', ticketKey: 'DEMO-102', kind: 'mr',
-          title: 'DEMO-102 Filter tanggal', author: 'Budi', subtitle: 'aplikasi-web',
-          body: 'MR', repo: 'aplikasi-web', sha: '1111111aaaa', mrIid: 57, stateLabel: 'Perlu revisi', stateTone: 'amber', timestamp: 200
+          title: 'DEMO-102 Filter tanggal', author: 'Ben', subtitle: 'aplikasi-web',
+          body: 'MR', repo: 'aplikasi-web', sha: '1111111aaaa', mrIid: 57, stateLabel: 'Changes requested', stateTone: 'amber', timestamp: 200
         },
         {
           id: 'j2', provider: 'jenkins', ticketKey: 'DEMO-102', kind: 'build',
           title: 'Build #99', author: 'ci', subtitle: 'layanan-lain',
-          body: 'build', repo: 'layanan-lain', sha: '9999999bbbb', buildNumber: 99, stateLabel: 'Berhasil', stateTone: 'green', timestamp: 300
+          body: 'build', repo: 'layanan-lain', sha: '9999999bbbb', buildNumber: 99, stateLabel: 'Succeeded', stateTone: 'green', timestamp: 300
         }
       ],
       followedKeys: new Set(),
@@ -86,7 +86,7 @@ describe('correlation engine', () => {
 
     const buildEv = res.events.find((e) => e.id === 'j2')
     assert.equal(buildEv?.correlation.status, 'tidak_cocok')
-    assert.ok(buildEv?.correlation.reason.includes('Repo'))
+    assert.match(buildEv?.correlation.reason ?? '', /repo/i)
     assert.ok(buildEv?.correlation.reason.includes('SHA'))
     assert.equal(res.tickets.find((t) => t.key === 'DEMO-102')?.correlation.status, 'tidak_cocok')
   })
@@ -100,7 +100,7 @@ describe('correlation engine', () => {
       rawEvents: [
         {
           id: 'amb1', provider: 'gitlab', ticketKey: null, kind: 'mr',
-          title: 'DEMO-101 and DEMO-102 refactor', author: 'Dewi', subtitle: 'repo-a',
+          title: 'DEMO-101 and DEMO-102 refactor', author: 'Dana', subtitle: 'repo-a',
           body: 'campuran', repo: 'repo-a', timestamp: 200
         },
         {
@@ -133,11 +133,11 @@ describe('correlation engine', () => {
       rawEvents: [
         {
           id: 'lower', provider: 'kerjan', ticketKey: 'demo-101', kind: 'comment',
-          title: 'Komentar', author: 'Sari', subtitle: 's', body: 'cek', repo: 'team-a/api', timestamp: 120
+          title: 'Komentar', author: 'Sarah', subtitle: 's', body: 'cek', repo: 'team-a/api', timestamp: 120
         },
         {
           id: 'gl', provider: 'gitlab', ticketKey: null, kind: 'mr',
-          title: 'demo-101 MR', author: 'Budi', subtitle: 'team-a/api', body: 'MR',
+          title: 'demo-101 MR', author: 'Ben', subtitle: 'team-a/api', body: 'MR',
           repo: 'team-a/api', sha: 'a1b2c3d4e5f6', mrIid: 9, timestamp: 130
         }
       ],
@@ -170,12 +170,12 @@ describe('correlation engine', () => {
       rawEvents: [
         {
           id: 'ns-mismatch', provider: 'gitlab', ticketKey: 'DEMO-202', kind: 'mr',
-          title: 'MR beda namespace', author: 'Budi', subtitle: 'team-b/api', body: 'MR',
+          title: 'MR beda namespace', author: 'Ben', subtitle: 'team-b/api', body: 'MR',
           repo: 'team-b/api', sha: '1111111aaaa', mrIid: 22, timestamp: 200
         },
         {
           id: 'ambiguous-repo', provider: 'gitlab', ticketKey: 'DEMO-201', kind: 'mr',
-          title: 'MR ambigu', author: 'Budi', subtitle: 'team-a/api', body: 'MR',
+          title: 'MR ambigu', author: 'Ben', subtitle: 'team-a/api', body: 'MR',
           repo: 'team-a/api', sha: '2222222bbbb', mrIid: 23, timestamp: 210
         },
         {
@@ -212,7 +212,7 @@ describe('correlation engine', () => {
       rawEvents: [
         {
           id: 'mr', provider: 'gitlab', ticketKey: 'DEMO-301', kind: 'mr',
-          title: 'DEMO-301 MR', author: 'Budi', subtitle: 'team-a/api', body: 'MR',
+          title: 'DEMO-301 MR', author: 'Ben', subtitle: 'team-a/api', body: 'MR',
           repo: 'team-a/api', sha: 'abcdef123456', mrIid: 30, timestamp: 200
         },
         {

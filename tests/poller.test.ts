@@ -28,18 +28,18 @@ describe('polling coordinator', () => {
       kerjan: makeRunner('kerjan', true, async () => {
         if (step === 0) {
           return {
-            tickets: [{ key: 'DEMO-101', title: 'Ekspor CSV', state: 'Dikerjakan', tone: 'blue', repo: 'layanan-laporan', updatedAt: 100 }],
+            tickets: [{ key: 'DEMO-101', title: 'Ekspor CSV', state: 'In progress', tone: 'blue', repo: 'layanan-laporan', updatedAt: 100 }],
             events: [
-              { id: 'k1', provider: 'kerjan', ticketKey: 'DEMO-101', kind: 'comment', title: 'Awal', author: 'Sari', subtitle: 's', body: 'lama', timestamp: 100 }
+              { id: 'k1', provider: 'kerjan', ticketKey: 'DEMO-101', kind: 'comment', title: 'Awal', author: 'Sarah', subtitle: 's', body: 'lama', timestamp: 100 }
             ]
           }
         }
         return {
-          tickets: [{ key: 'DEMO-101', title: 'Ekspor CSV', state: 'Dikerjakan', tone: 'blue', repo: 'layanan-laporan', updatedAt: 200 }],
+          tickets: [{ key: 'DEMO-101', title: 'Ekspor CSV', state: 'In progress', tone: 'blue', repo: 'layanan-laporan', updatedAt: 200 }],
           events: [
-            { id: 'k1', provider: 'kerjan', ticketKey: 'DEMO-101', kind: 'comment', title: 'Awal', author: 'Sari', subtitle: 's', body: 'lama', timestamp: 100 },
-            { id: 'k2', provider: 'kerjan', ticketKey: 'DEMO-101', kind: 'comment', title: 'Baru', author: 'Sari', subtitle: 's', body: 'baru', timestamp: 200 },
-            { id: 'k2', provider: 'kerjan', ticketKey: 'DEMO-101', kind: 'comment', title: 'Baru dup', author: 'Sari', subtitle: 's', body: 'baru', timestamp: 199 }
+            { id: 'k1', provider: 'kerjan', ticketKey: 'DEMO-101', kind: 'comment', title: 'Awal', author: 'Sarah', subtitle: 's', body: 'lama', timestamp: 100 },
+            { id: 'k2', provider: 'kerjan', ticketKey: 'DEMO-101', kind: 'comment', title: 'Baru', author: 'Sarah', subtitle: 's', body: 'baru', timestamp: 200 },
+            { id: 'k2', provider: 'kerjan', ticketKey: 'DEMO-101', kind: 'comment', title: 'Baru dup', author: 'Sarah', subtitle: 's', body: 'baru', timestamp: 199 }
           ]
         }
       }),
@@ -140,7 +140,7 @@ describe('polling coordinator', () => {
       gitlab: makeRunner('gitlab', true, async () => ({
         tickets: [],
         events: [
-          { id: 'g1', provider: 'gitlab', ticketKey: 'DEMO-102', kind: 'mr', title: 'MR ok', author: 'Budi', subtitle: 'app', body: 'ok', timestamp: 100 }
+          { id: 'g1', provider: 'gitlab', ticketKey: 'DEMO-102', kind: 'mr', title: 'MR ok', author: 'Ben', subtitle: 'app', body: 'ok', timestamp: 100 }
         ]
       })),
       jenkins: makeRunner('jenkins', false, async () => ({ tickets: [], events: [] })),

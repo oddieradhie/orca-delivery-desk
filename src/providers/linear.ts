@@ -71,9 +71,9 @@ export function parseLinearTeams(raw: string): string[] {
 
 export function validateLinearConfig(settings: DeliverySettings, hasToken: boolean): { ok: boolean; reason?: string } {
   if (parseLinearTeams(settings.linearTeams).length === 0) {
-    return { ok: false, reason: 'Scope tim Linear belum diisi (kode tim, mis. ENG).' }
+    return { ok: false, reason: 'Linear team scope is not set (team key, e.g. ENG).' }
   }
-  if (!hasToken) return { ok: false, reason: 'API key Linear belum disimpan di Orca secrets.' }
+  if (!hasToken) return { ok: false, reason: 'The Linear API key is not saved in Orca secrets.' }
   return { ok: true }
 }
 
@@ -93,9 +93,9 @@ export function linearStateTone(type: string | undefined): BadgeTone {
 
 export async function fetchLinear(options: LinearProviderOptions): Promise<ProviderFetchResult> {
   const teams = parseLinearTeams(options.settings.linearTeams)
-  if (teams.length === 0) throw new Error('Scope tim Linear belum diisi.')
+  if (teams.length === 0) throw new Error('Linear team scope is not set.')
   const token = options.token?.trim()
-  if (!token) throw new Error('API key Linear belum tersedia di Orca secrets.')
+  if (!token) throw new Error('The Linear API key is not available in Orca secrets.')
 
   const headers: Record<string, string> = {
     Accept: 'application/json',
@@ -124,7 +124,7 @@ export async function fetchLinear(options: LinearProviderOptions): Promise<Provi
     // HTTP 429 is a rate limit whatever the body says. Otherwise GraphQL errors are checked before the
     // status, because Linear sends RATELIMITED inside an HTTP 400 body.
     if (res.status === 429) {
-      throw new ProviderHttpError('Linear: batas permintaan tercapai.', 429, retryAfterOrFallback(res.headers))
+      throw new ProviderHttpError('Linear: request limit reached.', 429, retryAfterOrFallback(res.headers))
     }
     const parsed = parseLinearBody(res.text)
     if (parsed?.errors && parsed.errors.length > 0) {
@@ -136,7 +136,7 @@ export async function fetchLinear(options: LinearProviderOptions): Promise<Provi
     // A 2xx body must be the expected JSON shape; anything else is an error, never an empty success.
     const connection = parsed?.data?.issues
     if (!connection || !Array.isArray(connection.nodes)) {
-      throw new Error('Linear: respons tidak valid.')
+      throw new Error('Linear: the response is not valid.')
     }
     for (const issue of connection.nodes) {
       collectIssue(issue, extraSecrets, now, tickets, events)
@@ -168,7 +168,7 @@ function graphqlError(
   headers: Headers
 ): Error {
   const first = errors[0]
-  const message = redactSecrets(String(first?.message ?? 'Permintaan Linear gagal.'), extraSecrets).slice(0, 180)
+  const message = redactSecrets(String(first?.message ?? 'Linear request failed.'), extraSecrets).slice(0, 180)
   const rateLimited = errors.some(
     (e) => e.extensions?.code === 'RATELIMITED' || /rate limit|too many requests/i.test(String(e.message ?? ''))
   )
@@ -187,12 +187,12 @@ function collectIssue(
   const identifier = issue.identifier
   const ticketKey = linearTicketKey(identifier)
   const title = truncateText(redactSecrets(issue.title ?? identifier, extraSecrets), 180)
-  const statusName = redactSecrets(issue.state?.name ?? 'Tanpa status', extraSecrets)
+  const statusName = redactSecrets(issue.state?.name ?? 'No status', extraSecrets)
   const tone = linearStateTone(issue.state?.type)
   const updatedAt = pickTimestamp(issue.updatedAt, now)
   const issueUrl = validateExternalLink(issue.url)
   const teamKey = issue.team?.key ?? ''
-  const assignee = redactSecrets(issue.assignee?.name ?? 'Tidak ditugaskan', extraSecrets)
+  const assignee = redactSecrets(issue.assignee?.name ?? 'Unassigned', extraSecrets)
 
   tickets.push({ key: ticketKey, title, state: statusName, tone, repo: '', url: issueUrl, updatedAt })
 
@@ -213,7 +213,7 @@ function collectIssue(
 
   for (const comment of issue.comments?.nodes ?? []) {
     if (!comment || !comment.id) continue
-    const author = redactSecrets(comment.user?.name ?? 'Pengguna Linear', extraSecrets)
+    const author = redactSecrets(comment.user?.name ?? 'Linear user', extraSecrets)
     const text = truncateText(redactSecrets((comment.body ?? '').trim(), extraSecrets), 900)
     if (!text) continue
     events.push({
@@ -221,7 +221,7 @@ function collectIssue(
       provider: 'linear',
       ticketKey,
       kind: 'comment',
-      title: 'Komentar baru',
+      title: 'New comment',
       author,
       subtitle: `${author} · ${identifier}`,
       body: text,

@@ -21,8 +21,8 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
   const tickets: TicketRecord[] = [
     {
       key: 'DEMO-101',
-      title: 'Ekspor ringkasan transaksi ke CSV',
-      state: 'Dikerjakan',
+      title: 'Export transaction summary to CSV',
+      state: 'In progress',
       tone: 'blue',
       repo: 'layanan-laporan',
       url: 'https://kerjan.example.invalid/tickets/DEMO-101',
@@ -31,7 +31,7 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
         iid: 42,
         repo: 'layanan-laporan',
         targetBranch: 'main',
-        reviewLabel: 'Digabung',
+        reviewLabel: 'Merged',
         reviewTone: 'violet',
         sha: 'a1b2c3d4e5f6',
         url: 'https://gitlab.example.invalid/tim-demo/layanan-laporan/-/merge_requests/42'
@@ -40,22 +40,22 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
         number: 118,
         jobName: 'layanan-laporan/main',
         branch: 'main',
-        resultLabel: 'Gagal',
+        resultLabel: 'Failed',
         resultTone: 'red',
         sha: 'a1b2c3d4e5f6',
         url: 'https://jenkins.example.invalid/job/layanan-laporan/job/main/118/'
       },
       correlation: {
         status: 'cocok',
-        reason: 'Terhubung melalui key, repo, dan SHA (data demo sintetis).',
+        reason: 'Linked through key, repo, and SHA (synthetic demo data).',
         matchedBy: ['key', 'repo', 'sha']
       },
       updatedAt: now - 2 * MINUTE
     },
     {
       key: 'DEMO-102',
-      title: 'Filter rentang tanggal pada ringkasan',
-      state: 'Dalam review',
+      title: 'Filter date range on the summary',
+      state: 'In review',
       tone: 'amber',
       repo: 'aplikasi-web',
       url: 'https://kerjan.example.invalid/tickets/DEMO-102',
@@ -64,7 +64,7 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
         iid: 57,
         repo: 'aplikasi-web',
         targetBranch: 'development',
-        reviewLabel: 'Perlu revisi',
+        reviewLabel: 'Changes requested',
         reviewTone: 'amber',
         sha: 'f0e1d2c3b4a5',
         url: 'https://gitlab.example.invalid/tim-demo/aplikasi-web/-/merge_requests/57'
@@ -73,14 +73,14 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
         number: 204,
         jobName: 'aplikasi-web/development',
         branch: 'development',
-        resultLabel: 'Berhasil',
+        resultLabel: 'Succeeded',
         resultTone: 'green',
         sha: '998877665544',
         url: 'https://jenkins.example.invalid/job/aplikasi-web/job/development/204/'
       },
       correlation: {
         status: 'tidak_cocok',
-        reason: 'SHA build (9988776) berbeda dari SHA MR (f0e1d2c). Periksa ulang sebelum rilis.',
+        reason: 'Build SHA (9988776) differs from MR SHA (f0e1d2c). Check again before release.',
         matchedBy: ['key', 'repo'],
         candidateTicketKeys: ['DEMO-102']
       },
@@ -88,8 +88,8 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
     },
     {
       key: 'DEMO-103',
-      title: 'Validasi format berkas impor kontak',
-      state: 'Selesai',
+      title: 'Validate contact import file format',
+      state: 'Done',
       tone: 'green',
       repo: 'layanan-kontak',
       url: 'https://kerjan.example.invalid/tickets/DEMO-103',
@@ -98,7 +98,7 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
         iid: 31,
         repo: 'layanan-kontak',
         targetBranch: 'development',
-        reviewLabel: 'Digabung',
+        reviewLabel: 'Merged',
         reviewTone: 'violet',
         sha: '112233445566',
         url: 'https://gitlab.example.invalid/tim-demo/layanan-kontak/-/merge_requests/31'
@@ -107,29 +107,29 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
         number: 89,
         jobName: 'layanan-kontak/development',
         branch: 'development',
-        resultLabel: 'Berhasil',
+        resultLabel: 'Succeeded',
         resultTone: 'green',
         sha: '112233445566',
         url: 'https://jenkins.example.invalid/job/layanan-kontak/job/development/89/'
       },
       correlation: {
         status: 'cocok',
-        reason: 'Terhubung melalui key, repo, dan SHA (data demo sintetis).',
+        reason: 'Linked through key, repo, and SHA (synthetic demo data).',
         matchedBy: ['key', 'repo', 'sha']
       },
       updatedAt: now - 31 * MINUTE
     },
     {
       key: 'DEMO-104',
-      title: 'Pencarian daftar berdasarkan label',
-      state: 'Belum mulai',
+      title: 'Search the list by label',
+      state: 'Not started',
       tone: 'gray',
       repo: 'aplikasi-web',
       url: 'https://kerjan.example.invalid/tickets/DEMO-104',
       follow: false,
       correlation: {
         status: 'cocok',
-        reason: 'Tiket demo sintetis tanpa MR atau build.',
+        reason: 'Synthetic demo ticket with no MR or build.',
         matchedBy: ['key']
       },
       updatedAt: now - 48 * MINUTE
@@ -142,10 +142,10 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
       provider: 'kerjan',
       ticketKey: 'DEMO-101',
       kind: 'comment',
-      title: 'Komentar baru',
-      author: 'Sari',
-      subtitle: 'Sari · Format tanggal ekspor',
-      body: 'Bisakah kolom tanggal memakai zona waktu lokal pengguna? Saat ini contoh ekspor masih tampil dalam UTC.',
+      title: 'New comment',
+      author: 'Sarah',
+      subtitle: 'Sarah · Export date format',
+      body: 'Can the date column use the user\'s local time zone? Right now the sample export still shows UTC.',
       url: 'https://kerjan.example.invalid/tickets/DEMO-101',
       repo: 'layanan-laporan',
       timestamp: now - 2 * MINUTE,
@@ -157,43 +157,43 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
       provider: 'jenkins',
       ticketKey: 'DEMO-101',
       kind: 'build',
-      title: 'Build #118 gagal',
+      title: 'Build #118 failed',
       author: 'layanan-laporan',
-      subtitle: 'layanan-laporan · 1 pengujian gagal',
-      body: 'Pengujian ekspor CSV gagal karena zona waktu pada berkas hasil berbeda dari ekspektasi.',
-      logSnippet: 'TestExportDate   FAIL\nHarapan   09.00 WIB\nHasil     02.00 UTC',
+      subtitle: 'layanan-laporan · 1 test failed',
+      body: 'The CSV export test failed because the time zone in the result file differs from what was expected.',
+      logSnippet: 'TestExportDate   FAIL\nExpected   09.00 UTC+7\nGot        02.00 UTC',
       url: 'https://jenkins.example.invalid/job/layanan-laporan/job/main/118/',
       repo: 'layanan-laporan',
       branch: 'main',
       sha: 'a1b2c3d4e5f6',
       buildNumber: 118,
-      stateLabel: 'Gagal',
+      stateLabel: 'Failed',
       stateTone: 'red',
       timestamp: now - 6 * MINUTE,
       unread: true,
-      correlation: { status: 'cocok', reason: 'Terhubung melalui key, repo, dan SHA.', matchedBy: ['key', 'repo', 'sha'] }
+      correlation: { status: 'cocok', reason: 'Linked through key, repo, and SHA.', matchedBy: ['key', 'repo', 'sha'] }
     },
     {
       id: 'demo:gitlab:57:n1',
       provider: 'gitlab',
       ticketKey: 'DEMO-102',
       kind: 'note',
-      title: 'Revisi diminta',
-      author: 'Budi',
-      subtitle: 'Budi · MR !57 · aplikasi-web',
-      body: 'Mohon batasi tanggal akhir agar tidak bisa dipilih lebih awal dari tanggal mulai.',
+      title: 'Changes requested',
+      author: 'Ben',
+      subtitle: 'Ben · MR !57 · aplikasi-web',
+      body: 'Please limit the end date so it cannot be picked earlier than the start date.',
       url: 'https://gitlab.example.invalid/tim-demo/aplikasi-web/-/merge_requests/57',
       repo: 'aplikasi-web',
       branch: 'development',
       sha: 'f0e1d2c3b4a5',
       mrIid: 57,
-      stateLabel: 'Perlu revisi',
+      stateLabel: 'Changes requested',
       stateTone: 'amber',
       timestamp: now - 14 * MINUTE,
       unread: true,
       correlation: {
         status: 'tidak_cocok',
-        reason: 'SHA build (9988776) berbeda dari SHA MR (f0e1d2c).',
+        reason: 'Build SHA (9988776) differs from MR SHA (f0e1d2c).',
         matchedBy: ['key', 'repo'],
         candidateTicketKeys: ['DEMO-102']
       }
@@ -203,30 +203,30 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
       provider: 'gitlab',
       ticketKey: 'DEMO-103',
       kind: 'mr',
-      title: 'MR !31 digabung',
-      author: 'Dewi',
+      title: 'MR !31 merged',
+      author: 'Dana',
       subtitle: 'layanan-kontak → development',
-      body: 'Validasi format berkas impor kontak telah digabung ke branch development.',
+      body: 'The contact import file format validation has been merged into the development branch.',
       url: 'https://gitlab.example.invalid/tim-demo/layanan-kontak/-/merge_requests/31',
       repo: 'layanan-kontak',
       branch: 'development',
       sha: '112233445566',
       mrIid: 31,
-      stateLabel: 'Digabung',
+      stateLabel: 'Merged',
       stateTone: 'violet',
       timestamp: now - 31 * MINUTE,
       unread: false,
-      correlation: { status: 'cocok', reason: 'Terhubung melalui key dan repo.', matchedBy: ['key', 'repo'] }
+      correlation: { status: 'cocok', reason: 'Linked through key and repo.', matchedBy: ['key', 'repo'] }
     },
     {
       id: 'demo:kerjan:DEMO-104:assigned',
       provider: 'kerjan',
       ticketKey: 'DEMO-104',
       kind: 'status',
-      title: 'Tiket ditugaskan',
-      author: 'Andi',
-      subtitle: 'Andi · Pencarian berdasarkan label',
-      body: 'Tambahkan filter label pada daftar data contoh. Beberapa label dapat dipilih sekaligus.',
+      title: 'Ticket assigned',
+      author: 'Adam',
+      subtitle: 'Adam · Search by label',
+      body: 'Add a label filter to the sample data list. Several labels can be selected at once.',
       url: 'https://kerjan.example.invalid/tickets/DEMO-104',
       repo: 'aplikasi-web',
       timestamp: now - 48 * MINUTE,
@@ -239,30 +239,30 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
   const trackerTickets: TicketRecord[] = [
     {
       key: 'JIRA:SYN-7',
-      title: 'Validasi nomor telepon di formulir kontak',
-      state: 'Ditinjau',
+      title: 'Validate phone number on the contact form',
+      state: 'In review',
       tone: 'blue',
       repo: '',
       url: 'https://jira.example.invalid/browse/SYN-7',
       follow: false,
-      correlation: { status: 'cocok', reason: 'Tercatat langsung pada tiket Jira.', matchedBy: ['key'] },
+      correlation: { status: 'cocok', reason: 'Recorded directly on the Jira ticket.', matchedBy: ['key'] },
       updatedAt: now - 9 * MINUTE
     },
     {
       key: 'LINEAR:ENG-42',
-      title: 'Migrasi antrean notifikasi',
-      state: 'Sedang dikerjakan',
+      title: 'Migrate the notification queue',
+      state: 'In progress',
       tone: 'blue',
       repo: '',
       url: 'https://linear.example.invalid/issue/ENG-42',
       follow: false,
-      correlation: { status: 'cocok', reason: 'Tercatat langsung pada tiket Linear.', matchedBy: ['key'] },
+      correlation: { status: 'cocok', reason: 'Recorded directly on the Linear ticket.', matchedBy: ['key'] },
       updatedAt: now - 14 * MINUTE
     },
     {
       key: 'GH:contoh/layanan-sintetis#18',
-      title: 'Batas ukuran unggahan berkas',
-      state: 'Terbuka',
+      title: 'Upload file size limit',
+      state: 'Open',
       tone: 'blue',
       repo: 'contoh/layanan-sintetis',
       url: 'https://github.example.invalid/contoh/layanan-sintetis/issues/18',
@@ -279,42 +279,42 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
       ticketKey: 'JIRA:SYN-7',
       kind: 'status',
       title: 'Status Ditinjau',
-      author: 'Rina',
+      author: 'Rachel',
       subtitle: 'SYN-7 · SYN',
-      body: 'Validasi nomor telepon di formulir kontak',
+      body: 'Validate phone number on the contact form',
       url: 'https://jira.example.invalid/browse/SYN-7',
-      stateLabel: 'Ditinjau',
+      stateLabel: 'In review',
       stateTone: 'blue',
       timestamp: now - 9 * MINUTE,
       unread: true,
-      correlation: { status: 'cocok', reason: 'Tercatat langsung pada tiket Jira.', matchedBy: ['key'] }
+      correlation: { status: 'cocok', reason: 'Recorded directly on the Jira ticket.', matchedBy: ['key'] }
     },
     {
       id: 'demo:linear:ENG-42:comment',
       provider: 'linear',
       ticketKey: 'LINEAR:ENG-42',
       kind: 'comment',
-      title: 'Komentar baru',
-      author: 'Dimas',
-      subtitle: 'Dimas · ENG-42',
-      body: 'Antrean kedua sudah diuji dengan beban sintetis. Lanjut ke tahap berikutnya?',
+      title: 'New comment',
+      author: 'Dan',
+      subtitle: 'Dan · ENG-42',
+      body: 'The second queue has been tested with synthetic load. Move on to the next stage?',
       url: 'https://linear.example.invalid/issue/ENG-42#comment-1',
       timestamp: now - 14 * MINUTE,
       unread: true,
-      correlation: { status: 'cocok', reason: 'Tercatat langsung pada tiket Linear.', matchedBy: ['key'] }
+      correlation: { status: 'cocok', reason: 'Recorded directly on the Linear ticket.', matchedBy: ['key'] }
     },
     {
       id: 'demo:github:contoh/layanan-sintetis#18:opened',
       provider: 'github',
       ticketKey: 'GH:contoh/layanan-sintetis#18',
       kind: 'ticket',
-      title: 'Issue diperbarui',
-      author: 'contoh-pengguna',
+      title: 'Issue updated',
+      author: 'sample-user',
       subtitle: 'contoh/layanan-sintetis · #18',
-      body: 'Batas ukuran unggahan berkas',
+      body: 'Upload file size limit',
       url: 'https://github.example.invalid/contoh/layanan-sintetis/issues/18',
       repo: 'contoh/layanan-sintetis',
-      stateLabel: 'Terbuka',
+      stateLabel: 'Open',
       stateTone: 'blue',
       timestamp: now - 20 * MINUTE,
       unread: false,
@@ -358,10 +358,10 @@ export function createDemoFollowUpEvent(seq: number, now = Date.now()): Activity
       provider: 'kerjan',
       ticketKey: 'DEMO-101',
       kind: 'comment',
-      title: 'Komentar baru (demo)',
-      author: 'Sari',
-      subtitle: 'Sari · Lampiran contoh',
-      body: 'Contoh berkas CSV sintetis sudah ditambahkan pada tiket demo. Periksa juga tampilan zona waktu WITA.',
+      title: 'New comment (demo)',
+      author: 'Sarah',
+      subtitle: 'Sarah · Sample attachment',
+      body: 'A sample synthetic CSV file was added to the demo ticket. Also check the time zone display, UTC+8.',
       url: 'https://kerjan.example.invalid/tickets/DEMO-101',
       repo: 'layanan-laporan',
       timestamp: now,
@@ -375,16 +375,16 @@ export function createDemoFollowUpEvent(seq: number, now = Date.now()): Activity
       provider: 'gitlab',
       ticketKey: 'DEMO-102',
       kind: 'note',
-      title: 'Review disetujui (demo)',
-      author: 'Budi',
-      subtitle: 'Budi · MR !57 disetujui',
-      body: 'Validasi batas tanggal pada data demo sudah sesuai dan review disetujui.',
+      title: 'Review approved (demo)',
+      author: 'Ben',
+      subtitle: 'Ben · MR !57 approved',
+      body: 'The date range validation on the demo data is correct and the review is approved.',
       url: 'https://gitlab.example.invalid/tim-demo/aplikasi-web/-/merge_requests/57',
       repo: 'aplikasi-web',
       branch: 'development',
       sha: 'f0e1d2c3b4a5',
       mrIid: 57,
-      stateLabel: 'Disetujui',
+      stateLabel: 'Approved',
       stateTone: 'green',
       timestamp: now,
       unread: true,
@@ -398,8 +398,8 @@ export function createDemoFollowUpEvent(seq: number, now = Date.now()): Activity
 export function createDemoDestinations(): OrcaDestinations {
   return {
     bots: [
-      { id: 'demo-bot-delivery', name: 'Bot Demo Delivery', agent: 'demo-agent', paused: false, specialty: 'Bot sintetis untuk pratinjau demo', hasHome: true },
-      { id: 'demo-bot-review', name: 'Bot Demo Review', agent: 'demo-agent', paused: false, specialty: 'Bot sintetis review demo', hasHome: true }
+      { id: 'demo-bot-delivery', name: 'Bot Demo Delivery', agent: 'demo-agent', paused: false, specialty: 'Synthetic bot for the demo preview', hasHome: true },
+      { id: 'demo-bot-review', name: 'Bot Demo Review', agent: 'demo-agent', paused: false, specialty: 'Synthetic review bot for the demo', hasHome: true }
     ],
     agents: [
       { id: 'demo-agent-a', name: 'Agent Demo Alpha' },
@@ -420,7 +420,7 @@ export function createDemoDestinations(): OrcaDestinations {
       workspaceListAvailable: true,
       agentLaunchAvailable: false,
       agentInstalledAvailable: true,
-      notes: ['Mode demo aktif: daftar tujuan bersifat sintetis dan tidak membaca metadata host asli.']
+      notes: ['Demo mode is on: the destination list is synthetic and does not read real host metadata.']
     },
     warnings: []
   }
@@ -440,7 +440,7 @@ export function createDemoBotChats(botName: string, now = Date.now()): {
         { id: 'demo-chat-rev-home', title: 'Home Chat', lastActivityAt: now - 60 * MINUTE, home: true, closed: false }
       ],
       canCreateNew: false,
-      newChatReason: 'Mode demo: pembuatan chat baru hanya disimulasikan secara lokal.'
+      newChatReason: 'Demo mode: creating a new chat is only simulated locally.'
     }
   }
   return {
@@ -450,6 +450,6 @@ export function createDemoBotChats(botName: string, now = Date.now()): {
       { id: 'demo-chat-del-home', title: 'Home Chat', lastActivityAt: now - 90 * MINUTE, home: true, closed: false }
     ],
     canCreateNew: false,
-    newChatReason: 'Mode demo: pembuatan chat baru hanya disimulasikan secara lokal.'
+    newChatReason: 'Demo mode: creating a new chat is only simulated locally.'
   }
 }

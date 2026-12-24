@@ -109,8 +109,8 @@ function makeSnapshot(overrides: Partial<AppSnapshot> = {}): AppSnapshot {
     provider: 'kerjan' as const,
     ticketKey: 'DEMO-101',
     kind: 'comment' as const,
-    title: 'Komentar baru',
-    author: 'Sari',
+    title: 'New comment',
+    author: 'Sarah',
     subtitle: 'Sari · Ekspor CSV',
     body: 'Bisakah kolom tanggal memakai zona waktu lokal?',
     url: 'https://kerjan.example.invalid/tickets/DEMO-101',
@@ -122,7 +122,7 @@ function makeSnapshot(overrides: Partial<AppSnapshot> = {}): AppSnapshot {
   const ticket = {
     key: 'DEMO-101',
     title: 'Ekspor CSV',
-    state: 'Dikerjakan',
+    state: 'In progress',
     tone: 'blue' as const,
     repo: 'layanan-laporan',
     url: 'https://kerjan.example.invalid/tickets/DEMO-101',
@@ -805,7 +805,7 @@ window.__handlers['delivery.sendToOrca'] = async function (input, options) {
       await waitFor(page, 'Boolean(document.querySelector("[data-action=\\"send-confirm\\"]"))')
       let layerText = await page.evaluate<string>('document.getElementById("layer").innerText')
       let msgValue = await page.evaluate<string>('document.getElementById("previewMsg").value')
-      assert.ok(msgValue.includes('Komentar baru'), 'preview keeps event A message')
+      assert.ok(msgValue.includes('New comment'), 'preview keeps event A message')
       assert.ok(msgValue.includes('Bisakah kolom tanggal'), 'preview keeps event A body')
       assert.equal(msgValue.includes('Aktivitas B baru'), false)
       assert.equal(layerText.includes('Aktivitas B baru'), false)
@@ -847,7 +847,7 @@ window.__handlers['delivery.sendToOrca'] = async function (input, options) {
       }>('window.__sendCalls[0].input')
       assert.equal(payload.eventId, eventA.id)
       assert.equal(payload.ticketKey, 'DEMO-101')
-      assert.ok(payload.subject.includes('Komentar baru'))
+      assert.ok(payload.subject.includes('New comment'))
       assert.ok(payload.message.includes('Bisakah kolom tanggal'))
       assert.equal(payload.message.includes('Aktivitas B baru'), false)
       assert.equal(payload.message.includes('Aktivitas C terbaru'), false)
@@ -1126,7 +1126,7 @@ window.__handlers['delivery.sendToOrca'] = async function (input) {
   test('filter chips for Jira, Linear and GitHub Issues narrow the Inbox to one tracker', async () => {
     const now = 1_700_000_000_000
     const ev = (id: string, provider: 'jira' | 'linear' | 'github', ticketKey: string, title: string) => ({
-      id, provider, ticketKey, kind: 'comment', title, author: 'Sari', subtitle: title, body: title, url: null,
+      id, provider, ticketKey, kind: 'comment', title, author: 'Sarah', subtitle: title, body: title, url: null,
       repo: '', timestamp: now, unread: true, correlation: { status: 'cocok', reason: 'Tercatat langsung.', matchedBy: ['key'] }
     }) as unknown as AppSnapshot['events'][number]
     const page = await openPage(makeSnapshot({
