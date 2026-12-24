@@ -195,7 +195,7 @@
         "description": "HTTPS address of your Jira Cloud site (no credentials in the URL). Jira Data Center is not supported yet.",
         "type": "string",
         "default": "",
-        "placeholder": "https://nama-situs.example.invalid"
+        "placeholder": "https://site-name.example.invalid"
       },
       {
         "key": "jiraEmail",

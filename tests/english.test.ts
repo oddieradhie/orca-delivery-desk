@@ -52,6 +52,13 @@ describe('English product text', () => {
     assert.deepEqual(hits, [])
   })
 
+  test('the Jira URL placeholder matches the panel and is English', () => {
+    const manifest = JSON.parse(readFileSync(resolve(root, 'orca-plugin.json'), 'utf8'))
+    const setting = manifest.contributes.settings.find((s: { key: string }) => s.key === 'jiraUrl')
+    assert.equal(setting.placeholder, 'https://site-name.example.invalid')
+    assert.doesNotMatch(setting.placeholder, /nama|situs/i)
+  })
+
   test('the panel declares English', () => {
     const html = readFileSync(resolve(root, 'src/panel/index.html'), 'utf8')
     assert.ok(html.includes('<html lang="en"'))
