@@ -27,47 +27,47 @@ describe('worker integration', () => {
   test('GitHub tickets follow through a mis-cased key and stay one canonical ticket', async () => {
     const worker = await mountTestWorker(workerModule, { secretProtection: 'os-keyring' })
     await worker.request('delivery.updateSettings', { demoMode: true })
-    const on = await worker.request<AppSnapshot>('delivery.toggleFollow', { ticketKey: 'GH:CONTOH/layanan-sintetis#18' })
-    assert.equal(on.tickets.filter((t) => t.key === 'GH:contoh/layanan-sintetis#18').length, 1)
-    assert.equal(on.tickets.find((t) => t.key === 'GH:contoh/layanan-sintetis#18')?.follow, true)
-    const off = await worker.request<AppSnapshot>('delivery.toggleFollow', { ticketKey: 'GH:contoh/layanan-sintetis#18' })
-    assert.equal(off.tickets.find((t) => t.key === 'GH:contoh/layanan-sintetis#18')?.follow, false)
+    const on = await worker.request<AppSnapshot>('delivery.toggleFollow', { ticketKey: 'GH:EXAMPLE/synthetic-service#18' })
+    assert.equal(on.tickets.filter((t) => t.key === 'GH:example/synthetic-service#18').length, 1)
+    assert.equal(on.tickets.find((t) => t.key === 'GH:example/synthetic-service#18')?.follow, true)
+    const off = await worker.request<AppSnapshot>('delivery.toggleFollow', { ticketKey: 'GH:example/synthetic-service#18' })
+    assert.equal(off.tickets.find((t) => t.key === 'GH:example/synthetic-service#18')?.follow, false)
     await worker.deactivate()
   })
 
   test('regression: a mis-cased persisted GitHub link shows as chat link, removes by any-case key, and stays removed after restart', async () => {
     const link = {
-      id: 'link-gh-1', ticketKey: 'GH:CONTOH/layanan-sintetis#18', kind: 'bot', targetId: 'bot-1', targetName: 'Delivery',
+      id: 'link-gh-1', ticketKey: 'GH:EXAMPLE/synthetic-service#18', kind: 'bot', targetId: 'bot-1', targetName: 'Delivery',
       chatId: 'chat-uji', chatTitle: 'Uji', messageId: 'm-1', targetConfirmed: true, linkedAt: 1
     }
     const seeded = {
       ...createEmptyModeState(),
-      followedKeys: ['GH:CONTOH/layanan-sintetis#18'],
-      links: { 'GH:CONTOH/layanan-sintetis#18': [link] }
+      followedKeys: ['GH:EXAMPLE/synthetic-service#18'],
+      links: { 'GH:EXAMPLE/synthetic-service#18': [link] }
     }
     const first = await mountTestWorker(workerModule, { secretProtection: 'os-keyring', storage: { [LIVE_STORAGE_KEY]: seeded } })
     const shown = await first.request<AppSnapshot>('delivery.getState')
-    assert.equal(shown.links['GH:contoh/layanan-sintetis#18']?.[0]?.id, 'link-gh-1')
-    assert.equal(shown.links['GH:CONTOH/layanan-sintetis#18'], undefined)
+    assert.equal(shown.links['GH:example/synthetic-service#18']?.[0]?.id, 'link-gh-1')
+    assert.equal(shown.links['GH:EXAMPLE/synthetic-service#18'], undefined)
 
-    const removed = await first.request<AppSnapshot>('delivery.removeLink', { ticketKey: 'GH:CONTOH/layanan-sintetis#18', linkId: 'link-gh-1' })
-    assert.equal(removed.links['GH:contoh/layanan-sintetis#18'], undefined)
+    const removed = await first.request<AppSnapshot>('delivery.removeLink', { ticketKey: 'GH:EXAMPLE/synthetic-service#18', linkId: 'link-gh-1' })
+    assert.equal(removed.links['GH:example/synthetic-service#18'], undefined)
     const persisted = first.data().storage[LIVE_STORAGE_KEY]
     await first.deactivate()
 
     const second = await mountTestWorker(workerModule, { secretProtection: 'os-keyring', storage: { [LIVE_STORAGE_KEY]: persisted } })
     const afterRestart = await second.request<AppSnapshot>('delivery.getState')
-    assert.equal(afterRestart.links['GH:contoh/layanan-sintetis#18'], undefined)
+    assert.equal(afterRestart.links['GH:example/synthetic-service#18'], undefined)
     assert.deepEqual(second.refusals, [])
     await second.deactivate()
   })
 
-  test('enforces version v0.2.0, live/demo isolation, and statusBar updates', async () => {
+  test('enforces version v0.2.1, live/demo isolation, and statusBar updates', async () => {
     const worker = await mountTestWorker(workerModule, { secretProtection: 'os-keyring' })
 
     const liveSnap = await worker.request<AppSnapshot>('delivery.getState')
-    assert.equal(liveSnap.version, '0.2.0')
-    assert.equal(liveSnap.versionLabel, 'v0.2.0')
+    assert.equal(liveSnap.version, '0.2.1')
+    assert.equal(liveSnap.versionLabel, 'v0.2.1')
     assert.equal(liveSnap.mode, 'live')
     assert.equal(liveSnap.events.length, 0)
 
@@ -141,7 +141,7 @@ describe('worker integration', () => {
     assert.ok(toggleOut.includes('paused'))
 
     const statusOut = await worker.command<string>('delivery-desk.status')
-    assert.ok(statusOut.includes('v0.2.0'))
+    assert.ok(statusOut.includes('v0.2.1'))
 
     assert.deepEqual(worker.refusals, [])
     await worker.deactivate()

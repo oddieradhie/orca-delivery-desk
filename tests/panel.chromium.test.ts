@@ -131,8 +131,8 @@ function makeSnapshot(overrides: Partial<AppSnapshot> = {}): AppSnapshot {
     updatedAt: now
   }
   return {
-    version: '0.2.0',
-    versionLabel: 'v0.2.0',
+    version: '0.2.1',
+    versionLabel: 'v0.2.1',
     brand: 'Delivery Desk',
     mode: 'live',
     revision: 1,
@@ -478,8 +478,8 @@ window.__handlers['delivery.listBotChats'] = async function (input) {
       await click(page, '[data-action="compose-preview"]')
       await waitFor(page, 'Boolean(document.querySelector("[data-action=\\"send-confirm\\"]"))')
       const previewText = await page.evaluate<string>('document.getElementById("layer").innerText')
-      assert.ok(previewText.includes('Delivery → Home Chat (eksplisit)'))
-      assert.ok(!previewText.includes('Chat belum dipilih'))
+      assert.ok(previewText.includes('Delivery → Home Chat (explicit)'))
+      assert.ok(!previewText.includes('Chat not selected'))
 
       await click(page, '[data-action="back-compose"]')
       await waitFor(page, 'Boolean(document.querySelector(\'[data-action="compose-mode"][data-mode="agent"]\'))')
@@ -621,7 +621,7 @@ window.__handlers['delivery.sendToOrca'] = function (input, options) {
       assert.equal(call.signalAborted, false)
 
       await page.evaluate('window.__resolveSend()')
-      await waitFor(page, 'document.getElementById("layer").innerText.includes("Berhasil dikirim")')
+      await waitFor(page, 'document.getElementById("layer").innerText.includes("Sent successfully")')
       const resultText = await page.evaluate<string>('document.getElementById("layer").innerText')
       assert.ok(resultText.includes('Receipt messageId'))
       assert.ok(resultText.includes('msg-99'))
@@ -652,10 +652,10 @@ window.__handlers['delivery.sendToOrca'] = async function (input, options) {
       await click(timeoutPage, '[data-action="compose-preview"]')
       await waitFor(timeoutPage, 'Boolean(document.querySelector("[data-action=\\"send-confirm\\"]"))')
       await click(timeoutPage, '[data-action="send-confirm"]')
-      await waitFor(timeoutPage, 'document.getElementById("layer").innerText.includes("Hasil tidak pasti")')
+      await waitFor(timeoutPage, 'document.getElementById("layer").innerText.includes("Result uncertain")')
       const text = await timeoutPage.evaluate<string>('document.getElementById("layer").innerText')
-      assert.ok(text.includes('Hasil tidak pasti'))
-      assert.ok(text.includes('tidak ada pengiriman ulang otomatis'))
+      assert.ok(text.includes('Result uncertain'))
+      assert.ok(text.includes('There is no automatic resend'))
       assert.equal(await timeoutPage.evaluate<boolean>('document.querySelector(\'[data-action="send-confirm"]\') !== null'), false)
       await sleep(150)
       assert.equal(await timeoutPage.evaluate<number>('window.__sendCalls.length'), 1)
@@ -684,11 +684,11 @@ window.__handlers['delivery.sendToOrca'] = async function () {
       await click(page, '[data-action="compose-preview"]')
       await waitFor(page, 'Boolean(document.querySelector("[data-action=\\"send-confirm\\"]"))')
       await click(page, '[data-action="send-confirm"]')
-      await waitFor(page, 'document.getElementById("layer").innerText.includes("Terkirim (tanpa bukti ID)")')
+      await waitFor(page, 'document.getElementById("layer").innerText.includes("Sent (no ID proof)")')
       const text = await page.evaluate<string>('document.getElementById("layer").innerText')
-      assert.ok(text.includes('Terkirim (tanpa bukti ID)'))
-      assert.ok(text.includes('Bukti ID chat tujuan tidak dikembalikan oleh receipt CLI.'))
-      assert.ok(text.includes('Berhasil dikirim'))
+      assert.ok(text.includes('Sent (no ID proof)'))
+      assert.ok(text.includes('The CLI receipt did not return proof of the target chat ID.'))
+      assert.ok(text.includes('Sent successfully'))
     } finally {
       await page.close()
     }
@@ -714,13 +714,13 @@ window.__handlers['delivery.sendToOrca'] = async function () {
       await click(page, '[data-action="compose-preview"]')
       await waitFor(page, 'Boolean(document.querySelector("[data-action=\\"send-confirm\\"]"))')
       await click(page, '[data-action="send-confirm"]')
-      await waitFor(page, 'document.getElementById("layer").innerText.includes("Terkirim (tujuan belum terkonfirmasi)")')
+      await waitFor(page, 'document.getElementById("layer").innerText.includes("Sent (target not confirmed)")')
       const text = await page.evaluate<string>('document.getElementById("layer").innerText')
-      assert.ok(text.includes('Terkirim (tujuan belum terkonfirmasi)'))
+      assert.ok(text.includes('Sent (target not confirmed)'))
       assert.ok(text.includes('Receipt messageId:'))
       assert.ok(text.includes('msg-only'))
-      assert.ok(text.includes('Receipt membuktikan penerimaan, tetapi ID/alamat tujuan pada receipt tidak cocok dengan tujuan yang dipilih atau tidak disertakan.'))
-      assert.equal(text.includes('Terkirim (tanpa bukti ID)'), false)
+      assert.ok(text.includes('The receipt proves delivery, but the target ID or address on it does not match the selected target or is missing.'))
+      assert.equal(text.includes('Sent (no ID proof)'), false)
     } finally {
       await page.close()
     }
@@ -738,11 +738,11 @@ window.__handlers['delivery.sendToOrca'] = async function () {
       await click(confirmedPage, '[data-action="compose-preview"]')
       await waitFor(confirmedPage, 'Boolean(document.querySelector("[data-action=\\"send-confirm\\"]"))')
       await click(confirmedPage, '[data-action="send-confirm"]')
-      await waitFor(confirmedPage, 'document.getElementById("layer").innerText.includes("Terkirim & tujuan terkonfirmasi")')
+      await waitFor(confirmedPage, 'document.getElementById("layer").innerText.includes("Sent and target confirmed")')
       const text = await confirmedPage.evaluate<string>('document.getElementById("layer").innerText')
-      assert.ok(text.includes('Terkirim & tujuan terkonfirmasi'))
+      assert.ok(text.includes('Sent and target confirmed'))
       assert.ok(text.includes('msg-confirmed'))
-      assert.equal(text.includes('belum terkonfirmasi'), false)
+      assert.equal(text.includes('not confirmed'), false)
     } finally {
       await confirmedPage.close()
     }
@@ -863,7 +863,7 @@ window.__handlers['delivery.sendToOrca'] = async function (input, options) {
     )
   }
 
-  // Pilih tujuan from the links drawer through to the preview, choosing the existing chat.
+  // Select target from the links drawer through to the preview, choosing the existing chat.
   async function chooseLinkedTargetAndPreview(page: PageHandle): Promise<void> {
     await click(page, '#layer [data-action="open-compose"]')
     await waitFor(page, 'document.querySelectorAll("#composeBot option").length > 1')
@@ -900,7 +900,7 @@ window.__handlers['delivery.sendToOrca'] = async function (input) {
 };
 `
 
-  test('links drawer and Pilih tujuan stay on ticket A when polling inserts B first and A later disappears', async () => {
+  test('links drawer and Select target stay on ticket A when polling inserts B first and A later disappears', async () => {
     const snapshotA = makeSnapshot({ links: { 'DEMO-101': [LINK_A] } })
     const eventA = snapshotA.events[0]
     const ticketA = snapshotA.tickets[0]
@@ -926,7 +926,7 @@ window.__handlers['delivery.sendToOrca'] = async function (input) {
       assert.ok(layerText.includes('DEMO-101 · Ekspor CSV'), 'links drawer stays on ticket A')
       assert.equal(layerText.includes('Tiket B'), false)
 
-      // A disappears from the snapshot. Pilih tujuan must keep A, not fall back to B.
+      // A disappears from the snapshot. Select target must keep A, not fall back to B.
       await emitSnapshot(page, makeSnapshot({ revision: 3, unreadCount: 2, events: [eventB], tickets: [ticketB], links: {} }))
       await waitFor(page, 'document.querySelector(".list") && !document.querySelector(".list").innerText.includes("Komentar baru")')
 
@@ -947,7 +947,7 @@ window.__handlers['delivery.sendToOrca'] = async function (input) {
     }
   })
 
-  test('remove-link keeps the links drawer and the next Pilih tujuan on ticket A after polling inserts B first', async () => {
+  test('remove-link keeps the links drawer and the next Select target on ticket A after polling inserts B first', async () => {
     const scenario = `${LINKS_SCENARIO}
 window.__handlers['delivery.removeLink'] = async function () {
   window.__snapshot = Object.assign({}, window.__snapshot, { links: {} });
@@ -975,7 +975,7 @@ window.__handlers['delivery.removeLink'] = async function () {
       await waitFor(page, 'document.querySelector(".list") && document.querySelector(".list").innerText.includes("Aktivitas B baru")')
 
       await click(page, '#layer [data-action="remove-link"]')
-      await waitFor(page, 'document.getElementById("layer").innerText.includes("Belum ada chat terkait")')
+      await waitFor(page, 'document.getElementById("layer").innerText.includes("No related chat yet")')
       const layerText = await page.evaluate<string>('document.getElementById("layer").innerText')
       assert.ok(layerText.includes('DEMO-101 · Ekspor CSV'), 'links drawer after remove-link stays on ticket A')
       assert.equal(layerText.includes('Tiket B'), false)
@@ -997,7 +997,7 @@ window.__handlers['delivery.removeLink'] = async function () {
     }
   })
 
-  test('Chat terkait opened from the send result stays on ticket A and Pilih tujuan keeps A after polling inserts B first', async () => {
+  test('Related chat opened from the send result stays on ticket A and Select target keeps A after polling inserts B first', async () => {
     const scenario = `
 window.__sendCalls = [];
 window.__handlers['delivery.listDestinations'] = async function () { return ${JSON.stringify(DESTINATIONS)}; };
@@ -1050,11 +1050,11 @@ window.__handlers['delivery.sendToOrca'] = async function (input) {
       )
       await waitFor(page, 'document.querySelector(".list") && document.querySelector(".list").innerText.includes("Aktivitas B baru")')
 
-      // Chat terkait from the result drawer must show A's link and A's ticket.
+      // Related chat from the result drawer must show A's link and A's ticket.
       await click(page, '#layer [data-action="open-links"]')
       await waitFor(page, 'document.getElementById("layer").innerText.includes("Topik hasil kirim")')
       const linksText = await page.evaluate<string>('document.getElementById("layer").innerText')
-      assert.ok(linksText.includes('DEMO-101 · Ekspor CSV'), 'Chat terkait from result shows ticket A')
+      assert.ok(linksText.includes('DEMO-101 · Ekspor CSV'), 'Related chat from result shows ticket A')
       assert.equal(linksText.includes('Tiket B'), false)
 
       await chooseLinkedTargetAndPreview(page)
@@ -1074,7 +1074,7 @@ window.__handlers['delivery.sendToOrca'] = async function (input) {
     }
   })
 
-  test('preview shows clear no-sender-identity warning and Salin prompt fallback for impacted modes', async () => {
+  test('preview shows clear no-sender-identity warning and Copy prompt fallback for impacted modes', async () => {
     const blockedDestinations = {
       ...DESTINATIONS,
       capabilities: { ...DESTINATIONS.capabilities, hasSenderIdentity: false, notes: [] }
@@ -1091,7 +1091,7 @@ window.__handlers['delivery.sendToOrca'] = async function (input) {
     ok: false,
     status: 'unsupported',
     copyPrompt: 'DEMO-101\\n\\nPesan',
-    reason: 'Worker Orca ini tidak memiliki identitas pengirim; no_active_sender_terminal untuk semua mode. Gunakan Salin prompt.'
+    reason: 'This Orca worker has no sender identity; no_active_sender_terminal for every mode. Use Copy prompt.'
   };
 };
 `
@@ -1100,7 +1100,7 @@ window.__handlers['delivery.sendToOrca'] = async function (input) {
       await openComposeReady(page)
       const composeText = await page.evaluate<string>('document.getElementById("layer").innerText')
       assert.ok(composeText.includes('no_active_sender_terminal'))
-      assert.ok(composeText.includes('tidak memiliki identitas pengirim'))
+      assert.ok(composeText.includes('has no sender identity'))
       await selectValue(page, 'composeBot', 'Delivery')
       await waitFor(page, 'document.querySelectorAll("#composeChat option").length >= 2')
       await selectValue(page, 'composeChat', 'chat-active')
@@ -1111,13 +1111,13 @@ window.__handlers['delivery.sendToOrca'] = async function (input) {
       assert.ok(previewText.includes('no_active_sender_terminal'))
       assert.ok(previewText.includes('orca agent send'))
       assert.ok(previewText.includes('argv'))
-      assert.ok(previewText.includes('Salin prompt'))
+      assert.ok(previewText.includes('Copy prompt'))
       assert.equal(await page.evaluate<boolean>('Boolean(document.querySelector(\'[data-action="copy-preview"]\'))'), true)
       await click(page, '[data-action="send-confirm"]')
-      await waitFor(page, 'document.getElementById("layer").innerText.includes("Tidak didukung runtime")')
+      await waitFor(page, 'document.getElementById("layer").innerText.includes("Not supported by runtime")')
       const resultText = await page.evaluate<string>('document.getElementById("layer").innerText')
-      assert.ok(resultText.includes('Tidak didukung runtime'))
-      assert.ok(resultText.includes('Salin prompt'))
+      assert.ok(resultText.includes('Not supported by runtime'))
+      assert.ok(resultText.includes('Copy prompt'))
       assert.equal(await page.evaluate<number>('window.__sendCalls.length'), 1)
     } finally {
       await page.close()
@@ -1130,7 +1130,7 @@ window.__handlers['delivery.sendToOrca'] = async function (input) {
       repo: '', timestamp: now, unread: true, correlation: { status: 'cocok', reason: 'Tercatat langsung.', matchedBy: ['key'] }
     }) as unknown as AppSnapshot['events'][number]
     const page = await openPage(makeSnapshot({
-      events: [ev('e-jira', 'jira', 'JIRA:SYN-7', 'Catatan Jira'), ev('e-linear', 'linear', 'LINEAR:ENG-42', 'Catatan Linear'), ev('e-gh', 'github', 'GH:contoh/layanan-sintetis#18', 'Catatan GitHub')],
+      events: [ev('e-jira', 'jira', 'JIRA:SYN-7', 'Catatan Jira'), ev('e-linear', 'linear', 'LINEAR:ENG-42', 'Catatan Linear'), ev('e-gh', 'github', 'GH:example/synthetic-service#18', 'Catatan GitHub')],
       tickets: [],
       unreadCount: 3
     }))
@@ -1142,7 +1142,7 @@ window.__handlers['delivery.sendToOrca'] = async function (input) {
     await click(page, '[data-action="open-filters"]')
     await waitFor(page, 'Boolean(document.querySelector(\'[data-action="set-filter"][data-filter="GitHub Issues"]\'))')
     await click(page, '[data-action="set-filter"][data-filter="GitHub Issues"]')
-    await waitFor(page, 'document.querySelectorAll("#items .item").length === 1 && document.querySelector("#items .item").textContent.includes("GH:contoh/layanan-sintetis#18")')
+    await waitFor(page, 'document.querySelectorAll("#items .item").length === 1 && document.querySelector("#items .item").textContent.includes("GH:example/synthetic-service#18")')
 
     await click(page, '[data-action="open-filters"]')
     await waitFor(page, 'Boolean(document.querySelector(\'[data-action="set-filter"][data-filter="Linear"]\'))')
@@ -1167,7 +1167,7 @@ window.__handlers['delivery.sendToOrca'] = async function (input) {
       'Array.from(document.querySelectorAll("[data-secret-input]")).map(function (el) { return el.getAttribute("data-secret-input"); }).join(",")'
     )
     for (const id of ['jira', 'linear', 'github']) assert.ok(fields.includes(id), `missing secret field ${id}`)
-    assert.equal(await page.evaluate<boolean>('document.body.textContent.includes("tersimpan terenkripsi")'), true)
+    assert.equal(await page.evaluate<boolean>('document.body.textContent.includes("saved encrypted in the OS keyring")'), true)
 
     await page.evaluate(`(() => {
       const el = document.querySelector('[data-secret-input="github"]');

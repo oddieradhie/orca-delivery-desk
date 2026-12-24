@@ -3,8 +3,8 @@
   "manifestVersion": 2,
   "id": "delivery-desk",
   "name": "Delivery Desk",
-  "version": "0.2.0",
-  "description": "Inbox pemantauan read-only untuk tiket Kerjan, Jira Cloud, Linear, GitHub Issues, merge request GitLab, dan build Jenkins, dengan korelasi otomatis serta pengiriman manual ke Orca.",
+  "version": "0.2.1",
+  "description": "Read-only monitoring inbox for Kerjan tickets, Jira Cloud, Linear, GitHub Issues, GitLab merge requests, and Jenkins builds, with automatic correlation and manual sending to Orca.",
   "author": {
     "name": "oddieradhie"
   },
@@ -47,200 +47,200 @@
         "text": "0",
         "icon": "bell",
         "tone": "neutral",
-        "tooltip": "Delivery Desk v0.2.0: tidak ada aktivitas belum dibaca",
+        "tooltip": "Delivery Desk v0.2.1: no unread activity",
         "command": "delivery-desk.refresh"
       }
     ],
     "commands": [
       {
         "id": "delivery-desk.refresh",
-        "title": "Delivery Desk: Periksa sekarang",
+        "title": "Delivery Desk: Check now",
         "when": "global"
       },
       {
         "id": "delivery-desk.togglePause",
-        "title": "Delivery Desk: Jeda atau lanjutkan polling",
+        "title": "Delivery Desk: Pause or resume polling",
         "when": "global"
       },
       {
         "id": "delivery-desk.status",
-        "title": "Delivery Desk: Ringkasan status",
+        "title": "Delivery Desk: Status summary",
         "when": "global"
       }
     ],
     "settings": [
       {
         "key": "pollIntervalSec",
-        "title": "Interval polling (detik)",
-        "description": "Frekuensi worker memeriksa sumber data (30, 60, atau 180 detik).",
+        "title": "Polling interval (seconds)",
+        "description": "How often the worker checks the data sources (30, 60, or 180 seconds).",
         "type": "integer",
         "default": 60,
         "enum": [30, 60, 180],
-        "enumLabels": ["30 detik", "60 detik", "3 menit"]
+        "enumLabels": ["30 seconds", "60 seconds", "3 minutes"]
       },
       {
         "key": "demoMode",
-        "title": "Mode demo sintetis",
-        "description": "Gunakan dataset contoh sintetis yang terpisah penuh dari data nyata.",
+        "title": "Synthetic demo mode",
+        "description": "Use a sample synthetic dataset that is fully separate from real data.",
         "type": "boolean",
         "default": false
       },
       {
         "key": "allowLocalHttp",
-        "title": "Izinkan HTTP lokal",
-        "description": "Izinkan endpoint http:// khusus alamat loopback (localhost / 127.0.0.1 / [::1]) untuk pengujian lokal.",
+        "title": "Allow local HTTP",
+        "description": "Allow http:// endpoints for loopback addresses only (localhost / 127.0.0.1 / [::1]) for local testing.",
         "type": "boolean",
         "default": false
       },
       {
         "key": "desktopNotifications",
-        "title": "Notifikasi desktop",
-        "description": "Tampilkan notifikasi OS selain notifikasi dalam panel untuk aktivitas baru setelah baseline.",
+        "title": "Desktop notifications",
+        "description": "Show OS notifications, in addition to in-panel notifications, for new activity after the baseline.",
         "type": "boolean",
         "default": false
       },
       {
         "key": "fetchBuildLogs",
-        "title": "Ambil cuplikan log gagal (tersamarkan)",
-        "description": "Opsional membaca ekor log build Jenkins yang gagal/tidak stabil secara terbatas dan menyamarkan kredensial.",
+        "title": "Fetch failed build log excerpts (redacted)",
+        "description": "Optionally read a limited tail of failed or unstable Jenkins build logs and redact credentials.",
         "type": "boolean",
         "default": false
       },
       {
         "key": "kerjanEnabled",
-        "title": "Aktifkan Kerjan MCP",
-        "description": "Aktifkan polling read-only ke endpoint MCP Kerjan (list_tickets & get_ticket).",
+        "title": "Enable Kerjan MCP",
+        "description": "Enable read-only polling of the Kerjan MCP endpoint (list_tickets and get_ticket).",
         "type": "boolean",
         "default": false
       },
       {
         "key": "kerjanUrl",
-        "title": "URL endpoint Kerjan MCP",
-        "description": "Alamat HTTPS endpoint Streamable HTTP MCP Kerjan (tanpa kredensial di URL).",
+        "title": "Kerjan MCP endpoint URL",
+        "description": "HTTPS address of the Kerjan MCP Streamable HTTP endpoint (no credentials in the URL).",
         "type": "string",
         "default": "",
         "placeholder": "https://kerjan.example.invalid/mcp"
       },
       {
         "key": "kerjanProject",
-        "title": "Scope project Kerjan",
-        "description": "Opsional kode atau nama project untuk membatasi daftar tiket.",
+        "title": "Kerjan project scope",
+        "description": "Optional project code or name to limit the ticket list.",
         "type": "string",
         "default": "",
         "placeholder": "DEMO"
       },
       {
         "key": "gitlabEnabled",
-        "title": "Aktifkan GitLab",
-        "description": "Aktifkan polling read-only ke GitLab.com atau self-managed (MR, notes, status review).",
+        "title": "Enable GitLab",
+        "description": "Enable read-only polling of GitLab.com or a self-managed instance (MRs, notes, review status).",
         "type": "boolean",
         "default": false
       },
       {
         "key": "gitlabUrl",
-        "title": "URL dasar GitLab",
-        "description": "Gunakan https://gitlab.com atau alamat instance self-managed HTTPS Anda.",
+        "title": "GitLab base URL",
+        "description": "Use https://gitlab.com or the HTTPS address of your self-managed instance.",
         "type": "string",
         "default": "https://gitlab.com",
         "placeholder": "https://gitlab.com"
       },
       {
         "key": "gitlabProjects",
-        "title": "Scope project GitLab",
-        "description": "Daftar path atau ID project dipisahkan koma (mis. grup/proyek-api, grup/aplikasi-web).",
+        "title": "GitLab project scope",
+        "description": "Comma-separated list of project paths or IDs (for example group/api-project, group/web-app).",
         "type": "string",
         "default": "",
-        "placeholder": "grup/proyek-api"
+        "placeholder": "group/api-project"
       },
       {
         "key": "jenkinsEnabled",
-        "title": "Aktifkan Jenkins",
-        "description": "Aktifkan polling read-only ke Jenkins Remote API termasuk multibranch job.",
+        "title": "Enable Jenkins",
+        "description": "Enable read-only polling of the Jenkins Remote API, including multibranch jobs.",
         "type": "boolean",
         "default": false
       },
       {
         "key": "jenkinsUrl",
-        "title": "URL dasar Jenkins",
-        "description": "Alamat HTTPS server Jenkins Anda (tanpa username/token di URL).",
+        "title": "Jenkins base URL",
+        "description": "HTTPS address of your Jenkins server (no username or token in the URL).",
         "type": "string",
         "default": "",
         "placeholder": "https://jenkins.example.invalid"
       },
       {
         "key": "jenkinsJobs",
-        "title": "Scope job Jenkins",
-        "description": "Daftar path job atau folder multibranch dipisahkan koma (mis. tim/layanan-api).",
+        "title": "Jenkins job scope",
+        "description": "Comma-separated list of job paths or multibranch folders (for example team/api-service).",
         "type": "string",
         "default": "",
-        "placeholder": "tim/layanan-api"
+        "placeholder": "team/api-service"
       },
       {
         "key": "jenkinsUsername",
-        "title": "Username Jenkins (opsional)",
-        "description": "Nama pengguna untuk autentikasi Basic bersama API token yang disimpan di Orca secrets.",
+        "title": "Jenkins username (optional)",
+        "description": "Username for Basic authentication, used together with the API token saved in Orca secrets.",
         "type": "string",
         "default": ""
       },
       {
         "key": "jiraEnabled",
-        "title": "Aktifkan Jira Cloud",
-        "description": "Aktifkan polling read-only ke Jira Cloud (*.atlassian.net) melalui endpoint pencarian JQL.",
+        "title": "Enable Jira Cloud",
+        "description": "Enable read-only polling of Jira Cloud (*.atlassian.net) through the JQL search endpoint.",
         "type": "boolean",
         "default": false
       },
       {
         "key": "jiraUrl",
-        "title": "URL Jira Cloud",
-        "description": "Alamat HTTPS situs Jira Cloud Anda (tanpa kredensial di URL). Jira Data Center belum didukung.",
+        "title": "Jira Cloud URL",
+        "description": "HTTPS address of your Jira Cloud site (no credentials in the URL). Jira Data Center is not supported yet.",
         "type": "string",
         "default": "",
         "placeholder": "https://nama-situs.example.invalid"
       },
       {
         "key": "jiraEmail",
-        "title": "Email akun pembaca Jira",
-        "description": "Email akun layanan untuk autentikasi Basic bersama API token yang disimpan di Orca secrets.",
+        "title": "Jira reader account email",
+        "description": "Service account email for Basic authentication, used together with the API token saved in Orca secrets.",
         "type": "string",
         "default": ""
       },
       {
         "key": "jiraProjects",
-        "title": "Scope proyek Jira",
-        "description": "Kunci proyek dipisahkan koma (maks. 10), mis. SYN, LAY. Wajib diisi agar pencarian terbatas.",
+        "title": "Jira project scope",
+        "description": "Comma-separated project keys (10 at most), for example SYN, LAY. Required so the search is limited.",
         "type": "string",
         "default": "",
         "placeholder": "SYN, LAY"
       },
       {
         "key": "linearEnabled",
-        "title": "Aktifkan Linear",
-        "description": "Aktifkan polling read-only ke Linear GraphQL API.",
+        "title": "Enable Linear",
+        "description": "Enable read-only polling of the Linear GraphQL API.",
         "type": "boolean",
         "default": false
       },
       {
         "key": "linearTeams",
-        "title": "Scope tim Linear",
-        "description": "Kunci tim dipisahkan koma (maks. 5), mis. ENG, PRD. Wajib diisi.",
+        "title": "Linear team scope",
+        "description": "Comma-separated team keys (5 at most), for example ENG, PRD. Required.",
         "type": "string",
         "default": "",
         "placeholder": "ENG, PRD"
       },
       {
         "key": "githubEnabled",
-        "title": "Aktifkan GitHub Issues",
-        "description": "Aktifkan polling read-only ke issue GitHub (pull request diabaikan).",
+        "title": "Enable GitHub Issues",
+        "description": "Enable read-only polling of GitHub issues (pull requests are ignored).",
         "type": "boolean",
         "default": false
       },
       {
         "key": "githubRepos",
-        "title": "Scope repo GitHub",
-        "description": "Repo dalam format owner/repo, dipisahkan koma (maks. 5). Wajib diisi.",
+        "title": "GitHub repo scope",
+        "description": "Repos in owner/repo format, comma-separated (5 at most). Required.",
         "type": "string",
         "default": "",
-        "placeholder": "contoh/layanan-sintetis"
+        "placeholder": "example/synthetic-service"
       }
     ]
   }

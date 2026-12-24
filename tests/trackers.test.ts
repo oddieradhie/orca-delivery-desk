@@ -16,7 +16,7 @@ describe('tracker ticket keys', () => {
   test('namespaces Jira, Linear and GitHub keys so plain Kerjan-shaped keys cannot collide', () => {
     assert.equal(jiraTicketKey(' syn-7 '), 'JIRA:SYN-7')
     assert.equal(linearTicketKey('eng-42'), 'LINEAR:ENG-42')
-    assert.equal(githubTicketKey('Contoh/Layanan-Sintetis', 18), 'GH:contoh/layanan-sintetis#18')
+    assert.equal(githubTicketKey('Example/Synthetic-Service', 18), 'GH:example/synthetic-service#18')
     assert.equal(providerOfTicketKey('JIRA:SYN-7'), 'jira')
     assert.equal(providerOfTicketKey('LINEAR:ENG-42'), 'linear')
     assert.equal(providerOfTicketKey('GH:contoh/layanan#18'), 'github')
@@ -38,7 +38,7 @@ describe('tracker configuration validators', () => {
   test('Linear and GitHub reject empty scopes', () => {
     assert.equal(validateLinearConfig(base({ linearTeams: 'ENG' }), true).ok, true)
     assert.equal(validateLinearConfig(base({ linearTeams: '' }), true).ok, false)
-    assert.equal(validateGitHubConfig(base({ githubRepos: 'contoh/layanan-sintetis' }), true).ok, true)
+    assert.equal(validateGitHubConfig(base({ githubRepos: 'example/synthetic-service' }), true).ok, true)
     assert.equal(validateGitHubConfig(base({ githubRepos: 'bukan-repo' }), true).ok, false)
   })
 
@@ -65,7 +65,7 @@ describe('shared helpers', () => {
 
 describe('GitHub Issues fetch', () => {
   test('skips pull requests and drops comments that belong to them', async () => {
-    const issueUrl = (n: number) => `https://api.github.com/repos/contoh/layanan-sintetis/issues/${n}`
+    const issueUrl = (n: number) => `https://api.github.com/repos/example/synthetic-service/issues/${n}`
     const fetchImpl = (async (input: RequestInfo | URL) => {
       const url = String(input)
       const body = url.includes('/issues/comments')
@@ -74,20 +74,20 @@ describe('GitHub Issues fetch', () => {
             { id: 902, issue_url: issueUrl(19), body: 'Komentar PR', updated_at: new Date().toISOString(), user: { login: 'pembaca' } }
           ]
         : [
-            { id: 1018, number: 18, title: 'Issue sintetis', state: 'open', html_url: 'https://github.example.invalid/contoh/layanan-sintetis/issues/18', updated_at: new Date().toISOString(), user: { login: 'pembaca' } },
-            { id: 1019, number: 19, title: 'PR sintetis', state: 'open', pull_request: {}, html_url: 'https://github.example.invalid/contoh/layanan-sintetis/pull/19', updated_at: new Date().toISOString(), user: { login: 'pembaca' } }
+            { id: 1018, number: 18, title: 'Issue sintetis', state: 'open', html_url: 'https://github.example.invalid/example/synthetic-service/issues/18', updated_at: new Date().toISOString(), user: { login: 'pembaca' } },
+            { id: 1019, number: 19, title: 'PR sintetis', state: 'open', pull_request: {}, html_url: 'https://github.example.invalid/example/synthetic-service/pull/19', updated_at: new Date().toISOString(), user: { login: 'pembaca' } }
           ]
       return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
     }) as typeof fetch
 
     const result = await fetchGitHub({
-      settings: base({ githubEnabled: true, githubRepos: 'contoh/layanan-sintetis' }),
+      settings: base({ githubEnabled: true, githubRepos: 'example/synthetic-service' }),
       token: 'token-sintetis-uji',
       fetchImpl
     })
-    assert.deepEqual(result.tickets.map((t) => t.key), ['GH:contoh/layanan-sintetis#18'])
-    assert.ok(result.events.every((e) => e.ticketKey !== 'GH:contoh/layanan-sintetis#19'))
-    assert.ok(result.events.some((e) => e.ticketKey === 'GH:contoh/layanan-sintetis#18'))
+    assert.deepEqual(result.tickets.map((t) => t.key), ['GH:example/synthetic-service#18'])
+    assert.ok(result.events.every((e) => e.ticketKey !== 'GH:example/synthetic-service#19'))
+    assert.ok(result.events.some((e) => e.ticketKey === 'GH:example/synthetic-service#18'))
   })
 })
 
@@ -245,13 +245,13 @@ describe('Linear fetch rate limits and errors', () => {
 describe('GitHub scope validation and comment paging', () => {
   test('rejects dot segments and malformed owner/repo entries before any request', () => {
     for (const bad of ['contoh/.', 'contoh/..', '../layanan', 'contoh/a/b', 'contoh/layanan dua']) {
-      assert.equal(validateGitHubConfig(base({ githubRepos: `contoh/layanan-sintetis, ${bad}` }), true).ok, false, bad)
+      assert.equal(validateGitHubConfig(base({ githubRepos: `example/synthetic-service, ${bad}` }), true).ok, false, bad)
     }
     assert.equal(validateGitHubConfig(base({ githubRepos: 'contoh/layanan.sintetis' }), true).ok, true)
   })
 
   test('a full first page of comments on other issues does not hide comments on the next page', async () => {
-    const issueUrl = (n: number) => `https://api.github.com/repos/contoh/layanan-sintetis/issues/${n}`
+    const issueUrl = (n: number) => `https://api.github.com/repos/example/synthetic-service/issues/${n}`
     const fetchImpl = (async (input: RequestInfo | URL) => {
       const url = new URL(String(input))
       const page = Number(url.searchParams.get('page') ?? '1')
@@ -269,12 +269,12 @@ describe('GitHub scope validation and comment paging', () => {
         : [])
     }) as typeof fetch
     const result = await fetchGitHub({
-      settings: base({ githubEnabled: true, githubRepos: 'contoh/layanan-sintetis' }),
+      settings: base({ githubEnabled: true, githubRepos: 'example/synthetic-service' }),
       token: 'token-sintetis-uji',
       fetchImpl
     })
-    assert.ok(result.events.some((e) => e.id === 'github:comment:contoh/layanan-sintetis:3001'))
-    assert.ok(result.events.every((e) => e.ticketKey !== 'GH:contoh/layanan-sintetis#99'))
+    assert.ok(result.events.some((e) => e.id === 'github:comment:example/synthetic-service:3001'))
+    assert.ok(result.events.every((e) => e.ticketKey !== 'GH:example/synthetic-service#99'))
   })
 })
 
@@ -311,10 +311,10 @@ describe('correlation of plain keys through the native index', () => {
 
 describe('canonical GitHub ticket keys', () => {
   test('mis-cased GitHub keys normalise to one canonical key without changing the number', () => {
-    assert.equal(canonicalTicketKey('GH:Contoh/Layanan-Sintetis#18'), 'GH:contoh/layanan-sintetis#18')
+    assert.equal(canonicalTicketKey('GH:Example/Synthetic-Service#18'), 'GH:example/synthetic-service#18')
     assert.equal(canonicalTicketKey('jira:syn-7'), 'JIRA:SYN-7')
     assert.equal(canonicalTicketKey(' abc-12 '), 'ABC-12')
-    assert.equal(githubTicketKey('Contoh/Layanan-Sintetis', 18), canonicalTicketKey('GH:CONTOH/layanan-sintetis#18'))
+    assert.equal(githubTicketKey('Example/Synthetic-Service', 18), canonicalTicketKey('GH:EXAMPLE/synthetic-service#18'))
   })
 })
 
@@ -326,16 +326,16 @@ describe('persisted tracker keys migrate to canonical form without losing links'
       messageId: `m-${id}`, targetConfirmed: true, linkedAt: 1
     })
     const state = normalizeLoadedState({
-      followedKeys: ['GH:CONTOH/layanan-sintetis#18', 'GH:contoh/layanan-sintetis#18', 'jira:syn-7'],
+      followedKeys: ['GH:EXAMPLE/synthetic-service#18', 'GH:example/synthetic-service#18', 'jira:syn-7'],
       links: {
-        'GH:CONTOH/layanan-sintetis#18': [link('a', 'GH:CONTOH/layanan-sintetis#18')],
-        'GH:contoh/layanan-sintetis#18': [link('b', 'GH:contoh/layanan-sintetis#18')]
+        'GH:EXAMPLE/synthetic-service#18': [link('a', 'GH:EXAMPLE/synthetic-service#18')],
+        'GH:example/synthetic-service#18': [link('b', 'GH:example/synthetic-service#18')]
       }
     } as never)
-    assert.deepEqual(state.followedKeys.sort(), ['GH:contoh/layanan-sintetis#18', 'JIRA:SYN-7'])
-    const merged = state.links['GH:contoh/layanan-sintetis#18']
+    assert.deepEqual(state.followedKeys.sort(), ['GH:example/synthetic-service#18', 'JIRA:SYN-7'])
+    const merged = state.links['GH:example/synthetic-service#18']
     assert.deepEqual(merged.map((l) => l.id).sort(), ['a', 'b'])
-    assert.ok(merged.every((l) => l.ticketKey === 'GH:contoh/layanan-sintetis#18'))
+    assert.ok(merged.every((l) => l.ticketKey === 'GH:example/synthetic-service#18'))
     assert.equal(Object.keys(state.links).length, 1)
   })
 })

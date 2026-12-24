@@ -150,7 +150,7 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
       repo: 'layanan-laporan',
       timestamp: now - 2 * MINUTE,
       unread: true,
-      correlation: { status: 'cocok', reason: 'Data demo sintetis.', matchedBy: ['key'] }
+      correlation: { status: 'cocok', reason: 'Synthetic demo data.', matchedBy: ['key'] }
     },
     {
       id: 'demo:jenkins:layanan-laporan:118',
@@ -231,7 +231,7 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
       repo: 'aplikasi-web',
       timestamp: now - 48 * MINUTE,
       unread: false,
-      correlation: { status: 'cocok', reason: 'Data demo sintetis.', matchedBy: ['key'] }
+      correlation: { status: 'cocok', reason: 'Synthetic demo data.', matchedBy: ['key'] }
     }
   ]
 
@@ -260,14 +260,14 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
       updatedAt: now - 14 * MINUTE
     },
     {
-      key: 'GH:contoh/layanan-sintetis#18',
+      key: 'GH:example/synthetic-service#18',
       title: 'Upload file size limit',
       state: 'Open',
       tone: 'blue',
-      repo: 'contoh/layanan-sintetis',
-      url: 'https://github.example.invalid/contoh/layanan-sintetis/issues/18',
+      repo: 'example/synthetic-service',
+      url: 'https://github.example.invalid/example/synthetic-service/issues/18',
       follow: false,
-      correlation: { status: 'cocok', reason: 'Tercatat langsung pada issue GitHub.', matchedBy: ['key'] },
+      correlation: { status: 'cocok', reason: 'Recorded directly on the GitHub issue.', matchedBy: ['key'] },
       updatedAt: now - 20 * MINUTE
     }
   ]
@@ -304,21 +304,21 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
       correlation: { status: 'cocok', reason: 'Recorded directly on the Linear ticket.', matchedBy: ['key'] }
     },
     {
-      id: 'demo:github:contoh/layanan-sintetis#18:opened',
+      id: 'demo:github:example/synthetic-service#18:opened',
       provider: 'github',
-      ticketKey: 'GH:contoh/layanan-sintetis#18',
+      ticketKey: 'GH:example/synthetic-service#18',
       kind: 'ticket',
       title: 'Issue updated',
       author: 'sample-user',
-      subtitle: 'contoh/layanan-sintetis · #18',
+      subtitle: 'example/synthetic-service · #18',
       body: 'Upload file size limit',
-      url: 'https://github.example.invalid/contoh/layanan-sintetis/issues/18',
-      repo: 'contoh/layanan-sintetis',
+      url: 'https://github.example.invalid/example/synthetic-service/issues/18',
+      repo: 'example/synthetic-service',
       stateLabel: 'Open',
       stateTone: 'blue',
       timestamp: now - 20 * MINUTE,
       unread: false,
-      correlation: { status: 'cocok', reason: 'Tercatat langsung pada issue GitHub.', matchedBy: ['key'] }
+      correlation: { status: 'cocok', reason: 'Recorded directly on the GitHub issue.', matchedBy: ['key'] }
     }
   ]
 
@@ -366,7 +366,7 @@ export function createDemoFollowUpEvent(seq: number, now = Date.now()): Activity
       repo: 'layanan-laporan',
       timestamp: now,
       unread: true,
-      correlation: { status: 'cocok', reason: 'Data demo sintetis.', matchedBy: ['key'] }
+      correlation: { status: 'cocok', reason: 'Synthetic demo data.', matchedBy: ['key'] }
     }
   }
   if (seq === 1) {
@@ -388,7 +388,7 @@ export function createDemoFollowUpEvent(seq: number, now = Date.now()): Activity
       stateTone: 'green',
       timestamp: now,
       unread: true,
-      correlation: { status: 'cocok', reason: 'Data demo sintetis.', matchedBy: ['key', 'repo'] }
+      correlation: { status: 'cocok', reason: 'Synthetic demo data.', matchedBy: ['key', 'repo'] }
     }
   }
   return null

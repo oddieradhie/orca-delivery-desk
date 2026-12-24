@@ -47,36 +47,36 @@
     '<path fill="#fca326" d="m1 12 11 10-10-7zm22 0L12 22l10-7z"/></svg>';
 
   const CORR_META = {
-    cocok: { label: 'Cocok', cls: 'green' },
-    tidak_cocok: { label: 'Tidak cocok', cls: 'red' },
-    ambigu: { label: 'Ambigu', cls: 'amber' },
-    belum_terhubung: { label: 'Belum terhubung', cls: 'gray' }
+    cocok: { label: 'Match', cls: 'green' },
+    tidak_cocok: { label: 'Mismatch', cls: 'red' },
+    ambigu: { label: 'Ambiguous', cls: 'amber' },
+    belum_terhubung: { label: 'Not linked', cls: 'gray' }
   };
 
   const HEALTH_META = {
-    ok: { label: 'Terhubung', dot: '', cls: 'green' },
-    ready: { label: 'Siap dicek', dot: 'info', cls: 'blue' },
-    polling: { label: 'Memeriksa', dot: 'info', cls: 'blue' },
+    ok: { label: 'Connected', dot: '', cls: 'green' },
+    ready: { label: 'Ready to check', dot: 'info', cls: 'blue' },
+    polling: { label: 'Checking', dot: 'info', cls: 'blue' },
     demo: { label: 'Demo', dot: '', cls: 'green' },
     backoff: { label: 'Backoff', dot: 'warn', cls: 'amber' },
-    error: { label: 'Gangguan', dot: 'bad', cls: 'red' },
-    unconfigured: { label: 'Belum lengkap', dot: 'warn', cls: 'amber' },
-    disabled: { label: 'Nonaktif', dot: 'off', cls: 'gray' }
+    error: { label: 'Problem', dot: 'bad', cls: 'red' },
+    unconfigured: { label: 'Incomplete', dot: 'warn', cls: 'amber' },
+    disabled: { label: 'Disabled', dot: 'off', cls: 'gray' }
   };
 
   const INSTRUCTIONS = {
-    'Tinjau pembaruan': 'Ringkas dampaknya dan sarankan langkah berikutnya.',
-    'Analisis kegagalan': 'Cari kemungkinan penyebab dan usulkan cara memverifikasinya.',
-    'Susun rencana': 'Susun rencana pengerjaan dan pengujian.',
-    'Review perubahan': 'Tinjau perubahan dan jelaskan risikonya.',
-    'Instruksi sendiri': ''
+    'Review update': 'Summarize the impact and suggest the next step.',
+    'Analyze failure': 'Find likely causes and suggest how to verify them.',
+    'Draft plan': 'Draft a plan for the work and testing.',
+    'Review changes': 'Review the changes and explain the risk.',
+    'Custom instruction': ''
   };
 
   const state = {
     snapshot: null,
     tab: 0,
     query: '',
-    filter: 'Semua',
+    filter: 'All',
     selectedEventId: null,
     linkContext: null,
     selectedTicketKey: null,
@@ -168,7 +168,7 @@
   async function req(name, input, options) {
     const orca = getOrca();
     if (!orca || !orca.plugin || typeof orca.plugin.request !== 'function') {
-      throw new Error('Bridge worker Orca tidak tersedia pada tampilan ini.');
+      throw new Error('The Orca worker bridge is not available in this view.');
     }
     const res = options
       ? await orca.plugin.request(name, input, options)
@@ -207,8 +207,8 @@
       '<div class="grow"><b>' + esc(keyLabel + ev.title) + '</b>' +
       '<div class="tiny">' + esc((PROVIDER_NAMES[ev.provider] || ev.provider) + ' · ' + ev.author) + '</div></div>' +
       '<div class="line" style="gap:10px">' +
-      (href ? '<button type="button" data-action="open-external" data-url="' + esc(href) + '">Sumber</button>' : '') +
-      '<button type="button" data-action="open-notify" data-id="' + esc(ev.id) + '">Buka</button>' +
+      (href ? '<button type="button" data-action="open-external" data-url="' + esc(href) + '">Source</button>' : '') +
+      '<button type="button" data-action="open-notify" data-id="' + esc(ev.id) + '">Open</button>' +
       '</div>';
     state.toastTimer = setTimeout(() => { box.textContent = ''; }, 8000);
   }
@@ -249,9 +249,9 @@
       ].join(' ').toLowerCase();
       if (!hay.includes(q)) return false;
     }
-    if (state.filter === 'Semua') return true;
-    if (state.filter === 'Belum dibaca') return ev.unread;
-    if (state.filter === 'Diikuti') return Boolean(ticket && ticket.follow);
+    if (state.filter === 'All') return true;
+    if (state.filter === 'Unread') return ev.unread;
+    if (state.filter === 'Following') return Boolean(ticket && ticket.follow);
     return (PROVIDER_NAMES[ev.provider] || '') === state.filter;
   }
 
@@ -262,9 +262,9 @@
       const hay = [ticket.key, ticket.title, ticket.repo, ticket.state].join(' ').toLowerCase();
       if (!hay.includes(q)) return false;
     }
-    if (state.filter === 'Semua') return true;
-    if (state.filter === 'Diikuti') return ticket.follow;
-    if (state.filter === 'Belum dibaca') return snap.events.some((e) => e.ticketKey === ticket.key && e.unread);
+    if (state.filter === 'All') return true;
+    if (state.filter === 'Following') return ticket.follow;
+    if (state.filter === 'Unread') return snap.events.some((e) => e.ticketKey === ticket.key && e.unread);
     return snap.events.some((e) => e.ticketKey === ticket.key && PROVIDER_NAMES[e.provider] === state.filter);
   }
 
@@ -289,7 +289,7 @@
           mark(e.provider) +
           '<span class="grow">' +
           '<span class="spread"><span class="line"><span class="mono">' + esc(keyText) + '</span>' +
-          (e.unread ? '<span class="unread" title="Belum dibaca"></span>' : '') +
+          (e.unread ? '<span class="unread" title="Unread"></span>' : '') +
           '</span><span class="tiny">' + esc(relTime(e.timestamp)) + '</span></span>' +
           '<span class="cut title ' + (!e.unread && !focus ? 'read' : '') + '">' + esc(e.title) + '</span>' +
           '<span class="cut sub">' + esc(e.subtitle) + '</span>' +
@@ -314,7 +314,7 @@
         '<span class="mark">' + icon('ticket', 17) + '</span>' +
         '<span class="grow">' +
         '<span class="spread"><span class="line"><span class="mono">' + esc(t.key) + '</span>' +
-        (hasUnread ? '<span class="unread" title="Ada aktivitas belum dibaca"></span>' : '') +
+        (hasUnread ? '<span class="unread" title="Has unread activity"></span>' : '') +
         '</span><span class="tiny">' + esc(relTime(t.updatedAt)) + '</span></span>' +
         '<span class="cut title">' + esc(t.title) + '</span>' +
         '<span class="line">' + tag(t.state, t.tone) + (t.follow ? icon('bell', 13) : '') + '</span>' +
@@ -324,21 +324,21 @@
   }
 
   function renderEmptyList(snap) {
-    if (snap.events.length === 0 && snap.mode === 'live' && !state.query && state.filter === 'Semua') {
+    if (snap.events.length === 0 && snap.mode === 'live' && !state.query && state.filter === 'All') {
       return (
         '<div class="empty">' + icon('inbox', 28) +
-        '<p style="margin:10px 0 4px">Belum ada aktivitas.</p>' +
-        '<p class="note">Aktifkan sumber data read-only di Pengaturan atau coba mode demo sintetis yang terpisah.</p>' +
+        '<p style="margin:10px 0 4px">No activity yet.</p>' +
+        '<p class="note">Turn on a read-only data source in Settings, or try the separate synthetic demo mode.</p>' +
         '<div class="empty-actions">' +
-        '<button type="button" class="btn primary" data-action="open-settings">Atur sumber data</button>' +
-        '<button type="button" class="btn" data-action="enable-demo">Coba mode demo</button>' +
+        '<button type="button" class="btn primary" data-action="open-settings">Set up data sources</button>' +
+        '<button type="button" class="btn" data-action="enable-demo">Try demo mode</button>' +
         '</div></div>'
       );
     }
     return (
       '<div class="empty">' + icon('inbox', 26) +
-      '<p style="margin:10px 0">Tidak ada hasil.</p>' +
-      '<button type="button" class="textbtn" data-action="reset-filter">Lihat semua</button></div>'
+      '<p style="margin:10px 0">No results.</p>' +
+      '<button type="button" class="textbtn" data-action="reset-filter">Show all</button></div>'
     );
   }
 
@@ -349,7 +349,7 @@
       '<div class="grow"><div class="name cut">' + esc(heading) + '</div>' +
       '<div class="s cut">' + esc(sub) + '</div></div>' +
       '<div class="step-right">' + (badgeHtml || '') +
-      (href ? '<button type="button" class="icon" title="Buka sumber" aria-label="Buka sumber ' + esc(heading) + '" data-action="open-external" data-url="' + esc(href) + '">' + icon('external', 14) + '</button>' : '') +
+      (href ? '<button type="button" class="icon" title="Open source" aria-label="Open source ' + esc(heading) + '" data-action="open-external" data-url="' + esc(href) + '">' + icon('external', 14) + '</button>' : '') +
       '</div></div>'
     );
   }
@@ -371,8 +371,8 @@
         ? '<div class="event-foot">' +
           '<span class="tiny cut">' + esc(ev.branch ? 'Branch: ' + ev.branch : (ev.repo || '')) + (ev.sha ? ' · ' + esc(ev.sha.slice(0, 7)) : '') + '</span>' +
           (href
-            ? '<button type="button" class="textbtn" data-action="open-external" data-url="' + esc(href) + '">' + icon('external', 13) + 'Buka sumber</button>'
-            : (isDemoUrl ? '<span class="tiny">Tautan sumber sintetis (demo)</span>' : '')) +
+            ? '<button type="button" class="textbtn" data-action="open-external" data-url="' + esc(href) + '">' + icon('external', 13) + 'Open source</button>'
+            : (isDemoUrl ? '<span class="tiny">Synthetic source link (demo)</span>' : '')) +
           '</div>'
         : '') +
       '</div>'
@@ -387,17 +387,17 @@
         '<div class="detailbody"><div class="empty" style="padding-top:70px">' +
         icon('inbox', 30) +
         '<h3 style="margin:12px 0 6px">' + esc(snap.brand + ' ' + snap.versionLabel) + '</h3>' +
-        '<p class="note">Pilih aktivitas di sebelah kiri, hubungkan sumber read-only, atau aktifkan data demo sintetis.</p>' +
+        '<p class="note">Select an activity on the left, connect a read-only source, or turn on the synthetic demo data.</p>' +
         '<div class="empty-actions">' +
-        '<button type="button" class="btn primary" data-action="open-settings">Pengaturan</button>' +
-        (snap.mode === 'live' ? '<button type="button" class="btn" data-action="enable-demo">Mode demo</button>' : '') +
+        '<button type="button" class="btn primary" data-action="open-settings">Settings</button>' +
+        (snap.mode === 'live' ? '<button type="button" class="btn" data-action="enable-demo">Demo mode</button>' : '') +
         '</div></div></div>'
       );
     }
 
     const activeEv = ev || (ticket ? snap.events.find((x) => x.ticketKey === ticket.key) : null);
-    const keyLabel = ticket ? ticket.key : (activeEv && activeEv.ticketKey ? activeEv.ticketKey : 'Belum terhubung');
-    const title = ticket ? ticket.title : (activeEv ? activeEv.title : 'Aktivitas');
+    const keyLabel = ticket ? ticket.key : (activeEv && activeEv.ticketKey ? activeEv.ticketKey : 'Not linked');
+    const title = ticket ? ticket.title : (activeEv ? activeEv.title : 'Activity');
     const stateBadge = ticket ? tag(ticket.state, ticket.tone) : (activeEv && activeEv.stateLabel ? tag(activeEv.stateLabel, activeEv.stateTone) : '');
     const corr = (ticket && ticket.correlation) || (activeEv && activeEv.correlation) || { status: 'belum_terhubung', reason: '' };
     const corrMeta = CORR_META[corr.status] || CORR_META.belum_terhubung;
@@ -410,32 +410,32 @@
     const lastLink = ticketLinks.length > 0 ? ticketLinks[ticketLinks.length - 1] : null;
     const linkLabel = lastLink
       ? (lastLink.targetName + ' / ' + (lastLink.kind === 'bot' ? (lastLink.chatTitle || lastLink.chatId || 'Chat') : (lastLink.workspaceName || 'Workspace')))
-      : 'Chat terkait';
+      : 'Related chat';
 
     const corrWarning =
       corr.status === 'tidak_cocok'
-        ? '<div class="corr-banner danger">' + icon('warn', 16) + '<span><b>Korelasi tidak cocok:</b> ' + esc(corr.reason) + '</span></div>'
+        ? '<div class="corr-banner danger">' + icon('warn', 16) + '<span><b>Correlation mismatch:</b> ' + esc(corr.reason) + '</span></div>'
         : corr.status === 'ambigu'
-          ? '<div class="corr-banner">' + icon('warn', 16) + '<span><b>Korelasi ambigu:</b> ' + esc(corr.reason) + '</span></div>'
+          ? '<div class="corr-banner">' + icon('warn', 16) + '<span><b>Correlation ambiguous:</b> ' + esc(corr.reason) + '</span></div>'
           : '';
 
     const timeline = ticket
       ? (
-        '<div class="spread"><b class="section">Aktivitas tiket</b>' +
+        '<div class="spread"><b class="section">Ticket activity</b>' +
         '<button type="button" class="textbtn" data-action="open-history">Riwayat ' + icon('arrow', 13) + '</button></div>' +
         '<div class="track">' +
         renderStep(primaryTracker, PROVIDER_NAMES[primaryTracker], primaryKeyText + ' · ' + primaryCommentCount + ' komentar', tag(ticket.state, ticket.tone), ticket.url) +
         renderStep(
           'gitlab',
           'GitLab' + (ticket.mr ? ' · !' + ticket.mr.iid : ''),
-          ticket.mr ? ticket.mr.repo + ' → ' + ticket.mr.targetBranch : 'Belum ada merge request',
+          ticket.mr ? ticket.mr.repo + ' → ' + ticket.mr.targetBranch : 'No merge request yet',
           ticket.mr ? tag(ticket.mr.reviewLabel, ticket.mr.reviewTone) : '',
           ticket.mr && ticket.mr.url
         ) +
         renderStep(
           'jenkins',
           'Jenkins' + (ticket.build ? ' · #' + ticket.build.number : ''),
-          ticket.build ? ticket.build.jobName : 'Belum ada build',
+          ticket.build ? ticket.build.jobName : 'No build yet',
           ticket.build ? tag(ticket.build.resultLabel, ticket.build.resultTone) : '',
           ticket.build && ticket.build.url
         ) +
@@ -445,27 +445,27 @@
 
     return (
       '<div class="detailbody">' +
-      '<button type="button" class="back" data-action="go-back">' + icon('back', 14) + 'Kembali ke ' + (state.tab === 1 ? 'Tiket' : 'Inbox') + '</button>' +
+      '<button type="button" class="back" data-action="go-back">' + icon('back', 14) + 'Back to ' + (state.tab === 1 ? 'Tickets' : 'Inbox') + '</button>' +
       '<div class="spread">' +
       '<div class="line" style="flex-wrap:wrap"><span class="mono">' + esc(keyLabel) + '</span>' + stateBadge + tag(corrMeta.label, corrMeta.cls) + '</div>' +
       (ticket
         ? '<button type="button" class="follow ' + (ticket.follow ? 'on' : '') + '" data-action="toggle-follow" data-key="' + esc(ticket.key) + '" aria-pressed="' + ticket.follow + '">' +
-          icon('bell', 15) + (ticket.follow ? 'Diikuti' : 'Ikuti') + '</button>'
+          icon('bell', 15) + (ticket.follow ? 'Following' : 'Follow') + '</button>'
         : '') +
       '</div>' +
       '<h2>' + esc(title) + '</h2>' +
-      '<div class="s">' + esc((ticket && ticket.repo) || (activeEv && activeEv.repo) || 'Sumber belum terhubung ke repo') + '</div>' +
+      '<div class="s">' + esc((ticket && ticket.repo) || (activeEv && activeEv.repo) || 'Source not linked to a repo') + '</div>' +
       (snap.truncated && snap.truncatedNotice ? '<div class="hint-box warn">' + esc(snap.truncatedNotice) + '</div>' : '') +
       corrWarning +
       (activeEv ? renderEventCard(activeEv) : '') +
       timeline +
       '</div>' +
       '<div class="action">' +
-      '<button type="button" class="link" data-action="open-links" title="Chat terkait"' + (ticket ? '' : ' disabled') + '>' +
+      '<button type="button" class="link" data-action="open-links" title="Related chat"' + (ticket ? '' : ' disabled') + '>' +
       icon('chat', 17) + '<span class="cut">' + esc(linkLabel) + (ticketLinks.length > 1 ? ' +' + (ticketLinks.length - 1) : '') + '</span>' + icon('arrow', 13) +
       '</button>' +
       '<button type="button" class="btn primary" data-action="open-compose"' + (activeEv ? '' : ' disabled') + '>' +
-      icon('send', 15) + 'Kirim ke Orca</button>' +
+      icon('send', 15) + 'Send to Orca</button>' +
       '</div>'
     );
   }
@@ -476,14 +476,14 @@
     if (state.loading && !state.snapshot) {
       base.innerHTML =
         '<div class="empty" style="padding-top:90px">' + icon('refresh', 26) +
-        '<p style="margin-top:12px">Memuat Delivery Desk v0.2.0…</p></div>';
+        '<p style="margin-top:12px">Loading Delivery Desk v0.2.1…</p></div>';
       return;
     }
     if (state.loadError && !state.snapshot) {
       base.innerHTML =
         '<div class="empty" style="padding-top:80px">' + icon('warn', 28) +
         '<p style="margin:12px 0">' + esc(state.loadError) + '</p>' +
-        '<button type="button" class="btn primary" data-action="retry-load">Coba lagi</button></div>';
+        '<button type="button" class="btn primary" data-action="retry-load">Try again</button></div>';
       return;
     }
 
@@ -497,8 +497,8 @@
     const syncText = snap.polling
       ? 'Memeriksa…'
       : snap.paused
-        ? 'Dijeda'
-        : '<span class="hide">Polling </span>' + snap.settings.pollIntervalSec + ' dtk';
+        ? 'Paused'
+        : '<span class="hide">Polling </span>' + snap.settings.pollIntervalSec + ' s';
 
     const footerDots = PROVIDER_IDS.map((p) => {
       const h = snap.providers[p];
@@ -516,9 +516,9 @@
       '</div>' +
       '<div class="tools">' +
       '<div class="line sync"><span class="dot ' + syncDot + '"></span><span>' + syncText + '</span></div>' +
-      '<button type="button" class="icon" title="Periksa sekarang" aria-label="Periksa sekarang" data-action="poll-now"' + (snap.polling ? ' disabled' : '') + '>' +
+      '<button type="button" class="icon" title="Check now" aria-label="Check now" data-action="poll-now"' + (snap.polling ? ' disabled' : '') + '>' +
       '<span class="' + (snap.polling ? 'spin' : '') + '">' + icon('refresh', 16) + '</span></button>' +
-      '<button type="button" class="icon" title="Pengaturan" aria-label="Pengaturan" data-action="open-settings">' + icon('settings', 16) + '</button>' +
+      '<button type="button" class="icon" title="Settings" aria-label="Settings" data-action="open-settings">' + icon('settings', 16) + '</button>' +
       '</div></header>' +
       '<div class="page ' + (state.detailOpen ? 'open' : '') + '">' +
       '<aside>' +
@@ -526,15 +526,15 @@
       '<button type="button" class="' + (state.tab === 0 ? 'on' : '') + '" data-action="tab" data-tab="0">' +
       icon('inbox', 16) + 'Inbox' + (snap.unreadCount ? ' <span class="num">' + snap.unreadCount + '</span>' : '') + '</button>' +
       '<button type="button" class="' + (state.tab === 1 ? 'on' : '') + '" data-action="tab" data-tab="1">' +
-      icon('ticket', 16) + 'Tiket</button>' +
+      icon('ticket', 16) + 'Tickets</button>' +
       '<div class="grow"></div>' +
-      '<button type="button" class="icon" title="Tandai semua dibaca" aria-label="Tandai semua dibaca" data-action="mark-all">' + icon('check', 16) + '</button>' +
+      '<button type="button" class="icon" title="Mark all as read" aria-label="Mark all as read" data-action="mark-all">' + icon('check', 16) + '</button>' +
       '</div>' +
       '<div class="search">' +
       '<label class="grow">' + icon('search', 15) +
-      '<input type="search" id="searchInput" placeholder="' + esc(state.filter === 'Semua' ? 'Cari tiket atau aktivitas' : state.filter) + '" ' +
-      'aria-label="Cari tiket atau aktivitas" value="' + esc(state.query) + '"></label>' +
-      '<button type="button" class="icon ' + (state.filter === 'Semua' ? '' : 'on') + '" title="Filter aktivitas" aria-label="Filter aktivitas" data-action="open-filters">' +
+      '<input type="search" id="searchInput" placeholder="' + esc(state.filter === 'All' ? 'Search tickets or activity' : state.filter) + '" ' +
+      'aria-label="Search tickets or activity" value="' + esc(state.query) + '"></label>' +
+      '<button type="button" class="icon ' + (state.filter === 'All' ? '' : 'on') + '" title="Filter activity" aria-label="Filter activity" data-action="open-filters">' +
       icon('filter', 16) + '</button>' +
       '</div>' +
       '<div class="list" id="items"></div>' +
@@ -543,7 +543,7 @@
       '</div>' +
       '<footer class="foot">' +
       '<div class="line providers">' + footerDots + '</div>' +
-      '<span class="line"><span class="hide">' + (snap.paused ? 'Polling dijeda' : 'Cek berikutnya') + '</span><span id="nextTick"></span></span>' +
+      '<span class="line"><span class="hide">' + (snap.paused ? 'Polling paused' : 'Next check') + '</span><span id="nextTick"></span></span>' +
       '</footer>';
 
     renderItems();
@@ -561,11 +561,11 @@
       return;
     }
     if (snap.paused || !snap.nextPollAt) {
-      el.textContent = 'Jeda';
+      el.textContent = 'Pause';
       return;
     }
     const sec = Math.max(0, Math.ceil((snap.nextPollAt - Date.now()) / 1000));
-    el.textContent = sec + ' dtk';
+    el.textContent = sec + ' s';
   }
 
   function openDrawer(kind, title, bodyHtml, footerHtml) {
@@ -578,7 +578,7 @@
     layer.innerHTML =
       '<div class="drawer" role="dialog" aria-modal="true" aria-label="' + esc(title) + '">' +
       '<div class="top spread"><h3>' + esc(title) + '</h3>' +
-      '<button type="button" class="icon" title="Tutup" aria-label="Tutup" data-action="close-layer">' + icon('close', 16) + '</button></div>' +
+      '<button type="button" class="icon" title="Close" aria-label="Close" data-action="close-layer">' + icon('close', 16) + '</button></div>' +
       '<div class="inside">' + bodyHtml + '</div>' +
       (footerHtml ? '<div class="bottom">' + footerHtml + '</div>' : '') +
       '</div>';
@@ -599,18 +599,18 @@
   }
 
   function showFiltersDrawer() {
-    const options = ['Semua', 'Belum dibaca', 'Diikuti', 'Kerjan', 'GitLab', 'Jenkins', 'Jira', 'Linear', 'GitHub Issues'];
+    const options = ['All', 'Unread', 'Following', 'Kerjan', 'GitLab', 'Jenkins', 'Jira', 'Linear', 'GitHub Issues'];
     const body = options.map((f) => {
       const pId = PROVIDER_IDS.find((p) => PROVIDER_NAMES[p] === f) || null;
       return (
         '<button type="button" class="chat" data-action="set-filter" data-filter="' + esc(f) + '">' +
-        (pId ? mark(pId) : icon(f === 'Diikuti' ? 'bell' : 'inbox', 17)) +
+        (pId ? mark(pId) : icon(f === 'Following' ? 'bell' : 'inbox', 17)) +
         '<span class="grow">' + esc(f) + '</span>' +
         (state.filter === f ? icon('check', 16) : '') +
         '</button>'
       );
     }).join('');
-    openDrawer('filters', 'Filter aktivitas', body, '');
+    openDrawer('filters', 'Filter activity', body, '');
   }
 
   function showSettingsDrawer() {
@@ -634,18 +634,18 @@
         '<div class="line">' + mark(pId) + '<div><b>' + esc(title) + '</b><div class="tiny">' + esc(desc) + '</div></div></div>' +
         tag(m.label, m.cls) +
         '</div>' +
-        '<div class="group"><label class="check"><input type="checkbox" data-setting="' + enabledKey + '"' + (d[enabledKey] ? ' checked' : '') + '> Aktifkan ' + esc(title) + '</label></div>' +
+        '<div class="group"><label class="check"><input type="checkbox" data-setting="' + enabledKey + '"' + (d[enabledKey] ? ' checked' : '') + '> Turn on ' + esc(title) + '</label></div>' +
         fieldsHtml +
-        '<div class="field"><span>Kredensial (hanya Orca secrets lokal terproteksi)</span>' +
+        '<div class="field"><span>Credentials (protected local Orca secrets only)</span>' +
         '<div class="tiny" style="margin-bottom:5px">' +
         (keyringOk
-          ? (hasSecret ? 'Status: tersimpan terenkripsi di OS keyring.' : 'Status: belum ada token tersimpan.')
-          : 'Peringatan: OS keyring tidak tersedia; penyimpanan token dinonaktifkan.') +
+          ? (hasSecret ? 'Status: saved encrypted in the OS keyring.' : 'Status: no token saved yet.')
+          : 'Warning: the OS keyring is not available; token storage is turned off.') +
         '</div>' +
         '<div class="secret-row">' +
-        '<input type="password" autocomplete="off" placeholder="' + (hasSecret ? 'Ganti token baru…' : 'Masukkan token…') + '" data-secret-input="' + pId + '" value="' + esc(state.secretInputs[pId]) + '"' + (keyringOk ? '' : ' disabled') + '>' +
-        '<button type="button" class="btn" data-action="save-secret" data-provider="' + pId + '"' + (keyringOk ? '' : ' disabled') + '>Simpan</button>' +
-        (hasSecret ? '<button type="button" class="btn danger" title="Hapus token" aria-label="Hapus token ' + esc(title) + '" data-action="delete-secret" data-provider="' + pId + '">' + icon('trash', 14) + '</button>' : '') +
+        '<input type="password" autocomplete="off" placeholder="' + (hasSecret ? 'Replace with a new token…' : 'Enter token…') + '" data-secret-input="' + pId + '" value="' + esc(state.secretInputs[pId]) + '"' + (keyringOk ? '' : ' disabled') + '>' +
+        '<button type="button" class="btn" data-action="save-secret" data-provider="' + pId + '"' + (keyringOk ? '' : ' disabled') + '>Save</button>' +
+        (hasSecret ? '<button type="button" class="btn danger" title="Remove token" aria-label="Remove token ' + esc(title) + '" data-action="delete-secret" data-provider="' + pId + '">' + icon('trash', 14) + '</button>' : '') +
         '</div></div>' +
         (h.lastError ? '<div class="provider-err">' + esc(h.lastError) + '</div>' : '') +
         '</div>'
@@ -655,7 +655,7 @@
     const body =
       '<div class="spread"><span class="note"><b>' + esc(snap.brand + ' ' + snap.versionLabel) + '</b> · pemantauan read-only</span>' +
       (snap.mode === 'demo' ? '<span class="demo">Demo</span>' : tag('Live', 'blue')) + '</div>' +
-      '<div class="group"><div class="label">Interval pemeriksaan</div>' +
+      '<div class="group"><div class="label">Polling interval</div>' +
       '<div class="switch">' +
       [30, 60, 180].map((v) =>
         '<button type="button" class="' + (d.pollIntervalSec === v ? 'on' : '') + '" data-action="pick-interval" data-interval="' + v + '">' +
@@ -663,17 +663,17 @@
       ).join('') +
       '</div></div>' +
       '<div class="group line" style="flex-wrap:wrap">' +
-      '<button type="button" class="btn" data-action="toggle-pause">' + icon(snap.paused ? 'play' : 'pause', 14) + (snap.paused ? 'Lanjutkan' : 'Jeda') + ' polling</button>' +
-      '<button type="button" class="btn" data-action="poll-now">' + icon('refresh', 14) + 'Periksa sekarang</button>' +
+      '<button type="button" class="btn" data-action="toggle-pause">' + icon(snap.paused ? 'play' : 'pause', 14) + (snap.paused ? 'Resume' : 'Pause') + ' polling</button>' +
+      '<button type="button" class="btn" data-action="poll-now">' + icon('refresh', 14) + 'Check now</button>' +
       '</div>' +
       '<div class="break">' +
       '<div class="section">Mode & opsi aman</div>' +
-      '<div class="group"><label class="check"><input type="checkbox" data-setting="demoMode"' + (d.demoMode ? ' checked' : '') + '> Data demo sintetis (terpisah penuh dari data nyata)</label></div>' +
-      '<div class="group"><label class="check"><input type="checkbox" data-setting="fetchBuildLogs"' + (d.fetchBuildLogs ? ' checked' : '') + '> Ambil ekor log build Jenkins gagal (tersamarkan)</label></div>' +
-      '<div class="group"><label class="check"><input type="checkbox" data-setting="desktopNotifications"' + (d.desktopNotifications ? ' checked' : '') + '> Notifikasi desktop selain notifikasi panel</label></div>' +
-      '<div class="group"><label class="check"><input type="checkbox" data-setting="allowLocalHttp"' + (d.allowLocalHttp ? ' checked' : '') + '> Izinkan HTTP lokal (khusus localhost)</label></div>' +
+      '<div class="group"><label class="check"><input type="checkbox" data-setting="demoMode"' + (d.demoMode ? ' checked' : '') + '> Synthetic demo data (fully separate from real data)</label></div>' +
+      '<div class="group"><label class="check"><input type="checkbox" data-setting="fetchBuildLogs"' + (d.fetchBuildLogs ? ' checked' : '') + '> Fetch the tail of failed Jenkins build logs (redacted)</label></div>' +
+      '<div class="group"><label class="check"><input type="checkbox" data-setting="desktopNotifications"' + (d.desktopNotifications ? ' checked' : '') + '> Desktop notifications in addition to panel notifications</label></div>' +
+      '<div class="group"><label class="check"><input type="checkbox" data-setting="allowLocalHttp"' + (d.allowLocalHttp ? ' checked' : '') + '> Allow local HTTP (localhost only)</label></div>' +
       '</div>' +
-      '<div class="break"><div class="section">Sumber data (opsional)</div>' +
+      '<div class="break"><div class="section">Data sources (optional)</div>' +
       providerBlock('kerjan', 'Kerjan', 'MCP list_tickets & get_ticket',
         '<label class="field"><span>URL endpoint MCP</span><input type="url" placeholder="https://kerjan.example.invalid/mcp" data-setting="kerjanUrl" value="' + esc(d.kerjanUrl) + '"></label>' +
         '<label class="field"><span>Scope project (opsional)</span><input type="text" placeholder="DEMO" data-setting="kerjanProject" value="' + esc(d.kerjanProject) + '"></label>'
@@ -692,8 +692,8 @@
       providerBlock('linear', 'Linear', 'GraphQL API (read-only)',
         '<label class="field"><span>Scope tim (koma)</span><input type="text" placeholder="ENG, PRD" data-setting="linearTeams" value="' + esc(d.linearTeams) + '"></label>'
       ) +
-      providerBlock('github', 'GitHub Issues', 'Issue repo (bukan pull request)',
-        '<label class="field"><span>Repo (owner/repo, koma)</span><input type="text" placeholder="contoh/layanan-sintetis" data-setting="githubRepos" value="' + esc(d.githubRepos) + '"></label>'
+      providerBlock('github', 'GitHub Issues', 'Issue repo (not pull requests)',
+        '<label class="field"><span>Repo (owner/repo, comma-separated)</span><input type="text" placeholder="example/synthetic-service" data-setting="githubRepos" value="' + esc(d.githubRepos) + '"></label>'
       ) +
       providerBlock('jenkins', 'Jenkins', 'Remote API & multibranch',
         '<label class="field"><span>URL dasar Jenkins</span><input type="url" placeholder="https://jenkins.example.invalid" data-setting="jenkinsUrl" value="' + esc(d.jenkinsUrl) + '"></label>' +
@@ -703,13 +703,13 @@
         '</div>'
       ) +
       '</div>' +
-      '<p class="note break">Semua koneksi bersifat read-only. Tidak ada kredensial yang disimpan di file konfigurasi biasa atau dikirim ke log. Pengiriman ke Orca selalu manual setelah Anda meninjau pesan.</p>';
+      '<p class="note break">All connections are read-only. No credentials are stored in regular configuration files or sent to logs. Sending to Orca is always manual after you review the message.</p>';
 
     const footer =
       '<button type="button" class="btn" data-action="close-layer">Batal</button>' +
-      '<button type="button" class="btn primary" data-action="save-settings">Simpan pengaturan</button>';
+      '<button type="button" class="btn primary" data-action="save-settings">Save settings</button>';
 
-    openDrawer('settings', 'Pengaturan · ' + snap.versionLabel, body, footer);
+    openDrawer('settings', 'Settings · ' + snap.versionLabel, body, footer);
   }
 
   function showHistoryDrawer() {
@@ -719,12 +719,12 @@
     const related = snap.events.filter((e) => e.ticketKey === ticket.key);
     const body =
       '<b>' + esc(ticket.title) + '</b>' +
-      '<div class="tiny" style="margin-top:3px">' + esc(ticket.key + ' · ' + related.length + ' aktivitas') + '</div>' +
+      '<div class="tiny" style="margin-top:3px">' + esc(ticket.key + ' · ' + related.length + ' activity') + '</div>' +
       (related.map((e) =>
         renderEventCard(e) +
-        '<button type="button" class="textbtn" data-action="jump-event" data-id="' + esc(e.id) + '">Lihat aktivitas ' + icon('arrow', 13) + '</button>'
-      ).join('') || '<div class="empty">Belum ada riwayat aktivitas.</div>');
-    openDrawer('history', 'Riwayat ' + ticket.key, body, '');
+        '<button type="button" class="textbtn" data-action="jump-event" data-id="' + esc(e.id) + '">View activity ' + icon('arrow', 13) + '</button>'
+      ).join('') || '<div class="empty">No activity history yet.</div>');
+    openDrawer('history', 'History ' + ticket.key, body, '');
   }
 
   function showLinksDrawer() {
@@ -734,37 +734,37 @@
     const links = snap.links[ticket.key] || [];
     const body =
       '<b>' + esc(ticket.key + ' · ' + ticket.title) + '</b>' +
-      '<div class="note group">Tautan chat atau workspace yang berhasil terhubung ke tiket ini.</div>' +
+      '<div class="note group">Chat or workspace links successfully connected to this ticket.</div>' +
       (links.map((l) => {
         const sub = l.kind === 'bot'
-          ? (l.chatTitle || l.chatId || 'Chat') + (l.messageId ? ' · ' + l.messageId : '') + (l.targetConfirmed === false ? ' (tujuan belum terkonfirmasi)' : '')
+          ? (l.chatTitle || l.chatId || 'Chat') + (l.messageId ? ' · ' + l.messageId : '') + (l.targetConfirmed === false ? ' (target not confirmed)' : '')
           : [l.workspaceName || 'Workspace', l.workspaceHost, l.workspaceBranch, l.workspacePath].filter(Boolean).join(' · ');
         return (
           '<div class="chat">' +
           '<span class="icon">' + icon(l.kind === 'agent' ? 'agent' : 'bot', 17) + '</span>' +
           '<div class="grow"><b>' + esc(l.targetName) + '</b>' +
           '<div class="cut s">' + esc(sub) + '</div></div>' +
-          '<button type="button" class="icon" title="Hapus tautan" aria-label="Hapus tautan" data-action="remove-link" data-key="' + esc(ticket.key) + '" data-link-id="' + esc(l.id) + '">' + icon('trash', 14) + '</button>' +
+          '<button type="button" class="icon" title="Remove link" aria-label="Remove link" data-action="remove-link" data-key="' + esc(ticket.key) + '" data-link-id="' + esc(l.id) + '">' + icon('trash', 14) + '</button>' +
           '</div>'
         );
-      }).join('') || '<div class="empty">Belum ada chat terkait.</div>');
+      }).join('') || '<div class="empty">No related chat yet.</div>');
     openDrawer(
       'links',
-      'Chat terkait',
+      'Related chat',
       body,
-      '<button type="button" class="btn primary" data-action="open-compose" data-bound="links">' + icon('plus', 14) + 'Pilih tujuan</button>'
+      '<button type="button" class="btn primary" data-action="open-compose" data-bound="links">' + icon('plus', 14) + 'Select target</button>'
     );
   }
 
   function formatWorkspaceLabel(w) {
     if (!w) return '';
-    return [w.name, w.hostId || 'local', w.branch || 'tanpa branch', w.path].filter(Boolean).join(' · ');
+    return [w.name, w.hostId || 'local', w.branch || 'no branch', w.path].filter(Boolean).join(' · ');
   }
 
   function senderIdentityWarningText() {
-    return 'Worker Orca ini tidak memiliki identitas pengirim (ORCA_AGENT_SESSION_ID/ORCA_TERMINAL_HANDLE). ' +
-      '"orca orchestration send" ditolak dengan no_active_sender_terminal untuk semua mode (chat aktif, Home Chat, chat baru). ' +
-      'Jalur "orca agent send" tidak dipakai karena hanya menerima isi pesan lewat argv. Gunakan tombol Salin prompt.';
+    return 'This Orca worker has no sender identity (ORCA_AGENT_SESSION_ID/ORCA_TERMINAL_HANDLE). ' +
+      '"orca orchestration send" is rejected with no_active_sender_terminal for every mode (active chat, Home Chat, new chat). ' +
+      'The "orca agent send" path is not used because it only accepts the message body through argv. Use the Copy prompt button.';
   }
 
   // Copies of the ticket/event/mode the user is looking at. Polling can insert a newer event and
@@ -830,7 +830,7 @@
       workspaceHost: '',
       workspacePath: '',
       workspaceBranch: null,
-      action: frozenEvent.provider === 'jenkins' && frozenEvent.stateTone === 'red' ? 'Analisis kegagalan' : 'Tinjau pembaruan',
+      action: frozenEvent.provider === 'jenkins' && frozenEvent.stateTone === 'red' ? 'Analyze failure' : 'Review update',
       includeMr: Boolean(frozenTicket && frozenTicket.mr),
       includeBuild: Boolean(frozenTicket && frozenTicket.build),
       includeLog: false, // ALWAYS opt-in default OFF
@@ -849,7 +849,7 @@
       if (state.drawerKind === 'compose') renderComposeDrawer();
     } catch (err) {
       if (destReqId !== state.destRequestId) return;
-      toast('Gagal memuat tujuan Orca: ' + (err.message || err));
+      toast('Failed to load Orca targets: ' + (err.message || err));
     }
   }
 
@@ -913,47 +913,47 @@
     let targetFields = '';
     if (d.mode === 'bot') {
       const botOptions = [
-        '<option value=""' + (!d.botName ? ' selected' : '') + '>— Pilih bot —</option>'
+        '<option value=""' + (!d.botName ? ' selected' : '') + '>— Select bot —</option>'
       ].concat(
-        bots.map((b) => '<option value="' + esc(b.name) + '"' + (b.name === d.botName ? ' selected' : '') + '>' + esc(b.name) + (b.paused ? ' (jeda)' : '') + '</option>')
+        bots.map((b) => '<option value="' + esc(b.name) + '"' + (b.name === d.botName ? ' selected' : '') + '>' + esc(b.name) + (b.paused ? ' (paused)' : '') + '</option>')
       );
 
       const chatOpts = [
-        '<option value=""' + (!d.chatMode ? ' selected' : '') + '>— Pilih chat tujuan —</option>',
-        '<option value="__new__"' + (d.chatMode === 'new' ? ' selected' : '') + '>＋ Chat baru' + (!state.botChatsState.canCreateNew ? ' (tidak didukung otomatis)' : '') + '</option>'
+        '<option value=""' + (!d.chatMode ? ' selected' : '') + '>— Select target chat —</option>',
+        '<option value="__new__"' + (d.chatMode === 'new' ? ' selected' : '') + '>＋ New chat' + (!state.botChatsState.canCreateNew ? ' (not supported automatically)' : '') + '</option>'
       ];
       for (const c of state.botChatsState.chats) {
         const val = c.home ? '__home__' : c.id;
         const selected = (c.home && d.chatMode === 'home') || (!c.home && d.chatMode === 'existing' && d.chatId === c.id);
-        chatOpts.push('<option value="' + esc(val) + '"' + (selected ? ' selected' : '') + '>' + esc(c.title + (c.home ? ' (Home Chat — eksplisit)' : '')) + '</option>');
+        chatOpts.push('<option value="' + esc(val) + '"' + (selected ? ' selected' : '') + '>' + esc(c.title + (c.home ? ' (Home Chat — explicit)' : '')) + '</option>');
       }
 
       targetFields =
         '<div class="formrow">' +
         '<label class="field"><span>Bot</span><select id="composeBot">' + botOptions.join('') + '</select></label>' +
-        '<label class="field" style="flex:1.3"><span>Chat tujuan</span><select id="composeChat"' + (state.botChatsState.loading || !d.botName ? ' disabled' : '') + '>' +
-        (state.botChatsState.loading ? '<option>Memuat chat…</option>' : chatOpts.join('')) +
+        '<label class="field" style="flex:1.3"><span>Target chat</span><select id="composeChat"' + (state.botChatsState.loading || !d.botName ? ' disabled' : '') + '>' +
+        (state.botChatsState.loading ? '<option>Loading chats…</option>' : chatOpts.join('')) +
         '</select></label></div>' +
         (d.chatMode === 'new'
-          ? '<label class="field"><span>Judul chat baru</span><input id="composeChatTitle" maxlength="80" value="' + esc(d.chatTitle) + '"></label>'
+          ? '<label class="field"><span>New chat title</span><input id="composeChatTitle" maxlength="80" value="' + esc(d.chatTitle) + '"></label>'
           : '') +
         (state.botChatsState.reason ? '<div class="hint-box warn">' + esc(state.botChatsState.reason) + '</div>' : '') +
         (d.chatMode === 'new' && state.botChatsState.newChatReason ? '<div class="hint-box warn">' + esc(state.botChatsState.newChatReason) + '</div>' : '');
     } else {
       const agentOptions = [
-        '<option value=""' + (!d.agentId ? ' selected' : '') + '>— Pilih agent —</option>'
+        '<option value=""' + (!d.agentId ? ' selected' : '') + '>— Select agent —</option>'
       ].concat(
         agents.map((a) => '<option value="' + esc(a.id) + '"' + (a.id === d.agentId ? ' selected' : '') + '>' + esc(a.name) + '</option>')
       );
       const wsOptions = [
-        '<option value=""' + (!d.workspaceId ? ' selected' : '') + '>— Pilih workspace —</option>'
+        '<option value=""' + (!d.workspaceId ? ' selected' : '') + '>— Select workspace —</option>'
       ].concat(
         workspaces.map((w) => '<option value="' + esc(w.id) + '"' + (w.id === d.workspaceId ? ' selected' : '') + '>' + esc(formatWorkspaceLabel(w)) + '</option>')
       );
 
       targetFields =
         '<label class="field"><span>Agent</span><select id="composeAgent">' + agentOptions.join('') + '</select></label>' +
-        '<label class="field"><span>Workspace (nama · host · branch · path)</span><select id="composeWorkspace">' + wsOptions.join('') + '</select></label>';
+        '<label class="field"><span>Workspace (name · host · branch · path)</span><select id="composeWorkspace">' + wsOptions.join('') + '</select></label>';
     }
 
     const capNotes = caps && caps.notes && caps.notes.length
@@ -967,30 +967,30 @@
     const body =
       '<div class="focus"><div class="mono">' + esc((ticket ? ticket.key : (ev.ticketKey || 'LEPAS')) + ' · ' + PROVIDER_NAMES[ev.provider]) + '</div>' +
       '<strong class="cut">' + esc(ev.title) + '</strong></div>' +
-      (draftMode === 'demo' ? '<div class="hint-box warn">Mode demo aktif. Tujuan bersifat sintetis dan langkah kirim hanya melakukan simulasi lokal.</div>' : '') +
+      (draftMode === 'demo' ? '<div class="hint-box warn">Demo mode is on. Targets are synthetic and sending only simulates locally.</div>' : '') +
       (senderBlocked ? '<div class="hint-box warn">' + esc(senderIdentityWarningText()) + '</div>' : '') +
       '<div class="switch group">' +
       '<button type="button" class="' + (d.mode === 'bot' ? 'on' : '') + '" data-action="compose-mode" data-mode="bot">' + icon('bot', 15) + 'Bot</button>' +
       '<button type="button" class="' + (d.mode === 'agent' ? 'on' : '') + '" data-action="compose-mode" data-mode="agent">' + icon('agent', 15) + 'Agent</button>' +
       '</div>' +
       targetFields +
-      '<label class="field"><span>Instruksi</span><select id="composeAction">' +
+      '<label class="field"><span>Instruction</span><select id="composeAction">' +
       Object.keys(INSTRUCTIONS).map((k) => '<option value="' + esc(k) + '"' + (d.action === k ? ' selected' : '') + '>' + esc(k) + '</option>').join('') +
       '</select></label>' +
-      '<div class="group"><span class="label">Konteks yang disertakan</span><div class="checks">' +
-      '<span class="line s">' + icon('check', 13) + 'Tiket & aktivitas</span>' +
+      '<div class="group"><span class="label">Context included</span><div class="checks">' +
+      '<span class="line s">' + icon('check', 13) + 'Ticket & activity</span>' +
       (ticket && ticket.mr ? '<label class="check"><input type="checkbox" data-draft-check="includeMr"' + (d.includeMr ? ' checked' : '') + '> MR !' + ticket.mr.iid + '</label>' : '') +
       (ticket && ticket.build ? '<label class="check"><input type="checkbox" data-draft-check="includeBuild"' + (d.includeBuild ? ' checked' : '') + '> Build #' + ticket.build.number + '</label>' : '') +
-      (ev.logSnippet ? '<label class="check"><input type="checkbox" data-draft-check="includeLog"' + (d.includeLog ? ' checked' : '') + '> Cuplikan log tersamarkan (opt-in)</label>' : '') +
+      (ev.logSnippet ? '<label class="check"><input type="checkbox" data-draft-check="includeLog"' + (d.includeLog ? ' checked' : '') + '> Redacted log excerpt (opt-in)</label>' : '') +
       '</div></div>' +
       capNotes +
-      '<p class="note break">Tidak ada pengiriman otomatis. Anda wajib memilih tujuan secara eksplisit dan dapat mengedit pesan sebelum mengirim.</p>';
+      '<p class="note break">Nothing is sent automatically. You must choose the target explicitly and can edit the message before sending.</p>';
 
     const footer =
       '<button type="button" class="btn" data-action="close-layer">Batal</button>' +
-      '<button type="button" class="btn primary" data-action="compose-preview"' + (canPreview ? '' : ' disabled') + '>Tinjau pesan ' + icon('arrow', 14) + '</button>';
+      '<button type="button" class="btn primary" data-action="compose-preview"' + (canPreview ? '' : ' disabled') + '>Review message ' + icon('arrow', 14) + '</button>';
 
-    openDrawer('compose', 'Kirim ke Orca', body, footer);
+    openDrawer('compose', 'Send to Orca', body, footer);
   }
 
   function buildDraftMessage() {
@@ -1005,7 +1005,7 @@
       '“' + ev.body + '”',
       d.includeMr && ticket && ticket.mr ? 'GitLab !' + ticket.mr.iid + ' · ' + ticket.mr.reviewLabel + (ticket.mr.sha ? ' (' + ticket.mr.sha.slice(0, 7) + ')' : '') : '',
       d.includeBuild && ticket && ticket.build ? 'Jenkins #' + ticket.build.number + ' · ' + ticket.build.resultLabel + (ticket.build.sha ? ' (' + ticket.build.sha.slice(0, 7) + ')' : '') : '',
-      d.includeLog && ev.logSnippet ? '\n[Cuplikan log tersamarkan]\n' + ev.logSnippet : '',
+      d.includeLog && ev.logSnippet ? '\n[Redacted log excerpt]\n' + ev.logSnippet : '',
       task ? '\n' + task : ''
     ].filter(Boolean);
     return lines.join('\n');
@@ -1019,13 +1019,13 @@
     if (!d.message) d.message = buildDraftMessage();
 
     const targetSummary = d.mode === 'bot'
-      ? (d.botName || 'Bot belum dipilih') + ' → ' + (d.chatMode === 'new' ? (d.chatTitle || 'Chat baru') : d.chatMode === 'home' ? 'Home Chat (eksplisit)' : (d.chatTitle || d.chatId || 'Chat belum dipilih'))
-      : (d.agentName || d.agentId || 'Agent belum dipilih') + ' → ' + (d.workspaceName || d.workspaceId || 'Workspace belum dipilih');
+      ? (d.botName || 'Bot not selected') + ' → ' + (d.chatMode === 'new' ? (d.chatTitle || 'New chat') : d.chatMode === 'home' ? 'Home Chat (explicit)' : (d.chatTitle || d.chatId || 'Chat not selected'))
+      : (d.agentName || d.agentId || 'Agent not selected') + ' → ' + (d.workspaceName || d.workspaceId || 'Workspace not selected');
 
     const wsIdentity = d.mode === 'agent'
       ? '<div class="hint-box">' +
-        '<div><b>Host:</b> ' + esc(d.workspaceHost || 'tidak diketahui') + '</div>' +
-        '<div><b>Branch:</b> ' + esc(d.workspaceBranch || 'tanpa branch') + '</div>' +
+        '<div><b>Host:</b> ' + esc(d.workspaceHost || 'unknown') + '</div>' +
+        '<div><b>Branch:</b> ' + esc(d.workspaceBranch || 'no branch') + '</div>' +
         '<div><b>Path:</b> <span class="mono">' + esc(d.workspacePath || '-') + '</span></div>' +
         '</div>'
       : '';
@@ -1044,21 +1044,21 @@
         ? '<div class="hint-box warn">' + esc(senderIdentityWarningText()) + '</div>'
         : '') +
       (newChatBlocked
-        ? '<div class="hint-box warn">' + esc(state.botChatsState.newChatReason || 'Pembuatan chat baru tidak didukung pada runtime ini. Gunakan chat aktif atau Salin prompt.') + '</div>'
+        ? '<div class="hint-box warn">' + esc(state.botChatsState.newChatReason || 'Creating a new chat is not supported in this runtime. Use an active chat or Copy prompt.') + '</div>'
         : '') +
       '<label class="field group"><span>Subjek</span><input id="previewSubject" maxlength="140" value="' + esc(d.subject) + '"' + (state.sending ? ' disabled' : '') + '></label>' +
-      '<label class="field group"><span>Isi pesan · dapat diedit</span><textarea id="previewMsg" rows="10"' + (state.sending ? ' disabled' : '') + '>' + esc(d.message) + '</textarea></label>' +
-      '<p class="note group">' + (draftMode === 'demo' ? 'Mode demo: tombol kirim hanya menyimpan simulasi lokal.' : 'Pengiriman menggunakan API/CLI resmi Orca tanpa shell. Jika runtime menolak, Home Chat tidak diubah.') + '</p>';
+      '<label class="field group"><span>Message body · editable</span><textarea id="previewMsg" rows="10"' + (state.sending ? ' disabled' : '') + '>' + esc(d.message) + '</textarea></label>' +
+      '<p class="note group">' + (draftMode === 'demo' ? 'Demo mode: the send button only saves a local simulation.' : 'Sending uses the official Orca API/CLI without a shell. If the runtime rejects it, Home Chat is not changed.') + '</p>';
 
     const footer =
       '<button type="button" class="btn" data-action="back-compose"' + (state.sending ? ' disabled' : '') + '>Kembali</button>' +
-      '<button type="button" class="btn" data-action="copy-preview">' + icon('copy', 14) + 'Salin prompt</button>' +
+      '<button type="button" class="btn" data-action="copy-preview">' + icon('copy', 14) + 'Copy prompt</button>' +
       '<button type="button" class="btn primary" data-action="send-confirm"' + (state.sending ? ' disabled' : '') + '>' +
       icon(state.sending ? 'refresh' : 'send', 14) +
-      (state.sending ? 'Mengirim…' : (draftMode === 'demo' ? 'Simulasi kirim' : 'Kirim sekarang')) +
+      (state.sending ? 'Sending…' : (draftMode === 'demo' ? 'Simulate send' : 'Send now')) +
       '</button>';
 
-    openDrawer('preview', 'Pratinjau pesan', body, footer);
+    openDrawer('preview', 'Message preview', body, footer);
   }
 
   function renderSendResultDrawer(result) {
@@ -1069,26 +1069,26 @@
       result.status === 'sent'
         ? tag(
             sentConfirmed
-              ? 'Terkirim & tujuan terkonfirmasi'
+              ? 'Sent and target confirmed'
               : hasReceiptId
-                ? 'Terkirim (tujuan belum terkonfirmasi)'
-                : 'Terkirim (tanpa bukti ID)',
+                ? 'Sent (target not confirmed)'
+                : 'Sent (no ID proof)',
             sentConfirmed ? 'green' : 'amber'
           )
         : result.status === 'demo_simulated'
-          ? tag('Simulasi demo', 'amber')
+          ? tag('Demo simulation', 'amber')
           : result.status === 'unsupported'
-            ? tag('Tidak didukung runtime', 'amber')
-            : tag(result.uncertain ? 'Hasil tidak pasti' : 'Belum terkirim', 'red');
+            ? tag('Not supported by runtime', 'amber')
+            : tag(result.uncertain ? 'Result uncertain' : 'Not sent', 'red');
 
     const title =
       result.status === 'sent'
-        ? 'Berhasil dikirim'
+        ? 'Sent successfully'
         : result.status === 'demo_simulated'
-          ? 'Simulasi selesai'
+          ? 'Simulation done'
           : result.uncertain
-            ? 'Hasil tidak pasti'
-            : 'Tidak terkirim';
+            ? 'Result uncertain'
+            : 'Not sent';
 
     const receiptLine =
       hasReceiptId || (result.status === 'sent' && result.targetConfirmed === false)
@@ -1098,8 +1098,8 @@
           (result.status === 'sent' && result.targetConfirmed === false
             ? '<div>' +
               (hasReceiptId
-                ? 'Receipt membuktikan penerimaan, tetapi ID/alamat tujuan pada receipt tidak cocok dengan tujuan yang dipilih atau tidak disertakan.'
-                : 'Bukti ID chat tujuan tidak dikembalikan oleh receipt CLI.') +
+                ? 'The receipt proves delivery, but the target ID or address on it does not match the selected target or is missing.'
+                : 'The CLI receipt did not return proof of the target chat ID.') +
               '</div>'
             : '') +
           '</div>'
@@ -1112,9 +1112,9 @@
       '<div class="bubble">' + esc(result.copyPrompt) + '</div>';
 
     const footer =
-      '<button type="button" class="btn" data-action="copy-result">' + icon('copy', 14) + 'Salin prompt</button>' +
-      (result.ok ? '<button type="button" class="btn" data-action="open-links">Chat terkait</button>' : '') +
-      '<button type="button" class="btn primary" data-action="close-layer">Selesai</button>';
+      '<button type="button" class="btn" data-action="copy-result">' + icon('copy', 14) + 'Copy prompt</button>' +
+      (result.ok ? '<button type="button" class="btn" data-action="open-links">Related chat</button>' : '') +
+      '<button type="button" class="btn primary" data-action="close-layer">Done</button>';
 
     openDrawer('result', title, body, footer);
   }
@@ -1140,7 +1140,7 @@
       document.execCommand('copy');
       toast('Prompt disalin ke clipboard.');
     } catch {
-      toast('Tidak dapat menyalin otomatis. Pilih teks lalu tekan Ctrl/Cmd+C.');
+      toast('Could not copy automatically. Select the text, then press Ctrl/Cmd+C.');
     } finally {
       document.body.removeChild(ta);
     }
@@ -1149,7 +1149,7 @@
   async function openExternalUrl(url) {
     const safe = safeHref(url);
     if (!safe) {
-      toast('Tautan eksternal tidak valid atau hanya demo sintetis.');
+      toast('External link is not valid or is synthetic demo only.');
       return;
     }
     const orca = getOrca();
@@ -1157,14 +1157,14 @@
       try {
         const res = await orca.shell.openExternal(safe);
         if (res && res.opened === false) {
-          toast('Tautan tidak dibuka.');
+          toast('Link was not opened.');
         }
       } catch (err) {
-        toast('Gagal membuka tautan: ' + (err.message || err));
+        toast('Failed to open link: ' + (err.message || err));
       }
       return;
     }
-    toast('Buka tautan hanya tersedia di aplikasi desktop Orca.');
+    toast('Opening links is only available in the Orca desktop app.');
   }
 
   async function handleAction(el) {
@@ -1183,7 +1183,7 @@
     }
 
     if (action === 'reset-filter') {
-      state.filter = 'Semua';
+      state.filter = 'All';
       state.query = '';
       render();
       return;
@@ -1191,7 +1191,7 @@
 
     if (action === 'open-filters') { showFiltersDrawer(); return; }
     if (action === 'set-filter') {
-      state.filter = el.getAttribute('data-filter') || 'Semua';
+      state.filter = el.getAttribute('data-filter') || 'All';
       closeLayer();
       render();
       return;
@@ -1225,7 +1225,7 @@
       const id = el.getAttribute('data-id');
       if (state.drawerKind) closeLayer();
       state.tab = 0;
-      state.filter = 'Semua';
+      state.filter = 'All';
       state.query = '';
       state.selectedEventId = id;
       state.detailOpen = true;
@@ -1263,7 +1263,7 @@
     if (action === 'mark-all') {
       state.snapshot = await req('delivery.markAllRead');
       render();
-      toast('Semua aktivitas ditandai dibaca.');
+      toast('All activity marked as read.');
       return;
     }
 
@@ -1283,11 +1283,11 @@
         state.snapshot = await req('delivery.pollNow');
         render();
         if (state.drawerKind === 'settings') showSettingsDrawer();
-        toast('Pemeriksaan selesai.');
+        toast('Check complete.');
       } catch (err) {
         if (state.snapshot) state.snapshot.polling = false;
         render();
-        toast('Gagal memeriksa: ' + (err.message || err));
+        toast('Failed to check: ' + (err.message || err));
       }
       return;
     }
@@ -1296,7 +1296,7 @@
       state.snapshot = await req('delivery.setPaused', { paused: !state.snapshot.paused });
       render();
       if (state.drawerKind === 'settings') showSettingsDrawer();
-      toast(state.snapshot.paused ? 'Polling dijeda.' : 'Polling dilanjutkan.');
+      toast(state.snapshot.paused ? 'Polling paused.' : 'Polling resumed.');
       return;
     }
 
@@ -1316,7 +1316,7 @@
       state.selectedTicketKey = null;
       state.detailOpen = false;
       render();
-      toast('Mode demo sintetis aktif.');
+      toast('Synthetic demo mode is on.');
       return;
     }
 
@@ -1325,14 +1325,14 @@
       const res = await req('delivery.updateSettings', state.settingsDraft);
       state.snapshot = res.snapshot;
       if (!res.ok) {
-        toast(res.message || 'Pengaturan tidak valid.');
+        toast(res.message || 'Settings are not valid.');
         return;
       }
       state.selectedEventId = null;
       state.selectedTicketKey = null;
       closeLayer();
       render();
-      toast(res.message || 'Pengaturan disimpan.');
+      toast(res.message || 'Settings saved.');
       return;
     }
 
@@ -1340,7 +1340,7 @@
       const provider = el.getAttribute('data-provider');
       const token = (state.secretInputs[provider] || '').trim();
       if (!token) {
-        toast('Masukkan token terlebih dahulu.');
+        toast('Enter a token first.');
         return;
       }
       const res = await req('delivery.saveSecret', { provider, token });
@@ -1366,7 +1366,7 @@
       state.snapshot = await req('delivery.removeLink', { ticketKey: key, linkId });
       render();
       showLinksDrawer();
-      toast('Tautan dihapus.');
+      toast('Link removed.');
       return;
     }
 
@@ -1410,7 +1410,7 @@
       const msg = (($('previewMsg') && $('previewMsg').value) || d.message).trim();
       const subject = (($('previewSubject') && $('previewSubject').value) || d.subject).trim();
       if (!msg) {
-        toast('Isi pesan terlebih dahulu.');
+        toast('Enter a message first.');
         return;
       }
       d.message = msg;
@@ -1462,8 +1462,8 @@
           status: 'failed',
           uncertain: true,
           reason: timedOut
-            ? 'Pengiriman melewati batas waktu. Hasil tidak pasti — periksa tujuan sebelum mencoba lagi; tidak ada pengiriman ulang otomatis.'
-            : 'Pengiriman gagal atau dibatalkan (' + ((err && err.message) || err) + '). Hasil tidak pasti — periksa tujuan sebelum mencoba lagi; tidak ada pengiriman ulang otomatis.',
+            ? 'Sending timed out. The result is uncertain: check the target before trying again. There is no automatic resend.'
+            : 'Sending failed or was cancelled (' + ((err && err.message) || err) + '). The result is uncertain: check the target before trying again. There is no automatic resend.',
           copyPrompt
         };
       } finally {
@@ -1615,7 +1615,7 @@
       render();
     } catch (err) {
       state.loading = false;
-      state.loadError = 'Gagal terhubung ke worker Delivery Desk: ' + (err.message || err);
+      state.loadError = 'Failed to connect to the Delivery Desk worker: ' + (err.message || err);
       render();
     }
   }
