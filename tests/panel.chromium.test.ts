@@ -964,6 +964,83 @@ window.__handlers['delivery.removeLink'] = async function () {
     }
   })
 
+  test('Chat terkait opened from the send result stays on ticket A and Pilih tujuan keeps A after polling inserts B first', async () => {
+    const scenario = `
+window.__sendCalls = [];
+window.__handlers['delivery.listDestinations'] = async function () { return ${JSON.stringify(DESTINATIONS)}; };
+window.__handlers['delivery.listBotChats'] = async function () {
+  return { ok: true, canCreateNew: false, chats: [{ id: 'chat-active', title: 'Topik aktif', lastActivityAt: 200, home: false, closed: false }] };
+};
+window.__handlers['delivery.sendToOrca'] = async function (input) {
+  window.__sendCalls.push({ input: input });
+  const link = { id: 'link-result-a', ticketKey: 'DEMO-101', kind: 'bot', targetId: 'Delivery', targetName: 'Delivery', chatId: 'chat-active', chatTitle: 'Topik hasil kirim', messageId: 'msg-result', targetConfirmed: true, linkedAt: 1700000000000 };
+  window.__snapshot = Object.assign({}, window.__snapshot, { links: { 'DEMO-101': [link] } });
+  return { ok: true, status: 'sent', messageId: 'msg-result', targetConfirmed: true, copyPrompt: 'x', link: link };
+};
+`
+    const snapshotA = makeSnapshot()
+    const eventA = snapshotA.events[0]
+    const ticketA = snapshotA.tickets[0]
+    const eventB = {
+      ...eventA,
+      id: 'event-B',
+      ticketKey: 'DEMO-102',
+      title: 'Aktivitas B baru',
+      subtitle: 'B · baru masuk',
+      body: 'Isi B yang tidak boleh masuk ke draft A',
+      timestamp: eventA.timestamp + 10_000
+    }
+    const ticketB = { ...ticketA, key: 'DEMO-102', title: 'Tiket B', updatedAt: ticketA.updatedAt + 10_000 }
+    const page = await openPage(snapshotA, scenario)
+    try {
+      // Send A to the result drawer while selectedEventId is still null.
+      await openComposeReady(page)
+      await selectValue(page, 'composeBot', 'Delivery')
+      await waitFor(page, 'document.querySelectorAll("#composeChat option").length >= 2')
+      await selectValue(page, 'composeChat', 'chat-active')
+      await waitFor(page, '!document.querySelector(\'[data-action="compose-preview"]\').disabled')
+      await click(page, '[data-action="compose-preview"]')
+      await waitFor(page, 'Boolean(document.querySelector("[data-action=\\"send-confirm\\"]"))')
+      await click(page, '[data-action="send-confirm"]')
+      await waitFor(page, '!!document.querySelector("#layer [data-action=\\"open-links\\"]")')
+
+      // Poll inserts B before A while the result drawer is open.
+      await emitSnapshot(
+        page,
+        makeSnapshot({
+          revision: 2,
+          unreadCount: 2,
+          events: [eventB, eventA],
+          tickets: [ticketB, ticketA],
+          links: { 'DEMO-101': [{ id: 'link-result-a', ticketKey: 'DEMO-101', kind: 'bot', targetId: 'Delivery', targetName: 'Delivery', chatId: 'chat-active', chatTitle: 'Topik hasil kirim', messageId: 'msg-result', targetConfirmed: true, linkedAt: 1700000000000 }] }
+        })
+      )
+      await waitFor(page, 'document.querySelector(".list") && document.querySelector(".list").innerText.includes("Aktivitas B baru")')
+
+      // Chat terkait from the result drawer must show A's link and A's ticket.
+      await click(page, '#layer [data-action="open-links"]')
+      await waitFor(page, 'document.getElementById("layer").innerText.includes("Topik hasil kirim")')
+      const linksText = await page.evaluate<string>('document.getElementById("layer").innerText')
+      assert.ok(linksText.includes('DEMO-101 · Ekspor CSV'), 'Chat terkait from result shows ticket A')
+      assert.equal(linksText.includes('Tiket B'), false)
+
+      await chooseLinkedTargetAndPreview(page)
+      const msgValue = await page.evaluate<string>('document.getElementById("previewMsg").value')
+      assert.ok(msgValue.includes('Bisakah kolom tanggal'), 'draft keeps event A body')
+      assert.equal(msgValue.includes('Isi B'), false)
+
+      await click(page, '[data-action="send-confirm"]')
+      await waitFor(page, 'window.__sendCalls.length === 2')
+      const payload = await page.evaluate<{ ticketKey: string; eventId: string; message: string }>('window.__sendCalls[1].input')
+      assert.equal(payload.ticketKey, 'DEMO-101')
+      assert.equal(payload.eventId, eventA.id)
+      assert.ok(payload.message.includes('Bisakah kolom tanggal'))
+      assert.equal(payload.message.includes('Aktivitas B baru'), false)
+    } finally {
+      await page.close()
+    }
+  })
+
   test('preview shows clear no-sender-identity warning and Salin prompt fallback for impacted modes', async () => {
     const blockedDestinations = {
       ...DESTINATIONS,
