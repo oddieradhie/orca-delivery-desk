@@ -121,19 +121,24 @@ export async function fetchLinear(options: LinearProviderOptions): Promise<Provi
       fetchImpl: options.fetchImpl,
       returnErrorBody: true
     })
-    // GraphQL errors are checked first: Linear sends RATELIMITED inside an HTTP 400 body.
-    const parsed = parseLinearBody(res.text)
-    if (Array.isArray(parsed.errors) && parsed.errors.length > 0) {
-      throw graphqlError(parsed.errors, extraSecrets, res.headers)
-    }
+    // HTTP 429 is a rate limit whatever the body says. Otherwise GraphQL errors are checked before the
+    // status, because Linear sends RATELIMITED inside an HTTP 400 body.
     if (res.status === 429) {
       throw new ProviderHttpError('Linear: batas permintaan tercapai.', 429, retryAfterOrFallback(res.headers))
+    }
+    const parsed = parseLinearBody(res.text)
+    if (parsed?.errors && parsed.errors.length > 0) {
+      throw graphqlError(parsed.errors, extraSecrets, res.headers)
     }
     if (res.status < 200 || res.status >= 300) {
       throw new ProviderHttpError(`Linear: HTTP ${res.status}.`, res.status)
     }
-    const connection = parsed.data?.issues
-    for (const issue of connection?.nodes ?? []) {
+    // A 2xx body must be the expected JSON shape; anything else is an error, never an empty success.
+    const connection = parsed?.data?.issues
+    if (!connection || !Array.isArray(connection.nodes)) {
+      throw new Error('Linear: respons tidak valid.')
+    }
+    for (const issue of connection.nodes) {
       collectIssue(issue, extraSecrets, now, tickets, events)
     }
     const pageInfo = connection?.pageInfo
@@ -144,12 +149,12 @@ export async function fetchLinear(options: LinearProviderOptions): Promise<Provi
   return { tickets, events }
 }
 
-function parseLinearBody(text: string): LinearResponse {
+function parseLinearBody(text: string): LinearResponse | null {
   try {
     const parsed: unknown = JSON.parse(text)
-    return parsed && typeof parsed === 'object' ? (parsed as LinearResponse) : {}
+    return parsed && typeof parsed === 'object' ? (parsed as LinearResponse) : null
   } catch {
-    return {}
+    return null
   }
 }
 
@@ -165,7 +170,7 @@ function graphqlError(
   const first = errors[0]
   const message = redactSecrets(String(first?.message ?? 'Permintaan Linear gagal.'), extraSecrets).slice(0, 180)
   const rateLimited = errors.some(
-    (e) => e.extensions?.code === 'RATELIMITED' || /rate limit/i.test(String(e.message ?? ''))
+    (e) => e.extensions?.code === 'RATELIMITED' || /rate limit|too many requests/i.test(String(e.message ?? ''))
   )
   if (rateLimited) return new ProviderHttpError(`Linear: ${message}`, 429, retryAfterOrFallback(headers))
   return new Error(`Linear: ${message}`)

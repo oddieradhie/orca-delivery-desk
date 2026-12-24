@@ -91,7 +91,7 @@ Ketentuan umum untuk ketiga tracker baru:
 
 **Hak akses minimum**
 - Gunakan API key dengan akses **Read**. Akses data dibatasi per tim: key hanya melihat tim yang diizinkan untuk pengguna pemiliknya, jadi pastikan pemilik key hanya anggota tim yang tercantum di scope.
-- Akun layanan khusus bersifat **opsional**, tetapi disarankan agar akses tetap sempit dan terpisah dari akun pribadi.
+- **Membatasi ke tim yang dipilih**: buat akun layanan khusus yang hanya menjadi anggota tim yang ada di scope, lalu pakai API key dari akun itu. Data tim lain tidak ikut terbaca karena akses key mengikuti akses akunnya. Akun layanan bersifat opsional, tetapi disarankan agar akses tetap sempit dan terpisah dari akun pribadi.
 - Acuan dokumentasi Linear: https://linear.app/docs/api-and-webhooks
 
 **Contoh konfigurasi (sintetis)**
@@ -102,7 +102,7 @@ Ketentuan umum untuk ketiga tracker baru:
 | Scope tim | `ENG, PRD` (kunci tim, maks. 5) |
 | API key | simpan di Orca secrets, bukan di pengaturan |
 
-**Batas dukungan**: hanya Linear cloud (`api.linear.app`); tidak ada URL yang dapat diubah; saat Linear membalas rate limit, polling ditunda sesuai `Retry-After` (cadangan 60 detik); pesan kesalahan dipotong 180 karakter.
+**Batas dukungan**: hanya Linear cloud (`api.linear.app`); 5 komentar terbaru per issue; tidak ada URL yang dapat diubah; saat Linear membalas rate limit, polling ditunda sesuai `Retry-After` (cadangan 60 detik); pesan kesalahan dipotong 180 karakter.
 
 ### GitHub Issues
 

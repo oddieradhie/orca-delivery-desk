@@ -35,6 +35,33 @@ describe('worker integration', () => {
     await worker.deactivate()
   })
 
+  test('regression: a mis-cased persisted GitHub link shows as chat link, removes by any-case key, and stays removed after restart', async () => {
+    const link = {
+      id: 'link-gh-1', ticketKey: 'GH:CONTOH/layanan-sintetis#18', kind: 'bot', targetId: 'bot-1', targetName: 'Delivery',
+      chatId: 'chat-uji', chatTitle: 'Uji', messageId: 'm-1', targetConfirmed: true, linkedAt: 1
+    }
+    const seeded = {
+      ...createEmptyModeState(),
+      followedKeys: ['GH:CONTOH/layanan-sintetis#18'],
+      links: { 'GH:CONTOH/layanan-sintetis#18': [link] }
+    }
+    const first = await mountTestWorker(workerModule, { secretProtection: 'os-keyring', storage: { [LIVE_STORAGE_KEY]: seeded } })
+    const shown = await first.request<AppSnapshot>('delivery.getState')
+    assert.equal(shown.links['GH:contoh/layanan-sintetis#18']?.[0]?.id, 'link-gh-1')
+    assert.equal(shown.links['GH:CONTOH/layanan-sintetis#18'], undefined)
+
+    const removed = await first.request<AppSnapshot>('delivery.removeLink', { ticketKey: 'GH:CONTOH/layanan-sintetis#18', linkId: 'link-gh-1' })
+    assert.equal(removed.links['GH:contoh/layanan-sintetis#18'], undefined)
+    const persisted = first.data().storage[LIVE_STORAGE_KEY]
+    await first.deactivate()
+
+    const second = await mountTestWorker(workerModule, { secretProtection: 'os-keyring', storage: { [LIVE_STORAGE_KEY]: persisted } })
+    const afterRestart = await second.request<AppSnapshot>('delivery.getState')
+    assert.equal(afterRestart.links['GH:contoh/layanan-sintetis#18'], undefined)
+    assert.deepEqual(second.refusals, [])
+    await second.deactivate()
+  })
+
   test('enforces version v0.2.0, live/demo isolation, and statusBar updates', async () => {
     const worker = await mountTestWorker(workerModule, { secretProtection: 'os-keyring' })
 

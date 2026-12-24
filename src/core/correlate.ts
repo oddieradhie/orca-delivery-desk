@@ -493,12 +493,18 @@ function collectEventKeys(
   ev: Omit<ActivityEvent, 'unread' | 'isBaseline' | 'correlation'>,
   nativeIndex: ReadonlyMap<string, string[]>
 ): string[] {
-  const keys = new Set<string>()
-  if (ev.ticketKey) keys.add(canonicalTicketKey(ev.ticketKey))
-  if (EXPLICIT_TRACKERS.has(ev.provider) && ev.ticketKey) return Array.from(keys)
+  // Explicit tracker events keep their own key.
+  if (EXPLICIT_TRACKERS.has(ev.provider) && ev.ticketKey) return [canonicalTicketKey(ev.ticketKey)]
+  // Every other key, including a plain key the provider guessed (ticketKey), is resolved only through the
+  // native index. A key that matches nothing adds no candidate, so no fictitious ticket is created.
   const haystack = [ev.title, ev.subtitle, ev.branch, ev.body].filter(Boolean).join(' ')
-  for (const k of extractTicketKeys(haystack)) {
-    for (const candidate of nativeIndex.get(k) ?? []) keys.add(candidate)
+  const raw = [ev.ticketKey, ...extractTicketKeys(haystack)].filter((k): k is string => Boolean(k))
+  const keys = new Set<string>()
+  for (const r of raw) {
+    const key = canonicalTicketKey(r)
+    const native = nativeTrackerKey(key) ?? (key.includes(':') ? null : key)
+    if (!native) continue
+    for (const candidate of nativeIndex.get(native) ?? []) keys.add(candidate)
   }
   return Array.from(keys)
 }

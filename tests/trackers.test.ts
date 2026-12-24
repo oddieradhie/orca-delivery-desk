@@ -6,6 +6,8 @@ import { ProviderHttpError, parseRateLimitResetMs } from '../src/providers/http'
 import { adfToText, fetchJira, parseJiraProjects, validateJiraConfig } from '../src/providers/jira'
 import { fetchLinear, validateLinearConfig } from '../src/providers/linear'
 import { fetchGitHub, parseGitHubRepos, validateGitHubConfig } from '../src/providers/github'
+import { fetchGitLab } from '../src/providers/gitlab'
+import { fetchJenkins } from '../src/providers/jenkins'
 import { correlateData } from '../src/core/correlate'
 
 const base = (over: Partial<DeliverySettings>): DeliverySettings => ({ ...DEFAULT_SETTINGS, ...over })
@@ -335,5 +337,166 @@ describe('persisted tracker keys migrate to canonical form without losing links'
     assert.deepEqual(merged.map((l) => l.id).sort(), ['a', 'b'])
     assert.ok(merged.every((l) => l.ticketKey === 'GH:contoh/layanan-sintetis#18'))
     assert.equal(Object.keys(state.links).length, 1)
+  })
+})
+
+// Real provider output: events come from fetchGitLab / fetchJenkins fixtures, not hand-written objects.
+const GITLAB_SETTINGS = base({ gitlabEnabled: true, gitlabUrl: 'https://gitlab.com', gitlabProjects: 'grup/layanan-laporan' })
+const JENKINS_SETTINGS = base({
+  jenkinsEnabled: true,
+  jenkinsUrl: 'https://jenkins.example.invalid',
+  jenkinsJobs: 'tim/layanan-api'
+})
+
+function gitlabMrFetch(mr: Record<string, unknown>): typeof fetch {
+  return (async (input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/merge_requests?')) return jsonResponse([mr])
+    if (url.includes('/approvals')) return jsonResponse({ approved: false, approvals_left: 1 })
+    return jsonResponse([])
+  }) as typeof fetch
+}
+
+function jenkinsJobFetch(displayName: string, commitMsg?: string): typeof fetch {
+  const job = {
+    _class: 'hudson.model.FreeStyleProject',
+    name: 'layanan-api',
+    fullName: 'tim/layanan-api',
+    url: 'https://jenkins.example.invalid/job/tim/job/layanan-api/',
+    lastBuild: {
+      number: 412,
+      result: 'FAILURE',
+      building: false,
+      displayName,
+      url: 'https://jenkins.example.invalid/job/tim/job/layanan-api/412/',
+      timestamp: Date.now(),
+      changeSets: commitMsg ? [{ items: [{ msg: commitMsg, author: { fullName: 'Dewi' } }] }] : []
+    }
+  }
+  return (async () => jsonResponse(job)) as typeof fetch
+}
+
+function correlateWith(rawTickets: Array<{ key: string }>, rawEvents: unknown[]) {
+  const now = Date.now()
+  return correlateData({
+    rawTickets: rawTickets.map((t) => ({ ...t, title: t.key, state: 'Terbuka', tone: 'blue', repo: '', updatedAt: now, url: '' })),
+    rawEvents: rawEvents as never,
+    followedKeys: new Set<string>(),
+    existingUnreadById: new Map<string, boolean>(),
+    baselineDone: new Set<string>()
+  } as never)
+}
+
+describe('real GitLab and Jenkins events with a guessed plain key resolve through the native index', () => {
+  test('GitLab SYN-7 (branch only) matches the single Jira ticket, with and without the key in the body', async () => {
+    for (const description of ['', 'Lanjutan SYN-7']) {
+      const mr = {
+        iid: 18, title: 'Perbaikan ekspor', description, source_branch: 'SYN-7-ekspor', target_branch: 'main',
+        state: 'opened', updated_at: new Date().toISOString(), web_url: 'https://gitlab.com/grup/layanan-laporan/-/merge_requests/18',
+        sha: 'abc1234def5678', author: { name: 'Budi' }
+      }
+      const events = await fetchGitLab({ settings: GITLAB_SETTINGS, token: 'glpat-sintetis-uji', fetchImpl: gitlabMrFetch(mr) })
+      assert.equal(events.events[0].ticketKey, 'SYN-7', 'provider guesses the plain key')
+      const res = correlateWith([{ key: 'JIRA:SYN-7' }], events.events)
+      const mrEvent = res.events.find((e) => e.provider === 'gitlab' && e.kind === 'mr')!
+      assert.equal(mrEvent.ticketKey, 'JIRA:SYN-7', `description=${JSON.stringify(description)}`)
+      assert.equal(mrEvent.correlation.status, 'cocok', `description=${JSON.stringify(description)}`)
+      assert.equal(res.tickets.some((t) => t.key === 'SYN-7'), false, 'no fictitious plain-key ticket')
+    }
+  })
+
+  test('Jenkins ENG-42 matches the single Linear ticket, with the key in the body and with the key only guessed from a commit', async () => {
+    const variants: Array<[string, string, string | undefined]> = [
+      ['key in displayName', '#412 ENG-42 perbaikan', undefined],
+      ['key only in commit message', '#412 perbaikan', 'ENG-42 perbaiki ekspor']
+    ]
+    for (const [label, displayName, commitMsg] of variants) {
+      const events = await fetchJenkins({ settings: JENKINS_SETTINGS, token: 'jenkins-sintetis-uji', fetchImpl: jenkinsJobFetch(displayName, commitMsg) })
+      const build = events.events.find((e) => e.provider === 'jenkins' && e.kind === 'build')!
+      assert.equal(build.ticketKey, 'ENG-42', `${label}: provider guesses the plain key`)
+      const res = correlateWith([{ key: 'LINEAR:ENG-42' }], events.events)
+      const ev = res.events.find((e) => e.id === build.id)!
+      assert.equal(ev.ticketKey, 'LINEAR:ENG-42', label)
+      assert.equal(ev.correlation.status, 'cocok', label)
+      assert.equal(res.tickets.some((t) => t.key === 'ENG-42'), false, label)
+    }
+  })
+
+  test('a plain key shared by Kerjan and Jira stays ambiguous for a GitLab event', async () => {
+    const mr = {
+      iid: 7, title: 'Perbaikan', description: '', source_branch: 'ABC-12-uji', target_branch: 'main',
+      state: 'opened', updated_at: new Date().toISOString(), web_url: 'https://gitlab.com/grup/layanan-laporan/-/merge_requests/7',
+      sha: 'fedcba9876', author: { name: 'Budi' }
+    }
+    const events = await fetchGitLab({ settings: GITLAB_SETTINGS, token: 'glpat-sintetis-uji', fetchImpl: gitlabMrFetch(mr) })
+    const res = correlateWith([{ key: 'ABC-12' }, { key: 'JIRA:ABC-12' }], events.events)
+    const mrEvent = res.events.find((e) => e.provider === 'gitlab' && e.kind === 'mr')!
+    assert.equal(mrEvent.correlation.status, 'ambigu')
+    assert.equal(mrEvent.ticketKey, null)
+  })
+
+  test('an unknown plain key from a GitLab event creates no ticket', async () => {
+    const mr = {
+      iid: 9, title: 'Perbaikan', description: '', source_branch: 'SYN-99-uji', target_branch: 'main',
+      state: 'opened', updated_at: new Date().toISOString(), web_url: 'https://gitlab.com/grup/layanan-laporan/-/merge_requests/9',
+      sha: '0123456789', author: { name: 'Budi' }
+    }
+    const events = await fetchGitLab({ settings: GITLAB_SETTINGS, token: 'glpat-sintetis-uji', fetchImpl: gitlabMrFetch(mr) })
+    const res = correlateWith([{ key: 'JIRA:SYN-7' }], events.events)
+    assert.equal(res.tickets.some((t) => t.key.includes('SYN-99')), false)
+    assert.equal(res.events.find((e) => e.kind === 'mr')!.correlation.status, 'belum_terhubung')
+  })
+})
+
+describe('Linear HTTP and body handling', () => {
+  const settings = base({ linearEnabled: true, linearTeams: 'ENG' })
+  const call = (fetchImpl: typeof fetch) => fetchLinear({ settings, token: 'lin_api_sintetis', fetchImpl })
+
+  test('HTTP 429 is a rate limit even when the GraphQL body has no code, honouring Retry-After 30', async () => {
+    const fetchImpl = (async () =>
+      jsonResponse({ errors: [{ message: 'Too many requests' }] }, 429, { 'retry-after': '30' })) as typeof fetch
+    const err = await call(fetchImpl).catch((e: unknown) => e)
+    assert.ok(err instanceof ProviderHttpError)
+    assert.equal((err as ProviderHttpError).status, 429)
+    assert.equal((err as ProviderHttpError).retryAfterMs, 30_000)
+  })
+
+  test('HTTP 429 without a Retry-After header falls back to 60 seconds', async () => {
+    const fetchImpl = (async () => jsonResponse({ errors: [{ message: 'Too many requests' }] }, 429)) as typeof fetch
+    const err = await call(fetchImpl).catch((e: unknown) => e)
+    assert.ok(err instanceof ProviderHttpError)
+    assert.equal((err as ProviderHttpError).retryAfterMs, 60_000)
+  })
+
+  test('HTTP 400 with RATELIMITED keeps its 429 classification', async () => {
+    const fetchImpl = (async () =>
+      jsonResponse({ errors: [{ message: 'Rate limit', extensions: { code: 'RATELIMITED' } }] }, 400)) as typeof fetch
+    const err = await call(fetchImpl).catch((e: unknown) => e)
+    assert.ok(err instanceof ProviderHttpError)
+    assert.equal((err as ProviderHttpError).status, 429)
+  })
+
+  test('2xx HTML, empty, invalid JSON and bodies without data.issues fail with a controlled error, never a silent empty success', async () => {
+    const leak = 'BODY-MENTAH-RAHASIA'
+    const bodies: Array<[string, Response]> = [
+      ['html', new Response(`<html><body>${leak}</body></html>`, { status: 200, headers: { 'Content-Type': 'text/html' } })],
+      ['kosong', new Response('', { status: 200 })],
+      ['json-rusak', new Response(`{${leak}`, { status: 200, headers: { 'Content-Type': 'application/json' } })],
+      ['tanpa-issues', jsonResponse({ data: {} })]
+    ]
+    for (const [label, res] of bodies) {
+      const err = await call((async () => res) as typeof fetch).catch((e: unknown) => e) as Error
+      assert.ok(err instanceof Error, `${label} must fail`)
+      assert.ok(!(err instanceof ProviderHttpError), `${label} is not a rate limit`)
+      assert.ok(err.message.startsWith('Linear:'), `${label}: ${err.message}`)
+      assert.ok(!err.message.includes(leak), `${label} leaks body`)
+    }
+  })
+
+  test('a valid response with an empty nodes list succeeds with no tickets', async () => {
+    const fetchImpl = (async () =>
+      jsonResponse({ data: { issues: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } } })) as typeof fetch
+    const result = await call(fetchImpl)
+    assert.deepEqual(result, { tickets: [], events: [] })
   })
 })
