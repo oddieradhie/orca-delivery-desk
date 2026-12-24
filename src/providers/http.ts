@@ -23,6 +23,8 @@ export interface SafeFetchOptions {
   extraSecrets?: readonly string[]
   fetchImpl?: typeof fetch
   signal?: AbortSignal
+  // Return non-2xx bodies to the caller (e.g. GraphQL errors sent with HTTP 400) instead of throwing.
+  returnErrorBody?: boolean
 }
 
 export interface SafeFetchResponse {
@@ -244,7 +246,7 @@ export async function safeFetchText(url: string, options: SafeFetchOptions): Pro
       }
     }
 
-    if (!res.ok) {
+    if (!res.ok && !options.returnErrorBody) {
       const errBody = await readStreamHead(res, 1024)
       const retryAfterMs = parseRetryAfterMs(res.headers.get('retry-after')) ?? parseRateLimitResetMs(res.headers)
       const detail = redactSecrets(errBody.text.slice(0, 180), options.extraSecrets).replace(/\s+/g, ' ').trim()

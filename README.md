@@ -50,7 +50,7 @@ Semua sumber bersifat **opsional**, dimatikan secara default, dan hanya dibaca (
 |---|---|---|---|
 | **Jira Cloud** | Baru di v0.2.0 | Issue per proyek, status, komentar | 10 proyek, 25 issue per halaman, 2 halaman |
 | **Linear** | Baru di v0.2.0 | Issue per tim, status, komentar | 5 tim, 25 issue per halaman, 2 halaman |
-| **GitHub Issues** | Baru di v0.2.0 | Issue per repo, komentar | 5 repo, 30 issue per halaman, 2 halaman |
+| **GitHub Issues** | Baru di v0.2.0 | Issue per repo, komentar | 5 repo, 30 item per halaman, 2 halaman untuk issue dan 2 halaman untuk komentar |
 | Kerjan (MCP) | Sudah ada | `list_tickets`, `get_ticket` | sesuai bagian Kerjan |
 | GitLab | Sudah ada | Merge request, notes | sesuai bagian GitLab |
 | Jenkins | Sudah ada | Build dan multibranch | sesuai bagian Jenkins |
@@ -90,7 +90,9 @@ Ketentuan umum untuk ketiga tracker baru:
 - Workspace Linear dan **API key pribadi** (dibuat di pengaturan akun Linear).
 
 **Hak akses minimum**
-- Linear tidak punya izin baca-saja untuk API key. Key mewarisi akses pengguna pemiliknya. Karena itu gunakan **akun layanan khusus** yang hanya menjadi anggota tim yang dipantau.
+- Gunakan API key dengan akses **Read**. Akses data dibatasi per tim: key hanya melihat tim yang diizinkan untuk pengguna pemiliknya, jadi pastikan pemilik key hanya anggota tim yang tercantum di scope.
+- Akun layanan khusus bersifat **opsional**, tetapi disarankan agar akses tetap sempit dan terpisah dari akun pribadi.
+- Acuan dokumentasi Linear: https://linear.app/docs/api-and-webhooks
 
 **Contoh konfigurasi (sintetis)**
 
@@ -120,7 +122,7 @@ Ketentuan umum untuk ketiga tracker baru:
 | Scope repo | `contoh/layanan-sintetis` (format `owner/repo`, maks. 5, dipisah koma) |
 | Token | simpan di Orca secrets, bukan di pengaturan |
 
-**Batas dukungan**: hanya github.com; GitHub Enterprise Server belum didukung; pull request dan komentarnya diabaikan; rate limit dibaca dari `x-ratelimit-reset` saat kuota habis.
+**Batas dukungan**: hanya github.com; GitHub Enterprise Server belum didukung; repo harus `owner/repo` yang valid (entri lain menggagalkan seluruh scope sebelum permintaan dikirim); pull request dan komentarnya diabaikan; komentar hanya diambil untuk issue yang muncul di 2 halaman issue pada siklus itu; rate limit dibaca dari `x-ratelimit-reset` saat kuota habis.
 
 ## Meninjau Izin dan Fingerprint
 

@@ -2,7 +2,7 @@
   "name": "orca-delivery-desk",
   "version": "0.2.0",
   "private": true,
-  "description": "Plugin Orca Delivery Desk v0.1.0 untuk memantau Kerjan MCP, GitLab, dan Jenkins secara read-only.",
+  "description": "Plugin Orca Delivery Desk v0.2.0 untuk memantau Jira Cloud, Linear, GitHub Issues, Kerjan MCP, GitLab, dan Jenkins secara read-only.",
   "repository": {
     "type": "git",
     "url": "https://github.com/oddieradhie/orca-delivery-desk"

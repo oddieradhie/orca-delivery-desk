@@ -12,12 +12,23 @@ export function linearTicketKey(identifier: string): string {
 }
 
 export function githubTicketKey(repo: string, issueNumber: number): string {
-  return `GH:${repo.trim().toLowerCase()}#${issueNumber}`
+  return canonicalTicketKey(`GH:${repo}#${issueNumber}`)
 }
 
-// Keys that already carry a namespace are kept as written; Kerjan keys are upper-cased.
+// The single normaliser for every ticket key: follow, send, link lookup, removal, persistence and
+// migration all go through it. GitHub repo paths are case-insensitive, so they are lowercased
+// (the #number stays as written); Kerjan, Jira and Linear identifiers are upper-cased.
 export function canonicalTicketKey(key: string): string {
-  return key.includes(':') ? key : key.toUpperCase()
+  const k = String(key ?? '').trim()
+  if (k.startsWith('GH:')) {
+    const body = k.slice('GH:'.length)
+    const hash = body.lastIndexOf('#')
+    const repo = hash < 0 ? body : body.slice(0, hash)
+    return `GH:${repo.toLowerCase()}${hash < 0 ? '' : body.slice(hash)}`
+  }
+  if (k.startsWith('JIRA:')) return `JIRA:${k.slice('JIRA:'.length).toUpperCase()}`
+  if (k.startsWith('LINEAR:')) return `LINEAR:${k.slice('LINEAR:'.length).toUpperCase()}`
+  return k.toUpperCase()
 }
 
 export function providerOfTicketKey(key: string): ProviderId {

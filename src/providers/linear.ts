@@ -2,7 +2,7 @@ import type { ActivityEvent, BadgeTone, DeliverySettings, ProviderFetchResult, T
 import { linearTicketKey } from '../core/keys'
 import { redactSecrets, truncateText, validateExternalLink } from '../core/security'
 import { parseScopeList } from './gitlab'
-import { ProviderHttpError, safeFetchText } from './http'
+import { ProviderHttpError, parseRetryAfterMs, safeFetchText } from './http'
 
 // Linear GraphQL API. Personal API keys are sent as the raw Authorization value (no "Bearer").
 const ENDPOINT = 'https://api.linear.app/graphql'
@@ -118,11 +118,19 @@ export async function fetchLinear(options: LinearProviderOptions): Promise<Provi
       expectedOrigin: 'https://api.linear.app',
       timeoutMs: options.timeoutMs ?? 12_000,
       extraSecrets,
-      fetchImpl: options.fetchImpl
+      fetchImpl: options.fetchImpl,
+      returnErrorBody: true
     })
-    const parsed = JSON.parse(res.text) as LinearResponse
+    // GraphQL errors are checked first: Linear sends RATELIMITED inside an HTTP 400 body.
+    const parsed = parseLinearBody(res.text)
     if (Array.isArray(parsed.errors) && parsed.errors.length > 0) {
-      throw graphqlError(parsed.errors, extraSecrets)
+      throw graphqlError(parsed.errors, extraSecrets, res.headers)
+    }
+    if (res.status === 429) {
+      throw new ProviderHttpError('Linear: batas permintaan tercapai.', 429, retryAfterOrFallback(res.headers))
+    }
+    if (res.status < 200 || res.status >= 300) {
+      throw new ProviderHttpError(`Linear: HTTP ${res.status}.`, res.status)
     }
     const connection = parsed.data?.issues
     for (const issue of connection?.nodes ?? []) {
@@ -136,16 +144,30 @@ export async function fetchLinear(options: LinearProviderOptions): Promise<Provi
   return { tickets, events }
 }
 
+function parseLinearBody(text: string): LinearResponse {
+  try {
+    const parsed: unknown = JSON.parse(text)
+    return parsed && typeof parsed === 'object' ? (parsed as LinearResponse) : {}
+  } catch {
+    return {}
+  }
+}
+
+function retryAfterOrFallback(headers: Headers): number {
+  return parseRetryAfterMs(headers.get('retry-after')) ?? RATE_LIMIT_FALLBACK_MS
+}
+
 function graphqlError(
   errors: NonNullable<LinearResponse['errors']>,
-  extraSecrets: readonly string[]
+  extraSecrets: readonly string[],
+  headers: Headers
 ): Error {
   const first = errors[0]
   const message = redactSecrets(String(first?.message ?? 'Permintaan Linear gagal.'), extraSecrets).slice(0, 180)
   const rateLimited = errors.some(
     (e) => e.extensions?.code === 'RATELIMITED' || /rate limit/i.test(String(e.message ?? ''))
   )
-  if (rateLimited) return new ProviderHttpError(`Linear: ${message}`, 429, RATE_LIMIT_FALLBACK_MS)
+  if (rateLimited) return new ProviderHttpError(`Linear: ${message}`, 429, retryAfterOrFallback(headers))
   return new Error(`Linear: ${message}`)
 }
 

@@ -476,7 +476,7 @@
     if (state.loading && !state.snapshot) {
       base.innerHTML =
         '<div class="empty" style="padding-top:90px">' + icon('refresh', 26) +
-        '<p style="margin-top:12px">Memuat Delivery Desk v0.1.0…</p></div>';
+        '<p style="margin-top:12px">Memuat Delivery Desk v0.2.0…</p></div>';
       return;
     }
     if (state.loadError && !state.snapshot) {

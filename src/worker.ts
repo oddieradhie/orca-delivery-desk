@@ -27,6 +27,7 @@ import {
   createDemoDestinations,
   createDemoFollowUpEvent
 } from './core/demo'
+import { canonicalTicketKey } from './core/keys'
 import { OrcaBridge } from './core/orcaBridge'
 import { PollingCoordinator, type ProviderRunner } from './core/poller'
 import { sanitizeErrorMessage, validateServiceUrl } from './core/security'
@@ -107,7 +108,7 @@ function makeSendDedupKey(input: {
 }): string {
   return [
     input.mode,
-    input.ticketKey.toUpperCase(),
+    canonicalTicketKey(input.ticketKey),
     input.eventId,
     input.targetId || input.targetName,
     input.chatMode ?? '',
@@ -573,7 +574,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('delivery.toggleFollow', async (input) => {
     await ensureReady()
     const state = currentModeState()
-    const key = String(input?.ticketKey ?? '').trim().toUpperCase()
+    const key = canonicalTicketKey(String(input?.ticketKey ?? ''))
     if (!key) return buildSnapshot()
     const set = new Set(state.followedKeys)
     if (set.has(key)) set.delete(key)
@@ -794,7 +795,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         }
         if (finalResult.ok && finalResult.link) {
           const targetState = effectiveDemo ? demoState : liveState
-          const key = finalResult.link.ticketKey.toUpperCase()
+          const key = canonicalTicketKey(finalResult.link.ticketKey)
           const existing = targetState.links[key] ?? []
           targetState.links[key] = mergeTicketLink(existing, finalResult.link)
           await persistModeState(effectiveDemo ? 'demo' : 'live')
@@ -815,7 +816,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('delivery.removeLink', async (input) => {
     await ensureReady()
     const state = currentModeState()
-    const key = String(input?.ticketKey ?? '').trim().toUpperCase()
+    const key = canonicalTicketKey(String(input?.ticketKey ?? ''))
     const linkId = String(input?.linkId ?? '')
     if (key && state.links[key]) {
       state.links[key] = state.links[key].filter((l) => l.id !== linkId)

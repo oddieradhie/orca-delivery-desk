@@ -72,4 +72,22 @@ describe('panel UI & manifest consistency', () => {
       }
     }
   })
+
+  test('version is the same in package.json, manifest, protocol, panel title, loading label and status tooltip', () => {
+    const version = '0.2.0'
+    const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
+    const manifest = JSON.parse(readFileSync(resolve(root, 'orca-plugin.json'), 'utf8'))
+    const protocol = readFileSync(resolve(root, 'src/protocol.ts'), 'utf8')
+    const html = readFileSync(resolve(root, 'src/panel/index.html'), 'utf8')
+    const js = readFileSync(resolve(root, 'src/panel/app.js'), 'utf8')
+    assert.equal(pkg.version, version)
+    assert.equal(manifest.version, version)
+    assert.ok(protocol.includes(`APP_VERSION = '${version}'`))
+    assert.ok(protocol.includes(`APP_VERSION_LABEL = 'v${version}'`))
+    assert.ok(html.includes(`Delivery Desk v${version}`))
+    assert.ok(js.includes(`Memuat Delivery Desk v${version}`))
+    assert.ok(manifest.contributes.statusBarItems[0].tooltip.includes(`v${version}`))
+    assert.ok(pkg.description.includes(`v${version}`))
+    assert.ok(!/v0\.1\.0/.test(JSON.stringify([pkg.description, manifest.description, html, js])))
+  })
 })

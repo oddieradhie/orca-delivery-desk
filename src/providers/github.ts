@@ -10,7 +10,9 @@ const MAX_REPOS = 5
 const MAX_PAGES = 2
 const PAGE_SIZE = 30
 const LOOKBACK_DAYS = 7
-const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
+// owner: GitHub login rules. repo: letters, digits, '_', '.', '-' but never the '.' or '..' segments.
+const OWNER_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/
+const REPO_SEGMENT_PATTERN = /^(?!\.{1,2}$)[A-Za-z0-9_.-]{1,100}$/
 
 export interface GitHubProviderOptions {
   settings: DeliverySettings
@@ -41,16 +43,34 @@ interface GitHubComment {
   user?: { login?: string } | null
 }
 
+function isValidRepo(entry: string): boolean {
+  const parts = entry.split('/')
+  return parts.length === 2 && OWNER_PATTERN.test(parts[0]) && REPO_SEGMENT_PATTERN.test(parts[1])
+}
+
+// Entries that do not match owner/repo. Any of them rejects the whole scope before a request is made.
+export function invalidGitHubRepos(raw: string): string[] {
+  return parseScopeList(raw).filter((r) => !isValidRepo(r))
+}
+
 export function parseGitHubRepos(raw: string): string[] {
   return parseScopeList(raw)
-    .filter((r) => REPO_PATTERN.test(r))
+    .filter(isValidRepo)
     .map((r) => r.toLowerCase())
     .slice(0, MAX_REPOS)
+}
+
+// Each path segment is encoded on its own so a crafted value cannot change the request path.
+function repoPath(repo: string): string {
+  return repo.split('/').map((part) => encodeURIComponent(part)).join('/')
 }
 
 export function validateGitHubConfig(settings: DeliverySettings, hasToken: boolean): { ok: boolean; reason?: string } {
   if (parseGitHubRepos(settings.githubRepos).length === 0) {
     return { ok: false, reason: 'Scope repo GitHub belum diisi (format owner/repo).' }
+  }
+  if (invalidGitHubRepos(settings.githubRepos).length > 0) {
+    return { ok: false, reason: 'Scope repo GitHub memuat entri yang bukan format owner/repo.' }
   }
   if (!hasToken) return { ok: false, reason: 'Token GitHub belum disimpan di Orca secrets.' }
   return { ok: true }
@@ -70,6 +90,9 @@ function issueNumberFromUrl(url: string | undefined): number | null {
 export async function fetchGitHub(options: GitHubProviderOptions): Promise<ProviderFetchResult> {
   const repos = parseGitHubRepos(options.settings.githubRepos)
   if (repos.length === 0) throw new Error('Scope repo GitHub belum diisi.')
+  if (invalidGitHubRepos(options.settings.githubRepos).length > 0) {
+    throw new Error('Scope repo GitHub memuat entri yang bukan format owner/repo.')
+  }
   const token = options.token?.trim()
   if (!token) throw new Error('Token GitHub belum tersedia di Orca secrets.')
 
@@ -87,7 +110,7 @@ export async function fetchGitHub(options: GitHubProviderOptions): Promise<Provi
   for (const repo of repos) {
     const issuesSeen = new Set<number>()
     for (let page = 1; page <= MAX_PAGES; page++) {
-      const url = `${API}/repos/${repo}/issues?state=all&sort=updated&direction=desc&since=${encodeURIComponent(since)}&per_page=${PAGE_SIZE}&page=${page}`
+      const url = `${API}/repos/${repoPath(repo)}/issues?state=all&sort=updated&direction=desc&since=${encodeURIComponent(since)}&per_page=${PAGE_SIZE}&page=${page}`
       const res = await safeFetchText(url, {
         headers,
         expectedOrigin: API,
@@ -107,20 +130,26 @@ export async function fetchGitHub(options: GitHubProviderOptions): Promise<Provi
 
     // Comments are fetched per repo (one page) and kept only for issues seen in this cycle,
     // which also drops comments that belong to pull requests.
+    // Comments are paged like issues (bounded by MAX_PAGES, newest first). A full page of comments on
+    // pull requests or on issues outside this cycle does not stop the scan: the next page is read.
     if (issuesSeen.size > 0) {
-      const commentsUrl = `${API}/repos/${repo}/issues/comments?sort=updated&direction=desc&since=${encodeURIComponent(since)}&per_page=${PAGE_SIZE}`
-      const res = await safeFetchText(commentsUrl, {
-        headers,
-        expectedOrigin: API,
-        timeoutMs: options.timeoutMs ?? 12_000,
-        extraSecrets,
-        fetchImpl: options.fetchImpl
-      })
-      const comments = JSON.parse(res.text) as GitHubComment[]
-      for (const comment of Array.isArray(comments) ? comments : []) {
-        const number = issueNumberFromUrl(comment?.issue_url)
-        if (number === null || !issuesSeen.has(number)) continue
-        collectComment(repo, number, comment, extraSecrets, now, events)
+      for (let page = 1; page <= MAX_PAGES; page++) {
+        const commentsUrl = `${API}/repos/${repoPath(repo)}/issues/comments?sort=updated&direction=desc&since=${encodeURIComponent(since)}&per_page=${PAGE_SIZE}&page=${page}`
+        const res = await safeFetchText(commentsUrl, {
+          headers,
+          expectedOrigin: API,
+          timeoutMs: options.timeoutMs ?? 12_000,
+          extraSecrets,
+          fetchImpl: options.fetchImpl
+        })
+        const comments = JSON.parse(res.text) as GitHubComment[]
+        if (!Array.isArray(comments)) break
+        for (const comment of comments) {
+          const number = issueNumberFromUrl(comment?.issue_url)
+          if (number === null || !issuesSeen.has(number)) continue
+          collectComment(repo, number, comment, extraSecrets, now, events)
+        }
+        if (comments.length < PAGE_SIZE) break
       }
     }
   }

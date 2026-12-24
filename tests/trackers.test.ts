@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { correlateData } from '../src/core/correlate'
-import { githubTicketKey, jiraTicketKey, linearTicketKey, nativeTrackerKey, providerOfTicketKey } from '../src/core/keys'
+import { canonicalTicketKey, githubTicketKey, jiraTicketKey, linearTicketKey, nativeTrackerKey, providerOfTicketKey } from '../src/core/keys'
 import { DEFAULT_SETTINGS, type DeliverySettings } from '../src/protocol'
-import { parseRateLimitResetMs } from '../src/providers/http'
-import { adfToText, parseJiraProjects, validateJiraConfig } from '../src/providers/jira'
-import { validateLinearConfig } from '../src/providers/linear'
+import { ProviderHttpError, parseRateLimitResetMs } from '../src/providers/http'
+import { adfToText, fetchJira, parseJiraProjects, validateJiraConfig } from '../src/providers/jira'
+import { fetchLinear, validateLinearConfig } from '../src/providers/linear'
 import { fetchGitHub, parseGitHubRepos, validateGitHubConfig } from '../src/providers/github'
+import { correlateData } from '../src/core/correlate'
 
 const base = (over: Partial<DeliverySettings>): DeliverySettings => ({ ...DEFAULT_SETTINGS, ...over })
 
@@ -116,5 +116,224 @@ describe('correlation across trackers', () => {
     } as never)
     assert.equal(res.events[0].ticketKey, 'JIRA:ABC-12')
     assert.equal(res.events[0].correlation.status, 'cocok')
+  })
+})
+
+function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } })
+}
+
+describe('Jira Cloud fetch', () => {
+  const settings = base({
+    jiraEnabled: true,
+    jiraUrl: 'https://nama-situs.atlassian.net',
+    jiraEmail: 'pembaca@example.invalid',
+    jiraProjects: 'SYN, LAY'
+  })
+
+  test('bounds the JQL to the scoped projects, uses Basic auth, follows nextPageToken and reads ADF comments', async () => {
+    const bodies: Array<Record<string, unknown>> = []
+    const auths: string[] = []
+    const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)))
+      auths.push(new Headers(init?.headers).get('authorization') ?? '')
+      const page = bodies.length
+      const issue = {
+        key: page === 1 ? 'SYN-7' : 'LAY-3',
+        fields: {
+          summary: page === 1 ? 'Ekspor CSV' : 'Sinkron tagihan',
+          status: { name: 'Dikerjakan', statusCategory: { key: 'indeterminate' } },
+          updated: new Date(Date.now() - page * 1000).toISOString(),
+          project: { key: page === 1 ? 'SYN' : 'LAY' },
+          comment: {
+            comments: [
+              {
+                id: `c${page}`,
+                author: { displayName: 'Sari' },
+                updated: new Date().toISOString(),
+                body: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Catatan ADF' }] }] }
+              }
+            ]
+          }
+        }
+      }
+      return jsonResponse(
+        page === 1 ? { issues: [issue], nextPageToken: 'halaman-2', isLast: false } : { issues: [issue], isLast: true }
+      )
+    }) as typeof fetch
+
+    const result = await fetchJira({ settings, token: 'token-sintetis-uji', fetchImpl })
+    assert.equal(bodies.length, 2)
+    assert.equal(bodies[0].jql, 'project in ("SYN", "LAY") AND updated >= -7d ORDER BY updated DESC')
+    assert.equal(bodies[0].maxResults, 25)
+    assert.equal(bodies[1].nextPageToken, 'halaman-2')
+    assert.ok(auths.every((a) => a.startsWith('Basic ')))
+    assert.equal(Buffer.from(auths[0].slice(6), 'base64').toString(), 'pembaca@example.invalid:token-sintetis-uji')
+    assert.deepEqual(result.tickets.map((t) => t.key), ['JIRA:SYN-7', 'JIRA:LAY-3'])
+    assert.ok(result.events.some((e) => e.kind === 'comment' && e.body === 'Catatan ADF' && e.ticketKey === 'JIRA:SYN-7'))
+  })
+
+  test('stops after the page cap even when Jira keeps returning a token', async () => {
+    let calls = 0
+    const fetchImpl = (async () => {
+      calls++
+      return jsonResponse({ issues: [], nextPageToken: `t${calls}`, isLast: false })
+    }) as typeof fetch
+    await fetchJira({ settings, token: 'token-sintetis-uji', fetchImpl })
+    assert.equal(calls, 2)
+  })
+})
+
+describe('Linear fetch rate limits and errors', () => {
+  const settings = base({ linearEnabled: true, linearTeams: 'ENG' })
+  const rateLimitBody = { errors: [{ message: 'Rate limit exceeded', extensions: { code: 'RATELIMITED' } }] }
+
+  test('a GraphQL RATELIMITED error inside HTTP 400 is a 429 that honours Retry-After', async () => {
+    const fetchImpl = (async () =>
+      jsonResponse(rateLimitBody, 400, { 'retry-after': '45' })) as typeof fetch
+    const err = await fetchLinear({ settings, token: 'lin_api_sintetis', fetchImpl }).catch((e: unknown) => e)
+    assert.ok(err instanceof ProviderHttpError)
+    assert.equal((err as ProviderHttpError).status, 429)
+    assert.equal((err as ProviderHttpError).retryAfterMs, 45_000)
+  })
+
+  test('without Retry-After the rate-limit fallback is 60 seconds', async () => {
+    const fetchImpl = (async () => jsonResponse(rateLimitBody, 400)) as typeof fetch
+    const err = await fetchLinear({ settings, token: 'lin_api_sintetis', fetchImpl }).catch((e: unknown) => e)
+    assert.ok(err instanceof ProviderHttpError)
+    assert.equal((err as ProviderHttpError).retryAfterMs, 60_000)
+  })
+
+  test('other GraphQL errors stay generic and never echo the API key', async () => {
+    const token = 'lin_api_sintetis_rahasia'
+    const fetchImpl = (async () =>
+      jsonResponse({ errors: [{ message: `Akses ditolak untuk ${token}` }] }, 400)) as typeof fetch
+    const err = await fetchLinear({ settings, token, fetchImpl }).catch((e: unknown) => e) as Error
+    assert.ok(!(err instanceof ProviderHttpError))
+    assert.ok(err.message.startsWith('Linear:'))
+    assert.ok(!err.message.includes(token))
+  })
+
+  test('pages with an end cursor and maps comments to their issue', async () => {
+    const cursors: unknown[] = []
+    const issue = (identifier: string) => ({
+      identifier,
+      title: `Judul ${identifier}`,
+      updatedAt: new Date().toISOString(),
+      url: `https://linear.app/contoh/issue/${identifier}`,
+      state: { name: 'Mulai', type: 'started' },
+      team: { key: 'ENG' },
+      assignee: null,
+      comments: { nodes: [{ id: `k-${identifier}`, body: 'Catatan', updatedAt: new Date().toISOString(), user: { name: 'Budi' } }] }
+    })
+    const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const vars = (JSON.parse(String(init?.body)) as { variables: { after: unknown } }).variables
+      cursors.push(vars.after)
+      return vars.after == null
+        ? jsonResponse({ data: { issues: { nodes: [issue('ENG-1')], pageInfo: { hasNextPage: true, endCursor: 'kursor-2' } } } })
+        : jsonResponse({ data: { issues: { nodes: [issue('ENG-2')], pageInfo: { hasNextPage: false, endCursor: null } } } })
+    }) as typeof fetch
+    const result = await fetchLinear({ settings, token: 'lin_api_sintetis', fetchImpl })
+    assert.deepEqual(cursors, [null, 'kursor-2'])
+    assert.deepEqual(result.tickets.map((t) => t.key), ['LINEAR:ENG-1', 'LINEAR:ENG-2'])
+    assert.ok(result.events.some((e) => e.kind === 'comment' && e.ticketKey === 'LINEAR:ENG-2'))
+  })
+})
+
+describe('GitHub scope validation and comment paging', () => {
+  test('rejects dot segments and malformed owner/repo entries before any request', () => {
+    for (const bad of ['contoh/.', 'contoh/..', '../layanan', 'contoh/a/b', 'contoh/layanan dua']) {
+      assert.equal(validateGitHubConfig(base({ githubRepos: `contoh/layanan-sintetis, ${bad}` }), true).ok, false, bad)
+    }
+    assert.equal(validateGitHubConfig(base({ githubRepos: 'contoh/layanan.sintetis' }), true).ok, true)
+  })
+
+  test('a full first page of comments on other issues does not hide comments on the next page', async () => {
+    const issueUrl = (n: number) => `https://api.github.com/repos/contoh/layanan-sintetis/issues/${n}`
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = new URL(String(input))
+      const page = Number(url.searchParams.get('page') ?? '1')
+      if (url.pathname.endsWith('/issues/comments')) {
+        if (page === 1) {
+          const filler = Array.from({ length: 30 }, (_, i) => ({
+            id: 2000 + i, issue_url: issueUrl(99), body: 'Di luar siklus', updated_at: new Date().toISOString(), user: { login: 'x' }
+          }))
+          return jsonResponse(filler)
+        }
+        return jsonResponse([{ id: 3001, issue_url: issueUrl(18), body: 'Ada di halaman dua', updated_at: new Date().toISOString(), user: { login: 'pembaca' } }])
+      }
+      return jsonResponse(page === 1
+        ? [{ id: 1018, number: 18, title: 'Issue sintetis', state: 'open', updated_at: new Date().toISOString(), user: { login: 'pembaca' } }]
+        : [])
+    }) as typeof fetch
+    const result = await fetchGitHub({
+      settings: base({ githubEnabled: true, githubRepos: 'contoh/layanan-sintetis' }),
+      token: 'token-sintetis-uji',
+      fetchImpl
+    })
+    assert.ok(result.events.some((e) => e.id === 'github:comment:contoh/layanan-sintetis:3001'))
+    assert.ok(result.events.every((e) => e.ticketKey !== 'GH:contoh/layanan-sintetis#99'))
+  })
+})
+
+describe('correlation of plain keys through the native index', () => {
+  const now = Date.now()
+  const ticket = (key: string) => ({ key, title: key, state: 'Terbuka', tone: 'blue', repo: '', updatedAt: now, url: '' })
+  const note = (id: string, provider: string, body: string) => ({
+    id, provider, ticketKey: null, kind: 'note', title: 'Catatan', author: 'pembaca', subtitle: 's', body, timestamp: now, url: ''
+  })
+  const common = { followedKeys: new Set<string>(), existingUnreadById: new Map<string, boolean>(), baselineDone: new Set<string>() }
+
+  test('a single Jira SYN-7 is matched from plain text', () => {
+    const res = correlateData({ ...common, rawTickets: [ticket('JIRA:SYN-7')], rawEvents: [note('n1', 'gitlab', 'Perbaiki SYN-7')] } as never)
+    assert.equal(res.events[0].ticketKey, 'JIRA:SYN-7')
+    assert.equal(res.events[0].correlation.status, 'cocok')
+  })
+
+  test('Kerjan and Jira both holding ABC-12 make a plain mention ambiguous', () => {
+    const res = correlateData({
+      ...common,
+      rawTickets: [ticket('ABC-12'), ticket('JIRA:ABC-12')],
+      rawEvents: [note('n2', 'jenkins', 'Build untuk ABC-12 gagal')]
+    } as never)
+    assert.equal(res.events[0].correlation.status, 'ambigu')
+    assert.equal(res.events[0].ticketKey, null)
+  })
+
+  test('an unknown plain key is never turned into a candidate ticket', () => {
+    const res = correlateData({ ...common, rawTickets: [ticket('JIRA:SYN-7')], rawEvents: [note('n3', 'gitlab', 'Lihat XYZ-99')] } as never)
+    assert.equal(res.tickets.some((t) => t.key.includes('XYZ-99')), false)
+    assert.equal(res.events[0].correlation.status, 'belum_terhubung')
+  })
+})
+
+describe('canonical GitHub ticket keys', () => {
+  test('mis-cased GitHub keys normalise to one canonical key without changing the number', () => {
+    assert.equal(canonicalTicketKey('GH:Contoh/Layanan-Sintetis#18'), 'GH:contoh/layanan-sintetis#18')
+    assert.equal(canonicalTicketKey('jira:syn-7'), 'JIRA:SYN-7')
+    assert.equal(canonicalTicketKey(' abc-12 '), 'ABC-12')
+    assert.equal(githubTicketKey('Contoh/Layanan-Sintetis', 18), canonicalTicketKey('GH:CONTOH/layanan-sintetis#18'))
+  })
+})
+
+describe('persisted tracker keys migrate to canonical form without losing links', () => {
+  test('mis-cased follow and link keys fold into the canonical key and keep every link', async () => {
+    const { normalizeLoadedState } = await import('../src/core/store')
+    const link = (id: string, ticketKey: string) => ({
+      id, ticketKey, kind: 'bot', targetId: 'bot-1', targetName: 'Delivery', chatId: 'chat-uji', chatTitle: 'Uji',
+      messageId: `m-${id}`, targetConfirmed: true, linkedAt: 1
+    })
+    const state = normalizeLoadedState({
+      followedKeys: ['GH:CONTOH/layanan-sintetis#18', 'GH:contoh/layanan-sintetis#18', 'jira:syn-7'],
+      links: {
+        'GH:CONTOH/layanan-sintetis#18': [link('a', 'GH:CONTOH/layanan-sintetis#18')],
+        'GH:contoh/layanan-sintetis#18': [link('b', 'GH:contoh/layanan-sintetis#18')]
+      }
+    } as never)
+    assert.deepEqual(state.followedKeys.sort(), ['GH:contoh/layanan-sintetis#18', 'JIRA:SYN-7'])
+    const merged = state.links['GH:contoh/layanan-sintetis#18']
+    assert.deepEqual(merged.map((l) => l.id).sort(), ['a', 'b'])
+    assert.ok(merged.every((l) => l.ticketKey === 'GH:contoh/layanan-sintetis#18'))
+    assert.equal(Object.keys(state.links).length, 1)
   })
 })

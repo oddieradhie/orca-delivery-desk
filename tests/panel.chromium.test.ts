@@ -1123,4 +1123,63 @@ window.__handlers['delivery.sendToOrca'] = async function (input) {
       await page.close()
     }
   })
+  test('filter chips for Jira, Linear and GitHub Issues narrow the Inbox to one tracker', async () => {
+    const now = 1_700_000_000_000
+    const ev = (id: string, provider: 'jira' | 'linear' | 'github', ticketKey: string, title: string) => ({
+      id, provider, ticketKey, kind: 'comment', title, author: 'Sari', subtitle: title, body: title, url: null,
+      repo: '', timestamp: now, unread: true, correlation: { status: 'cocok', reason: 'Tercatat langsung.', matchedBy: ['key'] }
+    }) as unknown as AppSnapshot['events'][number]
+    const page = await openPage(makeSnapshot({
+      events: [ev('e-jira', 'jira', 'JIRA:SYN-7', 'Catatan Jira'), ev('e-linear', 'linear', 'LINEAR:ENG-42', 'Catatan Linear'), ev('e-gh', 'github', 'GH:contoh/layanan-sintetis#18', 'Catatan GitHub')],
+      tickets: [],
+      unreadCount: 3
+    }))
+    await click(page, '[data-action="open-filters"]')
+    await waitFor(page, 'Boolean(document.querySelector(\'[data-action="set-filter"][data-filter="Jira"]\'))')
+    await click(page, '[data-action="set-filter"][data-filter="Jira"]')
+    await waitFor(page, 'document.querySelectorAll("#items .item").length === 1 && document.querySelector("#items .item").textContent.includes("JIRA:SYN-7")')
+
+    await click(page, '[data-action="open-filters"]')
+    await waitFor(page, 'Boolean(document.querySelector(\'[data-action="set-filter"][data-filter="GitHub Issues"]\'))')
+    await click(page, '[data-action="set-filter"][data-filter="GitHub Issues"]')
+    await waitFor(page, 'document.querySelectorAll("#items .item").length === 1 && document.querySelector("#items .item").textContent.includes("GH:contoh/layanan-sintetis#18")')
+
+    await click(page, '[data-action="open-filters"]')
+    await waitFor(page, 'Boolean(document.querySelector(\'[data-action="set-filter"][data-filter="Linear"]\'))')
+    await click(page, '[data-action="set-filter"][data-filter="Linear"]')
+    await waitFor(page, 'document.querySelectorAll("#items .item").length === 1 && document.querySelector("#items .item").textContent.includes("LINEAR:ENG-42")')
+    await page.close()
+  })
+
+  test('settings drawer shows Jira, Linear and GitHub Issues secret fields and saves a GitHub token through the bridge', async () => {
+    const page = await openPage(
+      makeSnapshot({
+        secretStatus: {
+          protection: 'os-keyring',
+          configured: { kerjan: false, gitlab: false, jenkins: false, jira: true, linear: false, github: false }
+        } as AppSnapshot['secretStatus']
+      }),
+      `window.__handlers['delivery.saveSecret'] = async function () { return { ok: true, snapshot: window.__snapshot }; };`
+    )
+    await click(page, '[data-action="open-settings"]')
+    await waitFor(page, 'Boolean(document.querySelector(\'[data-secret-input="github"]\'))')
+    const fields = await page.evaluate<string>(
+      'Array.from(document.querySelectorAll("[data-secret-input]")).map(function (el) { return el.getAttribute("data-secret-input"); }).join(",")'
+    )
+    for (const id of ['jira', 'linear', 'github']) assert.ok(fields.includes(id), `missing secret field ${id}`)
+    assert.equal(await page.evaluate<boolean>('document.body.textContent.includes("tersimpan terenkripsi")'), true)
+
+    await page.evaluate(`(() => {
+      const el = document.querySelector('[data-secret-input="github"]');
+      el.value = 'ghp_sintetis_uji';
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`)
+    await click(page, '[data-action="save-secret"][data-provider="github"]')
+    const call = await waitFor<{ name: string; input: { provider: string } }>(
+      page,
+      'window.__calls.find(function (c) { return c.name === "delivery.saveSecret"; })'
+    )
+    assert.equal(call.input.provider, 'github')
+    await page.close()
+  })
 })

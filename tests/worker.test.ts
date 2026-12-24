@@ -24,6 +24,17 @@ import {
 import { mountTestWorker } from './helpers/mockWorker'
 
 describe('worker integration', () => {
+  test('GitHub tickets follow through a mis-cased key and stay one canonical ticket', async () => {
+    const worker = await mountTestWorker(workerModule, { secretProtection: 'os-keyring' })
+    await worker.request('delivery.updateSettings', { demoMode: true })
+    const on = await worker.request<AppSnapshot>('delivery.toggleFollow', { ticketKey: 'GH:CONTOH/layanan-sintetis#18' })
+    assert.equal(on.tickets.filter((t) => t.key === 'GH:contoh/layanan-sintetis#18').length, 1)
+    assert.equal(on.tickets.find((t) => t.key === 'GH:contoh/layanan-sintetis#18')?.follow, true)
+    const off = await worker.request<AppSnapshot>('delivery.toggleFollow', { ticketKey: 'GH:contoh/layanan-sintetis#18' })
+    assert.equal(off.tickets.find((t) => t.key === 'GH:contoh/layanan-sintetis#18')?.follow, false)
+    await worker.deactivate()
+  })
+
   test('enforces version v0.2.0, live/demo isolation, and statusBar updates', async () => {
     const worker = await mountTestWorker(workerModule, { secretProtection: 'os-keyring' })
 

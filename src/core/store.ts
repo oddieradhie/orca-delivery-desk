@@ -1,3 +1,4 @@
+import { canonicalTicketKey } from './keys'
 import { PROVIDER_IDS } from '../protocol'
 import type {
   ActivityEvent,
@@ -24,6 +25,19 @@ const MAX_SEEN_PER_PROVIDER = 500
 const MAX_EVENTS = 200
 const MAX_TICKETS = 120
 const MAX_LINKS_PER_TICKET = 20
+
+// Re-keys links to their canonical ticket key. Mis-cased entries merge into the canonical list
+// (de-duplicated by link id) instead of being dropped, and each link's own ticketKey is corrected.
+export function canonicalLinkMap(src: Record<string, TicketOrcaLink[]>): Record<string, TicketOrcaLink[]> {
+  const out: Record<string, TicketOrcaLink[]> = {}
+  for (const [rawKey, list] of Object.entries(src)) {
+    const key = canonicalTicketKey(rawKey)
+    const byId = new Map<string, TicketOrcaLink>()
+    for (const link of [...(out[key] ?? []), ...list]) byId.set(link.id, { ...link, ticketKey: key })
+    out[key] = Array.from(byId.values()).slice(-MAX_LINKS_PER_TICKET)
+  }
+  return out
+}
 const ENCODER = new TextEncoder()
 
 export interface PersistedModeState {
@@ -204,7 +218,7 @@ export function normalizeLoadedState(raw: unknown): PersistedModeState {
   const events = Array.isArray(obj.events) ? obj.events.slice(0, MAX_EVENTS) : []
   const tickets = Array.isArray(obj.tickets) ? obj.tickets.slice(0, MAX_TICKETS) : []
   const followedKeys = Array.isArray(obj.followedKeys)
-    ? Array.from(new Set(obj.followedKeys.filter((x): x is string => typeof x === 'string')))
+    ? Array.from(new Set(obj.followedKeys.filter((x): x is string => typeof x === 'string').map(canonicalTicketKey)))
     : []
   const unreadIds = Array.isArray(obj.unreadIds)
     ? Array.from(new Set(obj.unreadIds.filter((x): x is string => typeof x === 'string'))).slice(-MAX_EVENTS)
@@ -213,14 +227,15 @@ export function normalizeLoadedState(raw: unknown): PersistedModeState {
     ? obj.baselineDone.filter((x): x is ProviderId => (PROVIDER_IDS as readonly string[]).includes(x))
     : []
 
-  const links: Record<string, TicketOrcaLink[]> = {}
+  const rawLinks: Record<string, TicketOrcaLink[]> = {}
   if (obj.links && typeof obj.links === 'object') {
     for (const [key, list] of Object.entries(obj.links)) {
       if (Array.isArray(list)) {
-        links[key] = list.slice(-MAX_LINKS_PER_TICKET)
+        rawLinks[key] = list.filter((l): l is TicketOrcaLink => Boolean(l) && typeof l.id === 'string')
       }
     }
   }
+  const links = canonicalLinkMap(rawLinks)
 
   return {
     version: 1,
@@ -326,7 +341,7 @@ export function trimForPersistence(state: PersistedModeState, maxBytes = STORAGE
   const seenIds = providerRecord((p): string[] =>
     Array.from(new Set((state.seenIds[p] ?? []).map((x) => clip(x, 300)))).slice(-MAX_SEEN_PER_PROVIDER)
   )
-  let followedKeys = Array.from(new Set(state.followedKeys.map((k) => clip(k, 80).toUpperCase()))).slice(0, 200)
+  let followedKeys = Array.from(new Set(state.followedKeys.map((k) => canonicalTicketKey(clip(k, 80))))).slice(0, 200)
   const providerHealth = providerRecord(
     (p): ProviderHealth => ({
       ...state.providerHealth[p],
@@ -336,8 +351,8 @@ export function trimForPersistence(state: PersistedModeState, maxBytes = STORAGE
   let events: ActivityEvent[] = state.events.slice(0, MAX_EVENTS).map((e) => capEvent(e, 1200, 1600))
   let tickets: TicketRecord[] = state.tickets.slice(0, MAX_TICKETS).map((t) => capTicket(t))
   const links: Record<string, TicketOrcaLink[]> = {}
-  for (const [k, v] of Object.entries(state.links)) {
-    if (v.length > 0) links[clip(k, 80)] = v.slice(-MAX_LINKS_PER_TICKET).map((l) => capLink(l))
+  for (const [k, v] of Object.entries(canonicalLinkMap(state.links))) {
+    if (v.length > 0) links[k] = v.slice(-MAX_LINKS_PER_TICKET).map((l) => capLink(l))
   }
 
   const build = (): PersistedModeState => ({
@@ -442,7 +457,7 @@ export function boundSnapshotForResult(
   let tickets = out.tickets.map((t) => capTicket(t))
   let recentNotifications = out.recentNotifications.slice(0, 5).map((e) => capEvent(e, 240, 0, true))
   let links: Record<string, TicketOrcaLink[]> = {}
-  for (const [key, list] of Object.entries(out.links)) {
+  for (const [key, list] of Object.entries(canonicalLinkMap(out.links))) {
     links[clip(key, 80)] = list.map((l) => capLink(l))
   }
   out = markTruncated({ ...out, events, tickets, recentNotifications, links })
