@@ -1,0 +1,6 @@
+.orca/
+node_modules/
+*.log
+.DS_Store
+tmp/
+shots/

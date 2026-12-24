@@ -1,0 +1,187 @@
+{
+  "$schema": "https://orca.stably.ai/schemas/orca-plugin.v2.json",
+  "manifestVersion": 2,
+  "id": "delivery-desk",
+  "name": "Delivery Desk",
+  "version": "0.1.0",
+  "description": "Inbox pemantauan read-only untuk tiket Kerjan, merge request GitLab, dan build Jenkins dengan korelasi otomatis serta pengiriman manual ke Orca.",
+  "author": {
+    "name": "oddieradhie"
+  },
+  "repository": "https://github.com/oddieradhie/orca-delivery-desk",
+  "homepage": "https://github.com/oddieradhie/orca-delivery-desk",
+  "license": "MIT",
+  "icon": "assets/icon.png",
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "engines": {
+    "orca": ">=1.4.291"
+  },
+  "main": "src/worker.ts",
+  "capabilities": [
+    { "kind": "storage:own" },
+    { "kind": "secrets:own" },
+    { "kind": "settings:own" },
+    { "kind": "workspace:read" },
+    { "kind": "agent:launch" },
+    { "kind": "notifications:show" }
+  ],
+  "contributes": {
+    "panels": [
+      {
+        "id": "inbox",
+        "title": "Delivery Desk",
+        "icon": {
+          "path": "M3 13l3-9h12l3 9v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z M3 13h5l2 3h4l2-3h5",
+          "viewBox": "0 0 24 24",
+          "mode": "stroke"
+        },
+        "entry": "src/panel/index.html",
+        "ui": "html",
+        "whenHidden": "keep"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "delivery-desk-unread",
+        "text": "0",
+        "icon": "bell",
+        "tone": "neutral",
+        "tooltip": "Delivery Desk v0.1.0: tidak ada aktivitas belum dibaca",
+        "command": "delivery-desk.refresh"
+      }
+    ],
+    "commands": [
+      {
+        "id": "delivery-desk.refresh",
+        "title": "Delivery Desk: Periksa sekarang",
+        "when": "global"
+      },
+      {
+        "id": "delivery-desk.togglePause",
+        "title": "Delivery Desk: Jeda atau lanjutkan polling",
+        "when": "global"
+      },
+      {
+        "id": "delivery-desk.status",
+        "title": "Delivery Desk: Ringkasan status",
+        "when": "global"
+      }
+    ],
+    "settings": [
+      {
+        "key": "pollIntervalSec",
+        "title": "Interval polling (detik)",
+        "description": "Frekuensi worker memeriksa sumber data (30, 60, atau 180 detik).",
+        "type": "integer",
+        "default": 60,
+        "enum": [30, 60, 180],
+        "enumLabels": ["30 detik", "60 detik", "3 menit"]
+      },
+      {
+        "key": "demoMode",
+        "title": "Mode demo sintetis",
+        "description": "Gunakan dataset contoh sintetis yang terpisah penuh dari data nyata.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "allowLocalHttp",
+        "title": "Izinkan HTTP lokal",
+        "description": "Izinkan endpoint http:// khusus alamat loopback (localhost / 127.0.0.1 / [::1]) untuk pengujian lokal.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "desktopNotifications",
+        "title": "Notifikasi desktop",
+        "description": "Tampilkan notifikasi OS selain notifikasi dalam panel untuk aktivitas baru setelah baseline.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "fetchBuildLogs",
+        "title": "Ambil cuplikan log gagal (tersamarkan)",
+        "description": "Opsional membaca ekor log build Jenkins yang gagal/tidak stabil secara terbatas dan menyamarkan kredensial.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "kerjanEnabled",
+        "title": "Aktifkan Kerjan MCP",
+        "description": "Aktifkan polling read-only ke endpoint MCP Kerjan (list_tickets & get_ticket).",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "kerjanUrl",
+        "title": "URL endpoint Kerjan MCP",
+        "description": "Alamat HTTPS endpoint Streamable HTTP MCP Kerjan (tanpa kredensial di URL).",
+        "type": "string",
+        "default": "",
+        "placeholder": "https://kerjan.example.invalid/mcp"
+      },
+      {
+        "key": "kerjanProject",
+        "title": "Scope project Kerjan",
+        "description": "Opsional kode atau nama project untuk membatasi daftar tiket.",
+        "type": "string",
+        "default": "",
+        "placeholder": "DEMO"
+      },
+      {
+        "key": "gitlabEnabled",
+        "title": "Aktifkan GitLab",
+        "description": "Aktifkan polling read-only ke GitLab.com atau self-managed (MR, notes, status review).",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "gitlabUrl",
+        "title": "URL dasar GitLab",
+        "description": "Gunakan https://gitlab.com atau alamat instance self-managed HTTPS Anda.",
+        "type": "string",
+        "default": "https://gitlab.com",
+        "placeholder": "https://gitlab.com"
+      },
+      {
+        "key": "gitlabProjects",
+        "title": "Scope project GitLab",
+        "description": "Daftar path atau ID project dipisahkan koma (mis. grup/proyek-api, grup/aplikasi-web).",
+        "type": "string",
+        "default": "",
+        "placeholder": "grup/proyek-api"
+      },
+      {
+        "key": "jenkinsEnabled",
+        "title": "Aktifkan Jenkins",
+        "description": "Aktifkan polling read-only ke Jenkins Remote API termasuk multibranch job.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "jenkinsUrl",
+        "title": "URL dasar Jenkins",
+        "description": "Alamat HTTPS server Jenkins Anda (tanpa username/token di URL).",
+        "type": "string",
+        "default": "",
+        "placeholder": "https://jenkins.example.invalid"
+      },
+      {
+        "key": "jenkinsJobs",
+        "title": "Scope job Jenkins",
+        "description": "Daftar path job atau folder multibranch dipisahkan koma (mis. tim/layanan-api).",
+        "type": "string",
+        "default": "",
+        "placeholder": "tim/layanan-api"
+      },
+      {
+        "key": "jenkinsUsername",
+        "title": "Username Jenkins (opsional)",
+        "description": "Nama pengguna untuk autentikasi Basic bersama API token yang disimpan di Orca secrets.",
+        "type": "string",
+        "default": ""
+      }
+    ]
+  }
+}

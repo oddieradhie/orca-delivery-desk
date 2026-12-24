@@ -1,0 +1,242 @@
+import type {
+  ActivityEvent,
+  DeliverySettings,
+  ProviderFetchResult,
+  ProviderHealth,
+  ProviderId,
+  TicketRecord
+} from '../protocol'
+import { correlateData } from './correlate'
+import { sanitizeErrorMessage } from './security'
+import type { PersistedModeState } from './store'
+
+export const BASE_BACKOFF_MS = 30_000
+export const MAX_BACKOFF_MS = 15 * 60_000
+
+export interface ProviderRunner {
+  id: ProviderId
+  isEnabled(settings: DeliverySettings): boolean
+  isConfigured(settings: DeliverySettings, hasSecret: boolean): { ok: boolean; reason?: string }
+  fetch(): Promise<ProviderFetchResult>
+}
+
+export interface PollCycleOptions {
+  manual?: boolean
+  now?: number
+  settings: DeliverySettings
+  hasSecret: Record<ProviderId, boolean>
+  extraSecrets?: readonly string[]
+  runners: Record<ProviderId, ProviderRunner>
+  state: PersistedModeState
+}
+
+export interface PollCycleResult {
+  skipped: boolean
+  newEvents: ActivityEvent[]
+  changed: boolean
+}
+
+export function computeBackoffMs(consecutiveErrors: number, retryAfterMs?: number): number {
+  const exp = Math.min(Math.max(1, consecutiveErrors) - 1, 6)
+  const calculated = Math.min(MAX_BACKOFF_MS, BASE_BACKOFF_MS * Math.pow(2, exp))
+  if (typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
+    return Math.min(MAX_BACKOFF_MS, Math.max(calculated, Math.ceil(retryAfterMs)))
+  }
+  return calculated
+}
+
+export function extractRetryAfterMs(err: unknown): number | undefined {
+  if (err && typeof err === 'object' && 'retryAfterMs' in err) {
+    const val = (err as { retryAfterMs?: unknown }).retryAfterMs
+    if (typeof val === 'number' && Number.isFinite(val) && val > 0) return val
+  }
+  return undefined
+}
+
+export class PollingCoordinator {
+  private inFlight: Promise<PollCycleResult> | null = null
+  private lastRawTickets: Record<ProviderId, Omit<TicketRecord, 'follow' | 'correlation'>[]> = {
+    kerjan: [],
+    gitlab: [],
+    jenkins: []
+  }
+  private lastRawEvents: Record<ProviderId, Omit<ActivityEvent, 'unread' | 'isBaseline' | 'correlation'>[]> = {
+    kerjan: [],
+    gitlab: [],
+    jenkins: []
+  }
+
+  public isRunning(): boolean {
+    return this.inFlight !== null
+  }
+
+  public resetCache(): void {
+    this.lastRawTickets = { kerjan: [], gitlab: [], jenkins: [] }
+    this.lastRawEvents = { kerjan: [], gitlab: [], jenkins: [] }
+  }
+
+  public seedFromPersisted(state: PersistedModeState): void {
+    const providers: ProviderId[] = ['kerjan', 'gitlab', 'jenkins']
+    for (const p of providers) {
+      this.lastRawEvents[p] = state.events
+        .filter((e) => e.provider === p)
+        .map(({ unread: _u, isBaseline: _b, correlation: _c, ...rest }) => rest)
+    }
+    this.lastRawTickets.kerjan = state.tickets.map(({ follow: _f, correlation: _c, mr: _m, build: _b, ...rest }) => rest)
+  }
+
+  public async runOnce(options: PollCycleOptions): Promise<PollCycleResult> {
+    if (this.inFlight) {
+      return { skipped: true, newEvents: [], changed: false }
+    }
+    const promise = this.executeCycle(options).finally(() => {
+      this.inFlight = null
+    })
+    this.inFlight = promise
+    return promise
+  }
+
+  private async executeCycle(options: PollCycleOptions): Promise<PollCycleResult> {
+    const { state, settings, runners, hasSecret, manual = false, now = Date.now(), extraSecrets = [] } = options
+    if (state.paused && !manual) {
+      return { skipped: true, newEvents: [], changed: false }
+    }
+
+    const providers: ProviderId[] = ['kerjan', 'gitlab', 'jenkins']
+    const previousUnreadById = new Map<string, boolean>()
+    for (const ev of state.events) {
+      previousUnreadById.set(ev.id, ev.unread)
+    }
+    // Also mark IDs already recorded in seenIds as known (read if not in unreadIds)
+    const unreadSet = new Set(state.unreadIds)
+    for (const p of providers) {
+      for (const id of state.seenIds[p]) {
+        if (!previousUnreadById.has(id)) {
+          previousUnreadById.set(id, unreadSet.has(id))
+        }
+      }
+    }
+
+    const baselineBefore = new Set<ProviderId>(state.baselineDone)
+    const newlyDiscovered: ActivityEvent[] = []
+    let changed = false
+
+    // Execute each provider independently so failures stay isolated
+    await Promise.all(
+      providers.map(async (p) => {
+        const runner = runners[p]
+        const health: ProviderHealth = state.providerHealth[p]
+
+        if (!runner.isEnabled(settings)) {
+          if (health.state !== 'disabled' || health.lastError !== null) {
+            health.state = 'disabled'
+            health.lastError = null
+            health.nextRetryAt = null
+            changed = true
+          }
+          this.lastRawEvents[p] = []
+          if (p === 'kerjan') this.lastRawTickets.kerjan = []
+          return
+        }
+
+        const configCheck = runner.isConfigured(settings, hasSecret[p])
+        if (!configCheck.ok) {
+          health.state = 'unconfigured'
+          health.lastError = configCheck.reason ?? null
+          health.nextRetryAt = null
+          changed = true
+          return
+        }
+
+        if (!manual && health.nextRetryAt !== null && now < health.nextRetryAt) {
+          health.state = 'backoff'
+          return
+        }
+
+        health.state = 'polling'
+        health.lastAttemptAt = now
+
+        try {
+          const result = await runner.fetch()
+          this.lastRawTickets[p] = result.tickets
+          this.lastRawEvents[p] = result.events
+
+          health.state = 'ok'
+          health.lastSuccessAt = now
+          health.nextRetryAt = null
+          health.consecutiveErrors = 0
+          health.lastError = null
+          health.baselineDone = true
+          health.itemCount = result.events.length
+          if (!state.baselineDone.includes(p)) {
+            state.baselineDone.push(p)
+          }
+          changed = true
+        } catch (err) {
+          health.consecutiveErrors += 1
+          const retryMs = computeBackoffMs(health.consecutiveErrors, extractRetryAfterMs(err))
+          health.state = health.consecutiveErrors > 0 ? 'backoff' : 'error'
+          health.nextRetryAt = now + retryMs
+          health.lastError = sanitizeErrorMessage(err, extraSecrets)
+          changed = true
+        }
+      })
+    )
+
+    state.lastPollAt = now
+
+    const allRawTickets = [
+      ...this.lastRawTickets.kerjan,
+      ...this.lastRawTickets.gitlab,
+      ...this.lastRawTickets.jenkins
+    ]
+    const allRawEvents = [
+      ...this.lastRawEvents.kerjan,
+      ...this.lastRawEvents.gitlab,
+      ...this.lastRawEvents.jenkins
+    ]
+
+    // Deduplicate raw events by ID (keep newest timestamp)
+    const dedupMap = new Map<string, Omit<ActivityEvent, 'unread' | 'isBaseline' | 'correlation'>>()
+    for (const ev of allRawEvents) {
+      const prev = dedupMap.get(ev.id)
+      if (!prev || ev.timestamp >= prev.timestamp) {
+        dedupMap.set(ev.id, ev)
+      }
+    }
+
+    const correlated = correlateData({
+      rawTickets: allRawTickets,
+      rawEvents: Array.from(dedupMap.values()),
+      followedKeys: new Set(state.followedKeys),
+      existingUnreadById: previousUnreadById,
+      baselineDone: baselineBefore
+    })
+
+    // Record seen IDs and collect truly new post-baseline events
+    for (const p of providers) {
+      const seenSet = new Set(state.seenIds[p])
+      for (const ev of correlated.events) {
+        if (ev.provider !== p) continue
+        if (!seenSet.has(ev.id)) {
+          seenSet.add(ev.id)
+          if (baselineBefore.has(p)) {
+            newlyDiscovered.push(ev)
+          }
+        }
+      }
+      state.seenIds[p] = Array.from(seenSet)
+    }
+
+    // Preserve previous events for providers currently in backoff/error so the inbox doesn't suddenly go empty
+    state.events = correlated.events
+    state.tickets = correlated.tickets
+    state.unreadIds = correlated.events.filter((e) => e.unread).map((e) => e.id)
+
+    return {
+      skipped: false,
+      newEvents: newlyDiscovered,
+      changed
+    }
+  }
+}

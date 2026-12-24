@@ -1,0 +1,211 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
+export interface HostCallRecord {
+  method: string
+  params: unknown
+}
+
+export interface MockHostState {
+  storage: Record<string, unknown>
+  settings: Record<string, unknown>
+  secrets: Record<string, string>
+}
+
+export interface MockWorkerHandle {
+  calls: HostCallRecord[]
+  refusals: Array<{ method: string; code: string }>
+  logs: string[]
+  posts: Array<{ event: string; payload: unknown }>
+  data(): MockHostState
+  callsOf(method: string): HostCallRecord[]
+  request<T = unknown>(name: string, input?: unknown): Promise<T>
+  command<T = unknown>(id: string, args?: unknown): Promise<T>
+  deactivate(): Promise<void>
+}
+
+const WORKER_METHODS = new Map<string, string | null>([
+  ['storage.get', 'storage:own'],
+  ['storage.set', 'storage:own'],
+  ['storage.delete', 'storage:own'],
+  ['storage.keys', 'storage:own'],
+  ['secrets.get', 'secrets:own'],
+  ['secrets.set', 'secrets:own'],
+  ['secrets.delete', 'secrets:own'],
+  ['secrets.protection', 'secrets:own'],
+  ['settings.get', 'settings:own'],
+  ['settings.set', 'settings:own'],
+  ['workspace.list', 'workspace:read'],
+  ['agent.launch', 'agent:launch'],
+  ['notifications.show', 'notifications:show'],
+  ['statusBar.update', null]
+])
+
+export async function mountTestWorker(
+  workerModule: { default: (orca: unknown) => unknown; deactivate?: () => unknown },
+  options: {
+    secretProtection?: 'os-keyring' | 'unavailable'
+    settings?: Record<string, unknown>
+    storage?: Record<string, unknown>
+    secrets?: Record<string, string>
+    results?: Record<string, unknown>
+  } = {}
+): Promise<MockWorkerHandle> {
+  const manifestPath = resolve(import.meta.dirname, '..', '..', 'orca-plugin.json')
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+    capabilities?: Array<{ kind: string }>
+  }
+  const caps = new Set((manifest.capabilities ?? []).map((c) => c.kind))
+  const store: MockHostState = {
+    storage: { ...(options.storage ?? {}) },
+    settings: { ...(options.settings ?? {}) },
+    secrets: { ...(options.secrets ?? {}) }
+  }
+  const calls: HostCallRecord[] = []
+  const refusals: Array<{ method: string; code: string }> = []
+  const logs: string[] = []
+  const posts: Array<{ event: string; payload: unknown }> = []
+  const handlers = new Map<string, (input: unknown, ctx: unknown) => unknown>()
+  const commands = new Map<string, (args: unknown, ctx: unknown) => unknown>()
+  const settingsListeners = new Set<(ev: { key: string }) => void>()
+  const storageListeners = new Set<(ev: { key: string }) => void>()
+
+  const host = {
+    has: (method: string) => WORKER_METHODS.has(method),
+    call: async (method: string, params?: unknown): Promise<unknown> => {
+      calls.push({ method, params })
+      if (!WORKER_METHODS.has(method)) {
+        refusals.push({ method, code: 'unknown_method' })
+        throw Object.assign(new Error(`Unknown method ${method}`), { code: 'unknown_method' })
+      }
+      const reqCap = WORKER_METHODS.get(method)
+      if (reqCap && !caps.has(reqCap)) {
+        refusals.push({ method, code: 'capability_denied' })
+        throw Object.assign(new Error(`Missing capability ${reqCap}`), { code: 'capability_denied' })
+      }
+      if (options.results && method in options.results) {
+        return options.results[method]
+      }
+      const p = (params ?? {}) as Record<string, unknown>
+      if (method === 'secrets.protection') {
+        return { status: options.secretProtection ?? 'os-keyring' }
+      }
+      if (method === 'statusBar.update') return { ok: true }
+      if (method === 'notifications.show') return { delivered: true }
+      if (method === 'workspace.list') return { workspaces: [], truncated: false }
+      if (method === 'agent.launch') return { terminalId: 'term-mock-1' }
+      if (method === 'storage.get') return { value: store.storage[String(p.key)] ?? null }
+      if (method === 'storage.set') {
+        store.storage[String(p.key)] = structuredClone(p.value)
+        for (const fn of storageListeners) fn({ key: String(p.key) })
+        return { ok: true }
+      }
+      if (method === 'storage.delete') {
+        delete store.storage[String(p.key)]
+        return { ok: true }
+      }
+      if (method === 'storage.keys') return { keys: Object.keys(store.storage) }
+      if (method === 'settings.get') return { settings: { ...store.settings } }
+      if (method === 'settings.set') {
+        store.settings[String(p.key)] = p.value
+        for (const fn of settingsListeners) fn({ key: String(p.key) })
+        return { ok: true }
+      }
+      if (method === 'secrets.get') return { value: store.secrets[String(p.key)] ?? null }
+      if (method === 'secrets.set') {
+        if ((options.secretProtection ?? 'os-keyring') !== 'os-keyring') {
+          throw Object.assign(new Error('OS keyring unavailable'), { code: 'action_failed' })
+        }
+        store.secrets[String(p.key)] = String(p.value)
+        return { ok: true }
+      }
+      if (method === 'secrets.delete') {
+        delete store.secrets[String(p.key)]
+        return { ok: true }
+      }
+      return { ok: true }
+    }
+  }
+
+  const orca = {
+    api: { major: 1, minor: 10 },
+    host,
+    grantedCapabilities: Array.from(caps),
+    log: (msg: string) => { logs.push(String(msg)) },
+    commands: {
+      register: (id: string, fn: (args: unknown, ctx: unknown) => unknown) => {
+        commands.set(id, fn)
+        return { dispose: () => { commands.delete(id) } }
+      }
+    },
+    events: {
+      on: () => ({ dispose: () => {} })
+    },
+    hooks: {
+      on: () => ({ dispose: () => {} })
+    },
+    panels: {
+      handle: (name: string, fn: (input: unknown, ctx: unknown) => unknown) => {
+        handlers.set(name, fn)
+        return { dispose: () => { handlers.delete(name) } }
+      },
+      post: (event: string, payload: unknown) => {
+        posts.push({ event, payload })
+      }
+    },
+    storage: {
+      get: async (key: string) => ((await host.call('storage.get', { key })) as { value: unknown }).value,
+      set: async (key: string, value: unknown) => { await host.call('storage.set', { key, value }) },
+      delete: async (key: string) => { await host.call('storage.delete', { key }) },
+      keys: async () => ((await host.call('storage.keys', {})) as { keys: string[] }).keys,
+      onDidChange: (fn: (ev: { key: string }) => void) => {
+        storageListeners.add(fn)
+        return { dispose: () => { storageListeners.delete(fn) } }
+      }
+    },
+    settings: {
+      get: async (key?: string) => {
+        const all = ((await host.call('settings.get', {})) as { settings: Record<string, unknown> }).settings
+        return key === undefined ? all : all[key]
+      },
+      set: async (key: string, value: unknown) => { await host.call('settings.set', { key, value }) },
+      onDidChange: (fn: (ev: { key: string }) => void) => {
+        settingsListeners.add(fn)
+        return { dispose: () => { settingsListeners.delete(fn) } }
+      }
+    },
+    secrets: {
+      get: async (key: string) => ((await host.call('secrets.get', { key })) as { value: string | null }).value,
+      set: async (key: string, value: string) => { await host.call('secrets.set', { key, value }) },
+      delete: async (key: string) => { await host.call('secrets.delete', { key }) }
+    }
+  }
+
+  await workerModule.default(orca)
+
+  return {
+    calls,
+    refusals,
+    logs,
+    posts,
+    data: () => ({
+      storage: structuredClone(store.storage),
+      settings: structuredClone(store.settings),
+      secrets: { ...store.secrets }
+    }),
+    callsOf: (method: string) => calls.filter((c) => c.method === method),
+    request: async <T = unknown>(name: string, input?: unknown): Promise<T> => {
+      const fn = handlers.get(name)
+      if (!fn) throw Object.assign(new Error(`Unknown handler ${name}`), { code: 'unknown_method' })
+      return (await fn(input, { panel: { id: 'inbox' }, signal: new AbortController().signal })) as T
+    },
+    command: async <T = unknown>(id: string, args?: unknown): Promise<T> => {
+      const fn = commands.get(id)
+      if (!fn) throw new Error(`Unknown command ${id}`)
+      return (await fn(args, {})) as T
+    },
+    deactivate: async () => {
+      if (workerModule.deactivate) await workerModule.deactivate()
+    }
+  }
+}

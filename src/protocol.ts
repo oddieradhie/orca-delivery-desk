@@ -1,0 +1,305 @@
+export const APP_ID = 'delivery-desk'
+export const APP_BRAND = 'Delivery Desk'
+export const APP_VERSION = '0.1.0'
+export const APP_VERSION_LABEL = 'v0.1.0'
+
+export type ProviderId = 'kerjan' | 'gitlab' | 'jenkins'
+export type PollIntervalSec = 30 | 60 | 180
+export type BadgeTone = 'blue' | 'red' | 'green' | 'amber' | 'gray' | 'violet'
+export type CorrelationStatus = 'cocok' | 'tidak_cocok' | 'ambigu' | 'belum_terhubung'
+export type ProviderHealthState =
+  | 'ok'
+  | 'ready'
+  | 'error'
+  | 'backoff'
+  | 'polling'
+  | 'disabled'
+  | 'unconfigured'
+  | 'demo'
+
+export const PROVIDER_NAMES: Record<ProviderId, string> = {
+  kerjan: 'Kerjan',
+  gitlab: 'GitLab',
+  jenkins: 'Jenkins'
+}
+
+export const SECRET_KEYS: Record<ProviderId, string> = {
+  kerjan: 'kerjan.token',
+  gitlab: 'gitlab.token',
+  jenkins: 'jenkins.token'
+}
+
+export const ALLOWED_INTERVALS: readonly PollIntervalSec[] = [30, 60, 180]
+
+export interface CorrelationInfo {
+  status: CorrelationStatus
+  reason: string
+  candidateTicketKeys?: string[]
+  matchedBy?: Array<'key' | 'repo' | 'sha'>
+}
+
+export interface ActivityEvent {
+  id: string
+  provider: ProviderId
+  ticketKey: string | null
+  kind: 'ticket' | 'comment' | 'status' | 'mr' | 'note' | 'build'
+  title: string
+  author: string
+  subtitle: string
+  body: string
+  logSnippet?: string
+  url?: string
+  repo?: string
+  sha?: string
+  branch?: string
+  mrIid?: number
+  buildNumber?: number
+  stateLabel?: string
+  stateTone?: BadgeTone
+  timestamp: number
+  unread: boolean
+  isBaseline?: boolean
+  correlation: CorrelationInfo
+}
+
+export interface TicketRecord {
+  key: string
+  title: string
+  state: string
+  tone: BadgeTone
+  repo: string
+  url?: string
+  follow: boolean
+  mr?: {
+    iid: number
+    repo: string
+    targetBranch: string
+    reviewLabel: string
+    reviewTone: BadgeTone
+    sha?: string
+    url?: string
+  }
+  build?: {
+    number: number
+    jobName: string
+    branch?: string
+    resultLabel: string
+    resultTone: BadgeTone
+    sha?: string
+    url?: string
+  }
+  correlation: CorrelationInfo
+  updatedAt: number
+}
+
+export interface TicketOrcaLink {
+  id: string
+  ticketKey: string
+  kind: 'bot' | 'agent'
+  targetId: string
+  targetName: string
+  chatId?: string
+  chatTitle?: string
+  workspaceId?: string
+  workspaceName?: string
+  linkedAt: number
+}
+
+export interface ProviderHealth {
+  provider: ProviderId
+  state: ProviderHealthState
+  lastAttemptAt: number | null
+  lastSuccessAt: number | null
+  nextRetryAt: number | null
+  consecutiveErrors: number
+  lastError: string | null
+  baselineDone: boolean
+  itemCount: number
+}
+
+export interface DeliverySettings {
+  pollIntervalSec: PollIntervalSec
+  demoMode: boolean
+  allowLocalHttp: boolean
+  desktopNotifications: boolean
+  fetchBuildLogs: boolean
+  kerjanEnabled: boolean
+  kerjanUrl: string
+  kerjanProject: string
+  gitlabEnabled: boolean
+  gitlabUrl: string
+  gitlabProjects: string
+  jenkinsEnabled: boolean
+  jenkinsUrl: string
+  jenkinsJobs: string
+  jenkinsUsername: string
+}
+
+export const DEFAULT_SETTINGS: DeliverySettings = {
+  pollIntervalSec: 60,
+  demoMode: false,
+  allowLocalHttp: false,
+  desktopNotifications: false,
+  fetchBuildLogs: false,
+  kerjanEnabled: false,
+  kerjanUrl: '',
+  kerjanProject: '',
+  gitlabEnabled: false,
+  gitlabUrl: 'https://gitlab.com',
+  gitlabProjects: '',
+  jenkinsEnabled: false,
+  jenkinsUrl: '',
+  jenkinsJobs: '',
+  jenkinsUsername: ''
+}
+
+export interface SecretStatus {
+  protection: 'os-keyring' | 'unavailable'
+  configured: Record<ProviderId, boolean>
+}
+
+export interface AppSnapshot {
+  version: string
+  versionLabel: string
+  brand: string
+  mode: 'live' | 'demo'
+  settings: DeliverySettings
+  paused: boolean
+  polling: boolean
+  nextPollAt: number | null
+  lastPollAt: number | null
+  unreadCount: number
+  events: ActivityEvent[]
+  tickets: TicketRecord[]
+  links: Record<string, TicketOrcaLink[]>
+  providers: Record<ProviderId, ProviderHealth>
+  secretStatus: SecretStatus
+  recentNotifications: ActivityEvent[]
+}
+
+export interface ProviderFetchResult {
+  tickets: Omit<TicketRecord, 'follow' | 'correlation'>[]
+  events: Omit<ActivityEvent, 'unread' | 'isBaseline' | 'correlation'>[]
+}
+
+export interface OrcaBotSummary {
+  id: string
+  name: string
+  agent: string
+  paused: boolean
+  specialty: string
+  hasHome: boolean
+}
+
+export interface OrcaBotChatSummary {
+  id: string
+  title: string
+  lastActivityAt: number
+  home: boolean
+  closed: boolean
+  lastAsked?: string
+}
+
+export interface OrcaAgentSummary {
+  id: string
+  name: string
+}
+
+export interface OrcaWorkspaceSummary {
+  id: string
+  name: string
+  kind: 'worktree' | 'folder'
+  path: string
+  branch: string | null
+}
+
+export interface RuntimeCapabilities {
+  orcaVersion: string | null
+  botListAvailable: boolean
+  botChatsAvailable: boolean
+  botChatsNewAvailable: boolean
+  orchestrationSendAvailable: boolean
+  sendNewChatRequiresSenderIdentity: boolean
+  hasSenderIdentity: boolean
+  workspaceListAvailable: boolean
+  agentLaunchAvailable: boolean
+  agentInstalledAvailable: boolean
+  notes: string[]
+}
+
+export interface OrcaDestinations {
+  bots: OrcaBotSummary[]
+  agents: OrcaAgentSummary[]
+  workspaces: OrcaWorkspaceSummary[]
+  capabilities: RuntimeCapabilities
+  warnings: string[]
+}
+
+export interface SendToOrcaInput {
+  mode: 'bot' | 'agent'
+  ticketKey: string
+  eventId: string
+  targetId: string
+  targetName: string
+  chatId?: string
+  chatMode?: 'existing' | 'new' | 'home'
+  chatTitle?: string
+  workspaceId?: string
+  workspaceName?: string
+  subject: string
+  message: string
+  demoMode?: boolean
+}
+
+export interface SendToOrcaResult {
+  ok: boolean
+  status: 'sent' | 'unsupported' | 'failed' | 'demo_simulated'
+  reason?: string
+  copyPrompt: string
+  link?: TicketOrcaLink
+}
+
+export interface SecretSaveInput {
+  provider: ProviderId
+  token: string
+}
+
+export interface SecretSaveResult {
+  ok: boolean
+  code?: 'secrets_unavailable' | 'invalid_input' | 'failed'
+  message: string
+  secretStatus?: SecretStatus
+}
+
+export interface SettingsUpdateResult {
+  ok: boolean
+  message?: string
+  snapshot: AppSnapshot
+}
+
+declare module 'orca' {
+  interface PluginRequests {
+    'delivery.getState': { input?: undefined; output: AppSnapshot }
+    'delivery.pollNow': { input?: undefined; output: AppSnapshot }
+    'delivery.setPaused': { input: { paused: boolean }; output: AppSnapshot }
+    'delivery.setInterval': { input: { intervalSec: PollIntervalSec }; output: AppSnapshot }
+    'delivery.markRead': { input: { eventId: string }; output: AppSnapshot }
+    'delivery.markAllRead': { input?: undefined; output: AppSnapshot }
+    'delivery.toggleFollow': { input: { ticketKey: string }; output: AppSnapshot }
+    'delivery.updateSettings': { input: Partial<DeliverySettings>; output: SettingsUpdateResult }
+    'delivery.saveSecret': { input: SecretSaveInput; output: SecretSaveResult }
+    'delivery.deleteSecret': { input: { provider: ProviderId }; output: SecretSaveResult }
+    'delivery.listDestinations': { input?: undefined; output: OrcaDestinations }
+    'delivery.listBotChats': {
+      input: { botName: string }
+      output: { ok: boolean; chats: OrcaBotChatSummary[]; reason?: string; canCreateNew: boolean; newChatReason?: string }
+    }
+    'delivery.sendToOrca': { input: SendToOrcaInput; output: SendToOrcaResult }
+    'delivery.removeLink': { input: { ticketKey: string; linkId: string }; output: AppSnapshot }
+  }
+
+  interface PluginPanelEvents {
+    'delivery.state': AppSnapshot
+    'delivery.notify': { events: ActivityEvent[] }
+  }
+}

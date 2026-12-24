@@ -1,0 +1,1440 @@
+(function () {
+  'use strict';
+
+  const PROVIDER_IDS = ['kerjan', 'gitlab', 'jenkins'];
+  const PROVIDER_NAMES = { kerjan: 'Kerjan', gitlab: 'GitLab', jenkins: 'Jenkins' };
+
+  const PATHS = {
+    inbox: 'M3 13l3-9h12l3 9v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z M3 13h5l2 3h4l2-3h5',
+    ticket: 'M3 5h18v4a3 3 0 0 0 0 6v4H3v-4a3 3 0 0 0 0-6zM15 5v2m0 4v2m0 4v2',
+    search: 'M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0Zm-2 5 5 5',
+    filter: 'M3 5h18M6 12h12M10 19h4',
+    refresh: 'M20 5v6h-6M4 19v-6h6M5 8a8 8 0 0 1 14-1l1 4M4 13l1 4a8 8 0 0 0 14-1',
+    settings: 'M3 6h6m4 0h8M3 18h10m4 0h4M9 3v6m7 6v6M3 12h2m4 0h12M6 9v6',
+    bell: 'M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 20q2 3 4 0',
+    check: 'M5 12l4 4L19 6',
+    send: 'M21 3 3 10l8 3 3 8 7-18Zm-10 10L21 3',
+    chat: 'M20 14a4 4 0 0 1-4 4H9l-6 3 1-6a5 5 0 0 1-1-3V8a4 4 0 0 1 4-4h9a4 4 0 0 1 4 4zM8 9h7M8 13h4',
+    back: 'M20 12H4m7-7-7 7 7 7',
+    close: 'M6 6l12 12M18 6 6 18',
+    bot: 'M12 7V3H9M5 8h14a1 1 0 0 1 1 1v10H4V9a1 1 0 0 1 1-1ZM8.5 12v2m7-2v2M1 12v3m22-3v3',
+    agent: 'M4 4h16v16H4zM8 9l3 3-3 3m5 0h3',
+    ci: 'm12 3 9 5v9l-9 5-9-5V8l9-5ZM3 8l9 5 9-5m-9 5v9M7.5 5.5l9 5',
+    arrow: 'm9 6 6 6-6 6',
+    plus: 'M12 4v16M4 12h16',
+    pause: 'M8 5v14M16 5v14',
+    play: 'm6 4 14 8-14 8z',
+    external: 'M14 4h6v6M20 4l-9 9M10 6H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4',
+    copy: 'M9 9h10a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2ZM5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1',
+    warn: 'M12 9v4m0 4h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z',
+    trash: 'M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14'
+  };
+
+  const LOGO_SVG =
+    '<svg width="24" height="24" viewBox="0 0 30 30" fill="none" aria-hidden="true">' +
+    '<path d="M2 19l13 7 13-7v4l-13 7-13-7Z" fill="#717bde"/>' +
+    '<path d="M2 12l13 7 13-7v4l-13 7-13-7Z" fill="#99a3ff"/>' +
+    '<path d="M2 8 15 1l13 7-13 7Z" fill="#c3c9ff"/>' +
+    '<path d="m8.5 4.5 13 7" stroke="#666cb5" stroke-width="2"/></svg>';
+
+  const GITLAB_SVG =
+    '<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">' +
+    '<path fill="#fc6d26" d="M12 22 2 15Q.5 14 1 12L4.1 2.5q.5-1 1.1 0L8 9h8l2.8-6.5q.6-1 1.1 0L23 12q.5 2-1 3z"/>' +
+    '<path fill="#e24329" d="M8 9h8l-4 13zM1 12l3-9 4 6zm22 0-3-9-4 6z"/>' +
+    '<path fill="#fca326" d="m1 12 11 10-10-7zm22 0L12 22l10-7z"/></svg>';
+
+  const CORR_META = {
+    cocok: { label: 'Cocok', cls: 'green' },
+    tidak_cocok: { label: 'Tidak cocok', cls: 'red' },
+    ambigu: { label: 'Ambigu', cls: 'amber' },
+    belum_terhubung: { label: 'Belum terhubung', cls: 'gray' }
+  };
+
+  const HEALTH_META = {
+    ok: { label: 'Terhubung', dot: '', cls: 'green' },
+    ready: { label: 'Siap dicek', dot: 'info', cls: 'blue' },
+    polling: { label: 'Memeriksa', dot: 'info', cls: 'blue' },
+    demo: { label: 'Demo', dot: '', cls: 'green' },
+    backoff: { label: 'Backoff', dot: 'warn', cls: 'amber' },
+    error: { label: 'Gangguan', dot: 'bad', cls: 'red' },
+    unconfigured: { label: 'Belum lengkap', dot: 'warn', cls: 'amber' },
+    disabled: { label: 'Nonaktif', dot: 'off', cls: 'gray' }
+  };
+
+  const INSTRUCTIONS = {
+    'Tinjau pembaruan': 'Ringkas dampaknya dan sarankan langkah berikutnya.',
+    'Analisis kegagalan': 'Cari kemungkinan penyebab dan usulkan cara memverifikasinya.',
+    'Susun rencana': 'Susun rencana pengerjaan dan pengujian.',
+    'Review perubahan': 'Tinjau perubahan dan jelaskan risikonya.',
+    'Instruksi sendiri': ''
+  };
+
+  const state = {
+    snapshot: null,
+    tab: 0,
+    query: '',
+    filter: 'Semua',
+    selectedEventId: null,
+    selectedTicketKey: null,
+    detailOpen: false,
+    toastTimer: null,
+    openerEl: null,
+    drawerKind: null,
+    draft: null,
+    destinations: null,
+    botChatsState: { loading: false, ok: false, chats: [], canCreateNew: false, reason: '', newChatReason: '' },
+    settingsDraft: null,
+    secretInputs: { kerjan: '', gitlab: '', jenkins: '' },
+    lastResult: null,
+    loading: true,
+    loadError: null
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  function esc(val) {
+    return String(val == null ? '' : val)
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;')
+      .replaceAll("'", '&#39;');
+  }
+
+  function icon(name, size) {
+    const w = size || 16;
+    return (
+      '<svg aria-hidden="true" width="' + w + '" height="' + w +
+      '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" ' +
+      'stroke-linecap="round" stroke-linejoin="round"><path d="' + (PATHS[name] || '') + '"/></svg>'
+    );
+  }
+
+  function mark(provider) {
+    if (provider === 'gitlab') {
+      return '<span class="mark git" aria-label="GitLab">' + GITLAB_SVG + '</span>';
+    }
+    if (provider === 'jenkins') {
+      return '<span class="mark ci" aria-label="Jenkins">' + icon('ci', 16) + '</span>';
+    }
+    return '<span class="mark" aria-label="Kerjan"><span class="k">K</span></span>';
+  }
+
+  function tag(label, cls) {
+    return '<span class="tag ' + esc(cls || 'gray') + '">' + esc(label) + '</span>';
+  }
+
+  function relTime(ts) {
+    if (!ts) return '-';
+    const diff = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+    if (diff < 60) return 'Baru saja';
+    const min = Math.floor(diff / 60);
+    if (min < 60) return min + ' mnt';
+    const hr = Math.floor(min / 60);
+    if (hr < 24) return hr + ' jam';
+    return Math.floor(hr / 24) + ' hr';
+  }
+
+  function safeHref(url) {
+    if (!url || typeof url !== 'string') return '';
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+      if (parsed.hostname.endsWith('.example.invalid')) return '';
+      return parsed.toString();
+    } catch {
+      return '';
+    }
+  }
+
+  function getOrca() {
+    return window.orca || null;
+  }
+
+  async function req(name, input) {
+    const orca = getOrca();
+    if (!orca || !orca.plugin || typeof orca.plugin.request !== 'function') {
+      throw new Error('Bridge worker Orca tidak tersedia pada tampilan ini.');
+    }
+    const res = await orca.plugin.request(name, input);
+    if (res && typeof res === 'object' && 'output' in res) return res.output;
+    return res;
+  }
+
+  function applyTheme(scheme) {
+    const root = document.documentElement;
+    if (scheme === 'light') {
+      root.classList.remove('dark');
+      root.classList.add('light');
+    } else {
+      root.classList.remove('light');
+      root.classList.add('dark');
+    }
+  }
+
+  function toast(text) {
+    clearTimeout(state.toastTimer);
+    const box = $('toast');
+    if (!box) return;
+    box.textContent = text;
+    state.toastTimer = setTimeout(() => { box.textContent = ''; }, 3000);
+  }
+
+  function notifyEvent(ev) {
+    if (!ev) return;
+    clearTimeout(state.toastTimer);
+    const box = $('toast');
+    if (!box) return;
+    const keyLabel = ev.ticketKey ? ev.ticketKey + ' · ' : '';
+    const href = safeHref(ev.url);
+    box.innerHTML =
+      '<div class="grow"><b>' + esc(keyLabel + ev.title) + '</b>' +
+      '<div class="tiny">' + esc((PROVIDER_NAMES[ev.provider] || ev.provider) + ' · ' + ev.author) + '</div></div>' +
+      '<div class="line" style="gap:10px">' +
+      (href ? '<button type="button" data-action="open-external" data-url="' + esc(href) + '">Sumber</button>' : '') +
+      '<button type="button" data-action="open-notify" data-id="' + esc(ev.id) + '">Buka</button>' +
+      '</div>';
+    state.toastTimer = setTimeout(() => { box.textContent = ''; }, 8000);
+  }
+
+  function currentEvent() {
+    const snap = state.snapshot;
+    if (!snap || snap.events.length === 0) return null;
+    return snap.events.find((e) => e.id === state.selectedEventId) || snap.events[0];
+  }
+
+  function currentTicket() {
+    const snap = state.snapshot;
+    if (!snap) return null;
+    const ev = currentEvent();
+    const key = state.tab === 1 && state.selectedTicketKey ? state.selectedTicketKey : (ev ? ev.ticketKey : null);
+    if (key) {
+      const hit = snap.tickets.find((t) => t.key === key);
+      if (hit) return hit;
+    }
+    return ev ? null : (snap.tickets[0] || null);
+  }
+
+  function matchesFilter(ev) {
+    const snap = state.snapshot;
+    const ticket = ev.ticketKey ? snap.tickets.find((t) => t.key === ev.ticketKey) : null;
+    const q = state.query.trim().toLowerCase();
+    if (q) {
+      const hay = [
+        ev.ticketKey || '',
+        ticket ? ticket.title : '',
+        ticket ? ticket.repo : '',
+        ev.repo || '',
+        ev.title,
+        ev.body,
+        ev.subtitle,
+        ev.author,
+        PROVIDER_NAMES[ev.provider] || ''
+      ].join(' ').toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    if (state.filter === 'Semua') return true;
+    if (state.filter === 'Belum dibaca') return ev.unread;
+    if (state.filter === 'Diikuti') return Boolean(ticket && ticket.follow);
+    return (PROVIDER_NAMES[ev.provider] || '') === state.filter;
+  }
+
+  function ticketMatchesFilter(ticket) {
+    const snap = state.snapshot;
+    const q = state.query.trim().toLowerCase();
+    if (q) {
+      const hay = [ticket.key, ticket.title, ticket.repo, ticket.state].join(' ').toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    if (state.filter === 'Semua') return true;
+    if (state.filter === 'Diikuti') return ticket.follow;
+    if (state.filter === 'Belum dibaca') return snap.events.some((e) => e.ticketKey === ticket.key && e.unread);
+    return snap.events.some((e) => e.ticketKey === ticket.key && PROVIDER_NAMES[e.provider] === state.filter);
+  }
+
+  function renderItems() {
+    const container = $('items');
+    const snap = state.snapshot;
+    if (!container || !snap) return;
+
+    if (state.tab === 0) {
+      const filtered = snap.events.filter(matchesFilter);
+      if (filtered.length === 0) {
+        container.innerHTML = renderEmptyList(snap);
+        return;
+      }
+      const activeId = (currentEvent() && currentEvent().id) || null;
+      container.innerHTML = filtered.map((e) => {
+        const focus = e.id === activeId;
+        const keyText = e.ticketKey || (e.correlation && e.correlation.status === 'ambigu' ? 'AMBIGU' : 'LEPAS');
+        return (
+          '<button type="button" class="item ' + (focus ? 'active' : '') + '" data-action="choose-event" data-id="' + esc(e.id) + '" ' +
+          'aria-label="' + esc(keyText + ' ' + e.title) + '"' + (focus ? ' aria-current="true"' : '') + '>' +
+          mark(e.provider) +
+          '<span class="grow">' +
+          '<span class="spread"><span class="line"><span class="mono">' + esc(keyText) + '</span>' +
+          (e.unread ? '<span class="unread" title="Belum dibaca"></span>' : '') +
+          '</span><span class="tiny">' + esc(relTime(e.timestamp)) + '</span></span>' +
+          '<span class="cut title ' + (!e.unread && !focus ? 'read' : '') + '">' + esc(e.title) + '</span>' +
+          '<span class="cut sub">' + esc(e.subtitle) + '</span>' +
+          '</span></button>'
+        );
+      }).join('');
+      return;
+    }
+
+    const filteredTickets = snap.tickets.filter(ticketMatchesFilter);
+    if (filteredTickets.length === 0) {
+      container.innerHTML = renderEmptyList(snap);
+      return;
+    }
+    const activeTicket = currentTicket();
+    container.innerHTML = filteredTickets.map((t) => {
+      const focus = activeTicket && activeTicket.key === t.key;
+      const hasUnread = snap.events.some((e) => e.ticketKey === t.key && e.unread);
+      return (
+        '<button type="button" class="item ' + (focus ? 'active' : '') + '" data-action="choose-ticket" data-key="' + esc(t.key) + '" ' +
+        'aria-label="' + esc(t.key + ' ' + t.title) + '"' + (focus ? ' aria-current="true"' : '') + '>' +
+        '<span class="mark">' + icon('ticket', 17) + '</span>' +
+        '<span class="grow">' +
+        '<span class="spread"><span class="line"><span class="mono">' + esc(t.key) + '</span>' +
+        (hasUnread ? '<span class="unread" title="Ada aktivitas belum dibaca"></span>' : '') +
+        '</span><span class="tiny">' + esc(relTime(t.updatedAt)) + '</span></span>' +
+        '<span class="cut title">' + esc(t.title) + '</span>' +
+        '<span class="line">' + tag(t.state, t.tone) + (t.follow ? icon('bell', 13) : '') + '</span>' +
+        '</span></button>'
+      );
+    }).join('');
+  }
+
+  function renderEmptyList(snap) {
+    if (snap.events.length === 0 && snap.mode === 'live' && !state.query && state.filter === 'Semua') {
+      return (
+        '<div class="empty">' + icon('inbox', 28) +
+        '<p style="margin:10px 0 4px">Belum ada aktivitas.</p>' +
+        '<p class="note">Aktifkan sumber data read-only di Pengaturan atau coba mode demo sintetis yang terpisah.</p>' +
+        '<div class="empty-actions">' +
+        '<button type="button" class="btn primary" data-action="open-settings">Atur sumber data</button>' +
+        '<button type="button" class="btn" data-action="enable-demo">Coba mode demo</button>' +
+        '</div></div>'
+      );
+    }
+    return (
+      '<div class="empty">' + icon('inbox', 26) +
+      '<p style="margin:10px 0">Tidak ada hasil.</p>' +
+      '<button type="button" class="textbtn" data-action="reset-filter">Lihat semua</button></div>'
+    );
+  }
+
+  function renderStep(provider, heading, sub, badgeHtml, url) {
+    const href = safeHref(url);
+    return (
+      '<div class="step">' + mark(provider) +
+      '<div class="grow"><div class="name cut">' + esc(heading) + '</div>' +
+      '<div class="s cut">' + esc(sub) + '</div></div>' +
+      '<div class="step-right">' + (badgeHtml || '') +
+      (href ? '<button type="button" class="icon" title="Buka sumber" aria-label="Buka sumber ' + esc(heading) + '" data-action="open-external" data-url="' + esc(href) + '">' + icon('external', 14) + '</button>' : '') +
+      '</div></div>'
+    );
+  }
+
+  function renderEventCard(ev) {
+    const href = safeHref(ev.url);
+    const isDemoUrl = ev.url && ev.url.includes('.example.invalid');
+    return (
+      '<div class="event">' +
+      '<div class="spread">' +
+      '<div class="line grow">' + mark(ev.provider) +
+      '<div class="grow"><div class="cut by"><strong>' + esc(ev.author) + '</strong> <span class="s">· ' + esc(PROVIDER_NAMES[ev.provider] || ev.provider) + '</span></div>' +
+      '<span class="tiny cut">' + esc(ev.title) + '</span></div></div>' +
+      '<span class="when">' + esc(relTime(ev.timestamp)) + (Date.now() - ev.timestamp >= 60000 ? ' lalu' : '') + '</span>' +
+      '</div>' +
+      '<p>' + esc(ev.body) + '</p>' +
+      (ev.logSnippet ? '<pre>' + esc(ev.logSnippet) + '</pre>' : '') +
+      (ev.url
+        ? '<div class="event-foot">' +
+          '<span class="tiny cut">' + esc(ev.branch ? 'Branch: ' + ev.branch : (ev.repo || '')) + (ev.sha ? ' · ' + esc(ev.sha.slice(0, 7)) : '') + '</span>' +
+          (href
+            ? '<button type="button" class="textbtn" data-action="open-external" data-url="' + esc(href) + '">' + icon('external', 13) + 'Buka sumber</button>'
+            : (isDemoUrl ? '<span class="tiny">Tautan sumber sintetis (demo)</span>' : '')) +
+          '</div>'
+        : '') +
+      '</div>'
+    );
+  }
+
+  function renderDetail(snap) {
+    const ev = currentEvent();
+    const ticket = currentTicket();
+    if (!ev && !ticket) {
+      return (
+        '<div class="detailbody"><div class="empty" style="padding-top:70px">' +
+        icon('inbox', 30) +
+        '<h3 style="margin:12px 0 6px">' + esc(snap.brand + ' ' + snap.versionLabel) + '</h3>' +
+        '<p class="note">Pilih aktivitas di sebelah kiri, hubungkan sumber read-only, atau aktifkan data demo sintetis.</p>' +
+        '<div class="empty-actions">' +
+        '<button type="button" class="btn primary" data-action="open-settings">Pengaturan</button>' +
+        (snap.mode === 'live' ? '<button type="button" class="btn" data-action="enable-demo">Mode demo</button>' : '') +
+        '</div></div></div>'
+      );
+    }
+
+    const activeEv = ev || (ticket ? snap.events.find((x) => x.ticketKey === ticket.key) : null);
+    const keyLabel = ticket ? ticket.key : (activeEv && activeEv.ticketKey ? activeEv.ticketKey : 'Belum terhubung');
+    const title = ticket ? ticket.title : (activeEv ? activeEv.title : 'Aktivitas');
+    const stateBadge = ticket ? tag(ticket.state, ticket.tone) : (activeEv && activeEv.stateLabel ? tag(activeEv.stateLabel, activeEv.stateTone) : '');
+    const corr = (ticket && ticket.correlation) || (activeEv && activeEv.correlation) || { status: 'belum_terhubung', reason: '' };
+    const corrMeta = CORR_META[corr.status] || CORR_META.belum_terhubung;
+    const ticketLinks = ticket ? (snap.links[ticket.key] || []) : [];
+    const kerjanCommentCount = ticket
+      ? snap.events.filter((x) => x.ticketKey === ticket.key && x.provider === 'kerjan' && x.kind === 'comment').length
+      : 0;
+    const lastLink = ticketLinks.length > 0 ? ticketLinks[ticketLinks.length - 1] : null;
+    const linkLabel = lastLink
+      ? (lastLink.targetName + ' / ' + (lastLink.kind === 'bot' ? (lastLink.chatTitle || lastLink.chatId || 'Chat') : (lastLink.workspaceName || 'Workspace')))
+      : 'Chat terkait';
+
+    const corrWarning =
+      corr.status === 'tidak_cocok'
+        ? '<div class="corr-banner danger">' + icon('warn', 16) + '<span><b>Korelasi tidak cocok:</b> ' + esc(corr.reason) + '</span></div>'
+        : corr.status === 'ambigu'
+          ? '<div class="corr-banner">' + icon('warn', 16) + '<span><b>Korelasi ambigu:</b> ' + esc(corr.reason) + '</span></div>'
+          : '';
+
+    const timeline = ticket
+      ? (
+        '<div class="spread"><b class="section">Aktivitas tiket</b>' +
+        '<button type="button" class="textbtn" data-action="open-history">Riwayat ' + icon('arrow', 13) + '</button></div>' +
+        '<div class="track">' +
+        renderStep('kerjan', 'Kerjan', ticket.key + ' · ' + kerjanCommentCount + ' komentar', tag(ticket.state, ticket.tone), ticket.url) +
+        renderStep(
+          'gitlab',
+          'GitLab' + (ticket.mr ? ' · !' + ticket.mr.iid : ''),
+          ticket.mr ? ticket.mr.repo + ' → ' + ticket.mr.targetBranch : 'Belum ada merge request',
+          ticket.mr ? tag(ticket.mr.reviewLabel, ticket.mr.reviewTone) : '',
+          ticket.mr && ticket.mr.url
+        ) +
+        renderStep(
+          'jenkins',
+          'Jenkins' + (ticket.build ? ' · #' + ticket.build.number : ''),
+          ticket.build ? ticket.build.jobName : 'Belum ada build',
+          ticket.build ? tag(ticket.build.resultLabel, ticket.build.resultTone) : '',
+          ticket.build && ticket.build.url
+        ) +
+        '</div>'
+      )
+      : '';
+
+    return (
+      '<div class="detailbody">' +
+      '<button type="button" class="back" data-action="go-back">' + icon('back', 14) + 'Kembali ke ' + (state.tab === 1 ? 'Tiket' : 'Inbox') + '</button>' +
+      '<div class="spread">' +
+      '<div class="line" style="flex-wrap:wrap"><span class="mono">' + esc(keyLabel) + '</span>' + stateBadge + tag(corrMeta.label, corrMeta.cls) + '</div>' +
+      (ticket
+        ? '<button type="button" class="follow ' + (ticket.follow ? 'on' : '') + '" data-action="toggle-follow" data-key="' + esc(ticket.key) + '" aria-pressed="' + ticket.follow + '">' +
+          icon('bell', 15) + (ticket.follow ? 'Diikuti' : 'Ikuti') + '</button>'
+        : '') +
+      '</div>' +
+      '<h2>' + esc(title) + '</h2>' +
+      '<div class="s">' + esc((ticket && ticket.repo) || (activeEv && activeEv.repo) || 'Sumber belum terhubung ke repo') + '</div>' +
+      corrWarning +
+      (activeEv ? renderEventCard(activeEv) : '') +
+      timeline +
+      '</div>' +
+      '<div class="action">' +
+      '<button type="button" class="link" data-action="open-links" title="Chat terkait"' + (ticket ? '' : ' disabled') + '>' +
+      icon('chat', 17) + '<span class="cut">' + esc(linkLabel) + (ticketLinks.length > 1 ? ' +' + (ticketLinks.length - 1) : '') + '</span>' + icon('arrow', 13) +
+      '</button>' +
+      '<button type="button" class="btn primary" data-action="open-compose"' + (activeEv ? '' : ' disabled') + '>' +
+      icon('send', 15) + 'Kirim ke Orca</button>' +
+      '</div>'
+    );
+  }
+
+  function render() {
+    const base = $('base');
+    if (!base) return;
+    if (state.loading && !state.snapshot) {
+      base.innerHTML =
+        '<div class="empty" style="padding-top:90px">' + icon('refresh', 26) +
+        '<p style="margin-top:12px">Memuat Delivery Desk v0.1.0…</p></div>';
+      return;
+    }
+    if (state.loadError && !state.snapshot) {
+      base.innerHTML =
+        '<div class="empty" style="padding-top:80px">' + icon('warn', 28) +
+        '<p style="margin:12px 0">' + esc(state.loadError) + '</p>' +
+        '<button type="button" class="btn primary" data-action="retry-load">Coba lagi</button></div>';
+      return;
+    }
+
+    const snap = state.snapshot;
+    const oldScroll = ($('items') && $('items').scrollTop) || 0;
+    const hasErr = PROVIDER_IDS.some((p) => {
+      const st = snap.providers[p].state;
+      return st === 'error' || st === 'backoff';
+    });
+    const syncDot = snap.polling ? 'info' : snap.paused ? 'off' : hasErr ? 'warn' : '';
+    const syncText = snap.polling
+      ? 'Memeriksa…'
+      : snap.paused
+        ? 'Dijeda'
+        : '<span class="hide">Polling </span>' + snap.settings.pollIntervalSec + ' dtk';
+
+    const footerDots = PROVIDER_IDS.map((p) => {
+      const h = snap.providers[p];
+      const m = HEALTH_META[h.state] || HEALTH_META.disabled;
+      const tip = PROVIDER_NAMES[p] + ': ' + m.label + (h.lastError ? ' — ' + h.lastError : '');
+      return '<span class="line" title="' + esc(tip) + '"><span class="dot ' + m.dot + '"></span>' + esc(PROVIDER_NAMES[p]) + '</span>';
+    }).join('');
+
+    base.innerHTML =
+      '<header class="bar">' +
+      '<div class="line brand-wrap">' + LOGO_SVG +
+      '<span class="brand">' + esc(snap.brand) + '</span>' +
+      '<span class="ver-badge">' + esc(snap.versionLabel) + '</span>' +
+      (snap.mode === 'demo' ? '<span class="demo">Demo</span>' : '') +
+      '</div>' +
+      '<div class="tools">' +
+      '<div class="line sync"><span class="dot ' + syncDot + '"></span><span>' + syncText + '</span></div>' +
+      '<button type="button" class="icon" title="Periksa sekarang" aria-label="Periksa sekarang" data-action="poll-now"' + (snap.polling ? ' disabled' : '') + '>' +
+      '<span class="' + (snap.polling ? 'spin' : '') + '">' + icon('refresh', 16) + '</span></button>' +
+      '<button type="button" class="icon" title="Pengaturan" aria-label="Pengaturan" data-action="open-settings">' + icon('settings', 16) + '</button>' +
+      '</div></header>' +
+      '<div class="page ' + (state.detailOpen ? 'open' : '') + '">' +
+      '<aside>' +
+      '<div class="nav">' +
+      '<button type="button" class="' + (state.tab === 0 ? 'on' : '') + '" data-action="tab" data-tab="0">' +
+      icon('inbox', 16) + 'Inbox' + (snap.unreadCount ? ' <span class="num">' + snap.unreadCount + '</span>' : '') + '</button>' +
+      '<button type="button" class="' + (state.tab === 1 ? 'on' : '') + '" data-action="tab" data-tab="1">' +
+      icon('ticket', 16) + 'Tiket</button>' +
+      '<div class="grow"></div>' +
+      '<button type="button" class="icon" title="Tandai semua dibaca" aria-label="Tandai semua dibaca" data-action="mark-all">' + icon('check', 16) + '</button>' +
+      '</div>' +
+      '<div class="search">' +
+      '<label class="grow">' + icon('search', 15) +
+      '<input type="search" id="searchInput" placeholder="' + esc(state.filter === 'Semua' ? 'Cari tiket atau aktivitas' : state.filter) + '" ' +
+      'aria-label="Cari tiket atau aktivitas" value="' + esc(state.query) + '"></label>' +
+      '<button type="button" class="icon ' + (state.filter === 'Semua' ? '' : 'on') + '" title="Filter aktivitas" aria-label="Filter aktivitas" data-action="open-filters">' +
+      icon('filter', 16) + '</button>' +
+      '</div>' +
+      '<div class="list" id="items"></div>' +
+      '</aside>' +
+      '<section class="detail">' + renderDetail(snap) + '</section>' +
+      '</div>' +
+      '<footer class="foot">' +
+      '<div class="line providers">' + footerDots + '</div>' +
+      '<span class="line"><span class="hide">' + (snap.paused ? 'Polling dijeda' : 'Cek berikutnya') + '</span><span id="nextTick"></span></span>' +
+      '</footer>';
+
+    renderItems();
+    const listEl = $('items');
+    if (listEl) listEl.scrollTop = oldScroll;
+    updateCountdown();
+  }
+
+  function updateCountdown() {
+    const el = $('nextTick');
+    const snap = state.snapshot;
+    if (!el || !snap) return;
+    if (snap.polling) {
+      el.textContent = '…';
+      return;
+    }
+    if (snap.paused || !snap.nextPollAt) {
+      el.textContent = 'Jeda';
+      return;
+    }
+    const sec = Math.max(0, Math.ceil((snap.nextPollAt - Date.now()) / 1000));
+    el.textContent = sec + ' dtk';
+  }
+
+  function openDrawer(kind, title, bodyHtml, footerHtml) {
+    const layer = $('layer');
+    if (!layer) return;
+    if (!layer.firstChild) state.openerEl = document.activeElement;
+    state.drawerKind = kind;
+    $('toast').textContent = '';
+    $('base').inert = true;
+    layer.innerHTML =
+      '<div class="drawer" role="dialog" aria-modal="true" aria-label="' + esc(title) + '">' +
+      '<div class="top spread"><h3>' + esc(title) + '</h3>' +
+      '<button type="button" class="icon" title="Tutup" aria-label="Tutup" data-action="close-layer">' + icon('close', 16) + '</button></div>' +
+      '<div class="inside">' + bodyHtml + '</div>' +
+      (footerHtml ? '<div class="bottom">' + footerHtml + '</div>' : '') +
+      '</div>';
+    const focusable = layer.querySelector('button, input, select, textarea');
+    if (focusable) focusable.focus({ preventScroll: true });
+  }
+
+  function closeLayer() {
+    const layer = $('layer');
+    if (!layer) return;
+    layer.innerHTML = '';
+    state.drawerKind = null;
+    $('base').inert = false;
+    if (state.openerEl && typeof state.openerEl.focus === 'function') {
+      state.openerEl.focus({ preventScroll: true });
+    }
+    state.openerEl = null;
+  }
+
+  function showFiltersDrawer() {
+    const options = ['Semua', 'Belum dibaca', 'Diikuti', 'Kerjan', 'GitLab', 'Jenkins'];
+    const body = options.map((f) => {
+      const pId = f === 'Kerjan' ? 'kerjan' : f === 'GitLab' ? 'gitlab' : f === 'Jenkins' ? 'jenkins' : null;
+      return (
+        '<button type="button" class="chat" data-action="set-filter" data-filter="' + esc(f) + '">' +
+        (pId ? mark(pId) : icon(f === 'Diikuti' ? 'bell' : 'inbox', 17)) +
+        '<span class="grow">' + esc(f) + '</span>' +
+        (state.filter === f ? icon('check', 16) : '') +
+        '</button>'
+      );
+    }).join('');
+    openDrawer('filters', 'Filter aktivitas', body, '');
+  }
+
+  function showSettingsDrawer() {
+    const snap = state.snapshot;
+    if (!snap) return;
+    if (!state.settingsDraft) {
+      state.settingsDraft = Object.assign({}, snap.settings);
+    }
+    const d = state.settingsDraft;
+    const sec = snap.secretStatus;
+    const keyringOk = sec.protection === 'os-keyring';
+
+    const providerBlock = (pId, title, desc, fieldsHtml) => {
+      const h = snap.providers[pId];
+      const m = HEALTH_META[h.state] || HEALTH_META.disabled;
+      const enabledKey = pId + 'Enabled';
+      const hasSecret = sec.configured[pId];
+      return (
+        '<div class="provider-card">' +
+        '<div class="spread">' +
+        '<div class="line">' + mark(pId) + '<div><b>' + esc(title) + '</b><div class="tiny">' + esc(desc) + '</div></div></div>' +
+        tag(m.label, m.cls) +
+        '</div>' +
+        '<div class="group"><label class="check"><input type="checkbox" data-setting="' + enabledKey + '"' + (d[enabledKey] ? ' checked' : '') + '> Aktifkan ' + esc(title) + '</label></div>' +
+        fieldsHtml +
+        '<div class="field"><span>Kredensial (hanya Orca secrets lokal terproteksi)</span>' +
+        '<div class="tiny" style="margin-bottom:5px">' +
+        (keyringOk
+          ? (hasSecret ? 'Status: tersimpan terenkripsi di OS keyring.' : 'Status: belum ada token tersimpan.')
+          : 'Peringatan: OS keyring tidak tersedia; penyimpanan token dinonaktifkan.') +
+        '</div>' +
+        '<div class="secret-row">' +
+        '<input type="password" autocomplete="off" placeholder="' + (hasSecret ? 'Ganti token baru…' : 'Masukkan token…') + '" data-secret-input="' + pId + '" value="' + esc(state.secretInputs[pId]) + '"' + (keyringOk ? '' : ' disabled') + '>' +
+        '<button type="button" class="btn" data-action="save-secret" data-provider="' + pId + '"' + (keyringOk ? '' : ' disabled') + '>Simpan</button>' +
+        (hasSecret ? '<button type="button" class="btn danger" title="Hapus token" aria-label="Hapus token ' + esc(title) + '" data-action="delete-secret" data-provider="' + pId + '">' + icon('trash', 14) + '</button>' : '') +
+        '</div></div>' +
+        (h.lastError ? '<div class="provider-err">' + esc(h.lastError) + '</div>' : '') +
+        '</div>'
+      );
+    };
+
+    const body =
+      '<div class="spread"><span class="note"><b>' + esc(snap.brand + ' ' + snap.versionLabel) + '</b> · pemantauan read-only</span>' +
+      (snap.mode === 'demo' ? '<span class="demo">Demo</span>' : tag('Live', 'blue')) + '</div>' +
+      '<div class="group"><div class="label">Interval pemeriksaan</div>' +
+      '<div class="switch">' +
+      [30, 60, 180].map((v) =>
+        '<button type="button" class="' + (d.pollIntervalSec === v ? 'on' : '') + '" data-action="pick-interval" data-interval="' + v + '">' +
+        (v === 180 ? '3 menit' : v + ' detik') + '</button>'
+      ).join('') +
+      '</div></div>' +
+      '<div class="group line" style="flex-wrap:wrap">' +
+      '<button type="button" class="btn" data-action="toggle-pause">' + icon(snap.paused ? 'play' : 'pause', 14) + (snap.paused ? 'Lanjutkan' : 'Jeda') + ' polling</button>' +
+      '<button type="button" class="btn" data-action="poll-now">' + icon('refresh', 14) + 'Periksa sekarang</button>' +
+      '</div>' +
+      '<div class="break">' +
+      '<div class="section">Mode & opsi aman</div>' +
+      '<div class="group"><label class="check"><input type="checkbox" data-setting="demoMode"' + (d.demoMode ? ' checked' : '') + '> Data demo sintetis (terpisah penuh dari data nyata)</label></div>' +
+      '<div class="group"><label class="check"><input type="checkbox" data-setting="fetchBuildLogs"' + (d.fetchBuildLogs ? ' checked' : '') + '> Ambil ekor log build Jenkins gagal (tersamarkan)</label></div>' +
+      '<div class="group"><label class="check"><input type="checkbox" data-setting="desktopNotifications"' + (d.desktopNotifications ? ' checked' : '') + '> Notifikasi desktop selain notifikasi panel</label></div>' +
+      '<div class="group"><label class="check"><input type="checkbox" data-setting="allowLocalHttp"' + (d.allowLocalHttp ? ' checked' : '') + '> Izinkan HTTP lokal (khusus localhost)</label></div>' +
+      '</div>' +
+      '<div class="break"><div class="section">Sumber data (opsional)</div>' +
+      providerBlock('kerjan', 'Kerjan', 'MCP list_tickets & get_ticket',
+        '<label class="field"><span>URL endpoint MCP</span><input type="url" placeholder="https://kerjan.example.invalid/mcp" data-setting="kerjanUrl" value="' + esc(d.kerjanUrl) + '"></label>' +
+        '<label class="field"><span>Scope project (opsional)</span><input type="text" placeholder="DEMO" data-setting="kerjanProject" value="' + esc(d.kerjanProject) + '"></label>'
+      ) +
+      providerBlock('gitlab', 'GitLab', 'GitLab.com & self-managed',
+        '<label class="field"><span>URL dasar GitLab</span><input type="url" placeholder="https://gitlab.com" data-setting="gitlabUrl" value="' + esc(d.gitlabUrl) + '"></label>' +
+        '<label class="field"><span>Scope project (koma)</span><input type="text" placeholder="grup/proyek-api, grup/aplikasi-web" data-setting="gitlabProjects" value="' + esc(d.gitlabProjects) + '"></label>'
+      ) +
+      providerBlock('jenkins', 'Jenkins', 'Remote API & multibranch',
+        '<label class="field"><span>URL dasar Jenkins</span><input type="url" placeholder="https://jenkins.example.invalid" data-setting="jenkinsUrl" value="' + esc(d.jenkinsUrl) + '"></label>' +
+        '<div class="formrow">' +
+        '<label class="field"><span>Scope job / folder (koma)</span><input type="text" placeholder="tim/layanan-api" data-setting="jenkinsJobs" value="' + esc(d.jenkinsJobs) + '"></label>' +
+        '<label class="field"><span>Username (opsional)</span><input type="text" placeholder="ci-reader" data-setting="jenkinsUsername" value="' + esc(d.jenkinsUsername) + '"></label>' +
+        '</div>'
+      ) +
+      '</div>' +
+      '<p class="note break">Semua koneksi bersifat read-only. Tidak ada kredensial yang disimpan di file konfigurasi biasa atau dikirim ke log. Pengiriman ke Orca selalu manual setelah Anda meninjau pesan.</p>';
+
+    const footer =
+      '<button type="button" class="btn" data-action="close-layer">Batal</button>' +
+      '<button type="button" class="btn primary" data-action="save-settings">Simpan pengaturan</button>';
+
+    openDrawer('settings', 'Pengaturan · ' + snap.versionLabel, body, footer);
+  }
+
+  function showHistoryDrawer() {
+    const snap = state.snapshot;
+    const ticket = currentTicket();
+    if (!snap || !ticket) return;
+    const related = snap.events.filter((e) => e.ticketKey === ticket.key);
+    const body =
+      '<b>' + esc(ticket.title) + '</b>' +
+      '<div class="tiny" style="margin-top:3px">' + esc(ticket.key + ' · ' + related.length + ' aktivitas') + '</div>' +
+      (related.map((e) =>
+        renderEventCard(e) +
+        '<button type="button" class="textbtn" data-action="jump-event" data-id="' + esc(e.id) + '">Lihat aktivitas ' + icon('arrow', 13) + '</button>'
+      ).join('') || '<div class="empty">Belum ada riwayat aktivitas.</div>');
+    openDrawer('history', 'Riwayat ' + ticket.key, body, '');
+  }
+
+  function showLinksDrawer() {
+    const snap = state.snapshot;
+    const ticket = currentTicket();
+    if (!snap || !ticket) return;
+    const links = snap.links[ticket.key] || [];
+    const body =
+      '<b>' + esc(ticket.key + ' · ' + ticket.title) + '</b>' +
+      '<div class="note group">Tautan chat atau workspace yang berhasil terhubung ke tiket ini.</div>' +
+      (links.map((l) =>
+        '<div class="chat">' +
+        '<span class="icon">' + icon(l.kind === 'agent' ? 'agent' : 'bot', 17) + '</span>' +
+        '<div class="grow"><b>' + esc(l.targetName) + '</b>' +
+        '<div class="cut s">' + esc(l.kind === 'bot' ? (l.chatTitle || l.chatId || 'Chat') : (l.workspaceName || 'Workspace')) + '</div></div>' +
+        '<button type="button" class="icon" title="Hapus tautan" aria-label="Hapus tautan" data-action="remove-link" data-key="' + esc(ticket.key) + '" data-link-id="' + esc(l.id) + '">' + icon('trash', 14) + '</button>' +
+        '</div>'
+      ).join('') || '<div class="empty">Belum ada chat terkait.</div>');
+    openDrawer(
+      'links',
+      'Chat terkait',
+      body,
+      '<button type="button" class="btn primary" data-action="open-compose">' + icon('plus', 14) + 'Pilih tujuan</button>'
+    );
+  }
+
+  async function startCompose() {
+    const ev = currentEvent();
+    const ticket = currentTicket();
+    const snap = state.snapshot;
+    if (!ev || !snap) return;
+
+    state.draft = {
+      mode: 'bot',
+      botName: '',
+      botId: '',
+      chatMode: 'existing',
+      chatId: '',
+      chatTitle: (ticket ? ticket.key + ' · ' + ticket.title : ev.title).slice(0, 80),
+      agentId: '',
+      agentName: '',
+      workspaceId: '',
+      workspaceName: '',
+      action: ev.provider === 'jenkins' && ev.stateTone === 'red' ? 'Analisis kegagalan' : 'Tinjau pembaruan',
+      includeMr: Boolean(ticket && ticket.mr),
+      includeBuild: Boolean(ticket && ticket.build),
+      includeLog: false, // ALWAYS opt-in default OFF
+      subject: ((ticket ? ticket.key + ' · ' : '') + ev.title).slice(0, 120),
+      message: ''
+    };
+    renderComposeDrawer();
+
+    try {
+      const dest = await req('delivery.listDestinations');
+      state.destinations = dest;
+      if (state.draft) {
+        if (!state.draft.botName && dest.bots.length > 0) {
+          state.draft.botName = dest.bots[0].name;
+          state.draft.botId = dest.bots[0].id;
+          void loadBotChats(dest.bots[0].name);
+        }
+        if (!state.draft.agentId && dest.agents.length > 0) {
+          state.draft.agentId = dest.agents[0].id;
+          state.draft.agentName = dest.agents[0].name;
+        }
+        if (!state.draft.workspaceId && dest.workspaces.length > 0) {
+          state.draft.workspaceId = dest.workspaces[0].id;
+          state.draft.workspaceName = dest.workspaces[0].name;
+        }
+        if (state.drawerKind === 'compose') renderComposeDrawer();
+      }
+    } catch (err) {
+      toast('Gagal memuat tujuan Orca: ' + (err.message || err));
+    }
+  }
+
+  async function loadBotChats(botName) {
+    if (!botName) return;
+    state.botChatsState = { loading: true, ok: false, chats: [], canCreateNew: false, reason: '', newChatReason: '' };
+    if (state.drawerKind === 'compose') renderComposeDrawer();
+    try {
+      const res = await req('delivery.listBotChats', { botName });
+      state.botChatsState = {
+        loading: false,
+        ok: Boolean(res.ok),
+        chats: Array.isArray(res.chats) ? res.chats : [],
+        canCreateNew: Boolean(res.canCreateNew),
+        reason: res.reason || '',
+        newChatReason: res.newChatReason || ''
+      };
+      if (state.draft && state.draft.chatMode === 'existing') {
+        const firstActive = state.botChatsState.chats.find((c) => !c.home) || state.botChatsState.chats[0];
+        if (firstActive) {
+          state.draft.chatId = firstActive.id;
+          state.draft.chatTitle = firstActive.title;
+          state.draft.chatMode = firstActive.home ? 'home' : 'existing';
+        } else {
+          state.draft.chatId = '';
+        }
+      }
+    } catch (err) {
+      state.botChatsState = {
+        loading: false,
+        ok: false,
+        chats: [],
+        canCreateNew: false,
+        reason: String(err.message || err),
+        newChatReason: ''
+      };
+    }
+    if (state.drawerKind === 'compose') renderComposeDrawer();
+  }
+
+  function renderComposeDrawer() {
+    const snap = state.snapshot;
+    const ev = currentEvent();
+    const ticket = currentTicket();
+    const d = state.draft;
+    if (!snap || !ev || !d) return;
+
+    const dest = state.destinations;
+    const bots = dest ? dest.bots : [];
+    const agents = dest ? dest.agents : [];
+    const workspaces = dest ? dest.workspaces : [];
+    const caps = dest ? dest.capabilities : null;
+
+    let targetFields = '';
+    if (d.mode === 'bot') {
+      const botOptions = bots.length
+        ? bots.map((b) => '<option value="' + esc(b.name) + '"' + (b.name === d.botName ? ' selected' : '') + '>' + esc(b.name) + (b.paused ? ' (jeda)' : '') + '</option>').join('')
+        : '<option value="">Tidak ada bot terdeteksi</option>';
+
+      const chatOpts = ['<option value="__new__"' + (d.chatMode === 'new' ? ' selected' : '') + '>＋ Chat baru' + (!state.botChatsState.canCreateNew ? ' (tidak didukung otomatis)' : '') + '</option>'];
+      for (const c of state.botChatsState.chats) {
+        const val = c.home ? '__home__' : c.id;
+        const selected = (c.home && d.chatMode === 'home') || (!c.home && d.chatMode === 'existing' && d.chatId === c.id);
+        chatOpts.push('<option value="' + esc(val) + '"' + (selected ? ' selected' : '') + '>' + esc(c.title + (c.home ? ' (Home Chat)' : '')) + '</option>');
+      }
+
+      targetFields =
+        '<div class="formrow">' +
+        '<label class="field"><span>Bot</span><select id="composeBot">' + botOptions + '</select></label>' +
+        '<label class="field" style="flex:1.3"><span>Chat tujuan</span><select id="composeChat"' + (state.botChatsState.loading ? ' disabled' : '') + '>' +
+        (state.botChatsState.loading ? '<option>Memuat chat…</option>' : chatOpts.join('')) +
+        '</select></label></div>' +
+        (d.chatMode === 'new'
+          ? '<label class="field"><span>Judul chat baru</span><input id="composeChatTitle" maxlength="80" value="' + esc(d.chatTitle) + '"></label>'
+          : '') +
+        (state.botChatsState.reason ? '<div class="hint-box warn">' + esc(state.botChatsState.reason) + '</div>' : '') +
+        (d.chatMode === 'new' && state.botChatsState.newChatReason ? '<div class="hint-box warn">' + esc(state.botChatsState.newChatReason) + '</div>' : '');
+    } else {
+      const agentOptions = agents.length
+        ? agents.map((a) => '<option value="' + esc(a.id) + '"' + (a.id === d.agentId ? ' selected' : '') + '>' + esc(a.name) + '</option>').join('')
+        : '<option value="">Tidak ada agent terdeteksi</option>';
+      const wsOptions = workspaces.length
+        ? workspaces.map((w) => '<option value="' + esc(w.id) + '"' + (w.id === d.workspaceId ? ' selected' : '') + '>' + esc(w.name + (w.branch ? ' (' + w.branch + ')' : '')) + '</option>').join('')
+        : '<option value="">Tidak ada workspace terdeteksi</option>';
+
+      targetFields =
+        '<div class="formrow">' +
+        '<label class="field"><span>Agent</span><select id="composeAgent">' + agentOptions + '</select></label>' +
+        '<label class="field" style="flex:1.3"><span>Workspace</span><select id="composeWorkspace">' + wsOptions + '</select></label></div>';
+    }
+
+    const capNotes = caps && caps.notes && caps.notes.length
+      ? '<div class="hint-box">' + caps.notes.map((n) => '<div>• ' + esc(n) + '</div>').join('') + '</div>'
+      : '';
+
+    const body =
+      '<div class="focus"><div class="mono">' + esc((ticket ? ticket.key : (ev.ticketKey || 'LEPAS')) + ' · ' + PROVIDER_NAMES[ev.provider]) + '</div>' +
+      '<strong class="cut">' + esc(ev.title) + '</strong></div>' +
+      (snap.mode === 'demo' ? '<div class="hint-box warn">Mode demo aktif. Langkah kirim hanya melakukan simulasi lokal dan tidak mengirim pesan nyata ke Orca.</div>' : '') +
+      '<div class="switch group">' +
+      '<button type="button" class="' + (d.mode === 'bot' ? 'on' : '') + '" data-action="compose-mode" data-mode="bot">' + icon('bot', 15) + 'Bot</button>' +
+      '<button type="button" class="' + (d.mode === 'agent' ? 'on' : '') + '" data-action="compose-mode" data-mode="agent">' + icon('agent', 15) + 'Agent</button>' +
+      '</div>' +
+      targetFields +
+      '<label class="field"><span>Instruksi</span><select id="composeAction">' +
+      Object.keys(INSTRUCTIONS).map((k) => '<option value="' + esc(k) + '"' + (d.action === k ? ' selected' : '') + '>' + esc(k) + '</option>').join('') +
+      '</select></label>' +
+      '<div class="group"><span class="label">Konteks yang disertakan</span><div class="checks">' +
+      '<span class="line s">' + icon('check', 13) + 'Tiket & aktivitas</span>' +
+      (ticket && ticket.mr ? '<label class="check"><input type="checkbox" data-draft-check="includeMr"' + (d.includeMr ? ' checked' : '') + '> MR !' + ticket.mr.iid + '</label>' : '') +
+      (ticket && ticket.build ? '<label class="check"><input type="checkbox" data-draft-check="includeBuild"' + (d.includeBuild ? ' checked' : '') + '> Build #' + ticket.build.number + '</label>' : '') +
+      (ev.logSnippet ? '<label class="check"><input type="checkbox" data-draft-check="includeLog"' + (d.includeLog ? ' checked' : '') + '> Cuplikan log tersamarkan (opt-in)</label>' : '') +
+      '</div></div>' +
+      capNotes +
+      '<p class="note break">Tidak ada pengiriman otomatis. Anda dapat mengedit isi pesan sebelum mengirim.</p>';
+
+    const footer =
+      '<button type="button" class="btn" data-action="close-layer">Batal</button>' +
+      '<button type="button" class="btn primary" data-action="compose-preview">Tinjau pesan ' + icon('arrow', 14) + '</button>';
+
+    openDrawer('compose', 'Kirim ke Orca', body, footer);
+  }
+
+  function buildDraftMessage() {
+    const ev = currentEvent();
+    const ticket = currentTicket();
+    const d = state.draft;
+    const task = INSTRUCTIONS[d.action] || '';
+    const lines = [
+      ticket ? ticket.key + ' · ' + ticket.title : (ev.ticketKey ? ev.ticketKey + ' · ' : '') + ev.title,
+      PROVIDER_NAMES[ev.provider] + ' · ' + ev.title + ' · ' + ev.author,
+      '“' + ev.body + '”',
+      d.includeMr && ticket && ticket.mr ? 'GitLab !' + ticket.mr.iid + ' · ' + ticket.mr.reviewLabel + (ticket.mr.sha ? ' (' + ticket.mr.sha.slice(0, 7) + ')' : '') : '',
+      d.includeBuild && ticket && ticket.build ? 'Jenkins #' + ticket.build.number + ' · ' + ticket.build.resultLabel + (ticket.build.sha ? ' (' + ticket.build.sha.slice(0, 7) + ')' : '') : '',
+      d.includeLog && ev.logSnippet ? '\n[Cuplikan log tersamarkan]\n' + ev.logSnippet : '',
+      task ? '\n' + task : ''
+    ].filter(Boolean);
+    return lines.join('\n');
+  }
+
+  function renderPreviewDrawer() {
+    const snap = state.snapshot;
+    const d = state.draft;
+    if (!snap || !d) return;
+    if (!d.message) d.message = buildDraftMessage();
+
+    const targetSummary = d.mode === 'bot'
+      ? (d.botName || 'Bot belum dipilih') + ' → ' + (d.chatMode === 'new' ? (d.chatTitle || 'Chat baru') : d.chatMode === 'home' ? 'Home Chat' : (d.chatTitle || d.chatId || 'Chat belum dipilih'))
+      : (d.agentName || d.agentId || 'Agent belum dipilih') + ' → ' + (d.workspaceName || d.workspaceId || 'Workspace belum dipilih');
+
+    const newChatBlocked = d.mode === 'bot' && d.chatMode === 'new' && snap.mode !== 'demo' && !state.botChatsState.canCreateNew;
+
+    const body =
+      '<div class="line">' + icon(d.mode === 'agent' ? 'agent' : 'bot', 18) +
+      '<b class="cut">' + esc(targetSummary) + '</b></div>' +
+      (newChatBlocked
+        ? '<div class="hint-box warn">' + esc(state.botChatsState.newChatReason || 'Pembuatan chat baru tidak didukung pada runtime ini. Gunakan chat aktif atau Salin prompt.') + '</div>'
+        : '') +
+      '<label class="field group"><span>Subjek</span><input id="previewSubject" maxlength="140" value="' + esc(d.subject) + '"></label>' +
+      '<label class="field group"><span>Isi pesan · dapat diedit</span><textarea id="previewMsg" rows="10">' + esc(d.message) + '</textarea></label>' +
+      '<p class="note group">' + (snap.mode === 'demo' ? 'Mode demo: tombol kirim hanya menyimpan simulasi lokal.' : 'Pengiriman menggunakan API/CLI resmi Orca tanpa shell. Jika runtime menolak, Home Chat tidak diubah.') + '</p>';
+
+    const footer =
+      '<button type="button" class="btn" data-action="back-compose">Kembali</button>' +
+      '<button type="button" class="btn" data-action="copy-preview">' + icon('copy', 14) + 'Salin prompt</button>' +
+      '<button type="button" class="btn primary" data-action="send-confirm">' + icon('send', 14) + (snap.mode === 'demo' ? 'Simulasi kirim' : 'Kirim sekarang') + '</button>';
+
+    openDrawer('preview', 'Pratinjau pesan', body, footer);
+  }
+
+  function renderSendResultDrawer(result) {
+    state.lastResult = result;
+    const badge =
+      result.status === 'sent'
+        ? tag('Terkirim & tertaut', 'green')
+        : result.status === 'demo_simulated'
+          ? tag('Simulasi demo', 'amber')
+          : result.status === 'unsupported'
+            ? tag('Tidak didukung runtime', 'amber')
+            : tag('Belum terkirim', 'red');
+
+    const title =
+      result.status === 'sent'
+        ? 'Berhasil dikirim'
+        : result.status === 'demo_simulated'
+          ? 'Simulasi selesai'
+          : 'Tidak terkirim';
+
+    const body =
+      '<div class="line">' + badge + (result.link ? '<b class="cut">' + esc(result.link.targetName) + '</b>' : '') + '</div>' +
+      (result.reason ? '<div class="hint-box ' + (result.ok ? '' : 'warn') + '">' + esc(result.reason) + '</div>' : '') +
+      '<div class="bubble">' + esc(result.copyPrompt) + '</div>';
+
+    const footer =
+      '<button type="button" class="btn" data-action="copy-result">' + icon('copy', 14) + 'Salin prompt</button>' +
+      (result.ok ? '<button type="button" class="btn" data-action="open-links">Chat terkait</button>' : '') +
+      '<button type="button" class="btn primary" data-action="close-layer">Selesai</button>';
+
+    openDrawer('result', title, body, footer);
+  }
+
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        toast('Prompt disalin ke clipboard.');
+        return;
+      }
+    } catch {
+      // Fallback textarea copy
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      document.execCommand('copy');
+      toast('Prompt disalin ke clipboard.');
+    } catch {
+      toast('Tidak dapat menyalin otomatis. Pilih teks lalu tekan Ctrl/Cmd+C.');
+    } finally {
+      document.body.removeChild(ta);
+    }
+  }
+
+  async function openExternalUrl(url) {
+    const safe = safeHref(url);
+    if (!safe) {
+      toast('Tautan eksternal tidak valid atau hanya demo sintetis.');
+      return;
+    }
+    const orca = getOrca();
+    if (orca && orca.shell && typeof orca.shell.openExternal === 'function') {
+      try {
+        const res = await orca.shell.openExternal(safe);
+        if (res && res.opened === false) {
+          toast('Tautan tidak dibuka.');
+        }
+      } catch (err) {
+        toast('Gagal membuka tautan: ' + (err.message || err));
+      }
+      return;
+    }
+    toast('Buka tautan hanya tersedia di aplikasi desktop Orca.');
+  }
+
+  async function handleAction(el) {
+    const action = el.getAttribute('data-action');
+    if (!action) return;
+
+    if (action === 'close-layer') { closeLayer(); return; }
+    if (action === 'retry-load') { await loadInitial(); return; }
+    if (action === 'go-back') { state.detailOpen = false; render(); return; }
+
+    if (action === 'tab') {
+      state.tab = Number(el.getAttribute('data-tab')) === 1 ? 1 : 0;
+      state.detailOpen = false;
+      render();
+      return;
+    }
+
+    if (action === 'reset-filter') {
+      state.filter = 'Semua';
+      state.query = '';
+      render();
+      return;
+    }
+
+    if (action === 'open-filters') { showFiltersDrawer(); return; }
+    if (action === 'set-filter') {
+      state.filter = el.getAttribute('data-filter') || 'Semua';
+      closeLayer();
+      render();
+      return;
+    }
+
+    if (action === 'open-settings') {
+      state.settingsDraft = state.snapshot ? Object.assign({}, state.snapshot.settings) : null;
+      showSettingsDrawer();
+      return;
+    }
+
+    if (action === 'open-history') { showHistoryDrawer(); return; }
+    if (action === 'open-links') { showLinksDrawer(); return; }
+    if (action === 'open-compose') { await startCompose(); return; }
+    if (action === 'back-compose') { renderComposeDrawer(); return; }
+
+    if (action === 'open-external') {
+      await openExternalUrl(el.getAttribute('data-url'));
+      return;
+    }
+
+    if (action === 'open-notify' || action === 'jump-event') {
+      const id = el.getAttribute('data-id');
+      if (state.drawerKind) closeLayer();
+      state.tab = 0;
+      state.filter = 'Semua';
+      state.query = '';
+      state.selectedEventId = id;
+      state.detailOpen = true;
+      $('toast').textContent = '';
+      const snap = await req('delivery.markRead', { eventId: id });
+      state.snapshot = snap;
+      render();
+      return;
+    }
+
+    if (action === 'choose-event') {
+      const id = el.getAttribute('data-id');
+      state.selectedEventId = id;
+      const ev = state.snapshot && state.snapshot.events.find((e) => e.id === id);
+      if (ev && ev.ticketKey) state.selectedTicketKey = ev.ticketKey;
+      state.detailOpen = true;
+      $('toast').textContent = '';
+      if (ev && ev.unread) {
+        state.snapshot = await req('delivery.markRead', { eventId: id });
+      }
+      render();
+      return;
+    }
+
+    if (action === 'choose-ticket') {
+      const key = el.getAttribute('data-key');
+      state.selectedTicketKey = key;
+      const ev = state.snapshot && state.snapshot.events.find((e) => e.ticketKey === key);
+      if (ev) state.selectedEventId = ev.id;
+      state.detailOpen = true;
+      render();
+      return;
+    }
+
+    if (action === 'mark-all') {
+      state.snapshot = await req('delivery.markAllRead');
+      render();
+      toast('Semua aktivitas ditandai dibaca.');
+      return;
+    }
+
+    if (action === 'toggle-follow') {
+      const key = el.getAttribute('data-key');
+      state.snapshot = await req('delivery.toggleFollow', { ticketKey: key });
+      const t = state.snapshot.tickets.find((x) => x.key === key);
+      render();
+      toast(t && t.follow ? 'Mengikuti ' + key : 'Berhenti mengikuti ' + key);
+      return;
+    }
+
+    if (action === 'poll-now') {
+      if (state.snapshot) state.snapshot.polling = true;
+      render();
+      try {
+        state.snapshot = await req('delivery.pollNow');
+        render();
+        if (state.drawerKind === 'settings') showSettingsDrawer();
+        toast('Pemeriksaan selesai.');
+      } catch (err) {
+        if (state.snapshot) state.snapshot.polling = false;
+        render();
+        toast('Gagal memeriksa: ' + (err.message || err));
+      }
+      return;
+    }
+
+    if (action === 'toggle-pause') {
+      state.snapshot = await req('delivery.setPaused', { paused: !state.snapshot.paused });
+      render();
+      if (state.drawerKind === 'settings') showSettingsDrawer();
+      toast(state.snapshot.paused ? 'Polling dijeda.' : 'Polling dilanjutkan.');
+      return;
+    }
+
+    if (action === 'pick-interval') {
+      const v = Number(el.getAttribute('data-interval'));
+      if (state.settingsDraft) state.settingsDraft.pollIntervalSec = v;
+      state.snapshot = await req('delivery.setInterval', { intervalSec: v });
+      render();
+      showSettingsDrawer();
+      return;
+    }
+
+    if (action === 'enable-demo') {
+      const res = await req('delivery.updateSettings', { demoMode: true });
+      state.snapshot = res.snapshot;
+      state.selectedEventId = null;
+      state.selectedTicketKey = null;
+      state.detailOpen = false;
+      render();
+      toast('Mode demo sintetis aktif.');
+      return;
+    }
+
+    if (action === 'save-settings') {
+      if (!state.settingsDraft) return;
+      const res = await req('delivery.updateSettings', state.settingsDraft);
+      state.snapshot = res.snapshot;
+      if (!res.ok) {
+        toast(res.message || 'Pengaturan tidak valid.');
+        return;
+      }
+      state.selectedEventId = null;
+      state.selectedTicketKey = null;
+      closeLayer();
+      render();
+      toast(res.message || 'Pengaturan disimpan.');
+      return;
+    }
+
+    if (action === 'save-secret') {
+      const provider = el.getAttribute('data-provider');
+      const token = (state.secretInputs[provider] || '').trim();
+      if (!token) {
+        toast('Masukkan token terlebih dahulu.');
+        return;
+      }
+      const res = await req('delivery.saveSecret', { provider, token });
+      state.secretInputs[provider] = '';
+      if (res.secretStatus && state.snapshot) state.snapshot.secretStatus = res.secretStatus;
+      toast(res.message);
+      showSettingsDrawer();
+      return;
+    }
+
+    if (action === 'delete-secret') {
+      const provider = el.getAttribute('data-provider');
+      const res = await req('delivery.deleteSecret', { provider });
+      if (res.secretStatus && state.snapshot) state.snapshot.secretStatus = res.secretStatus;
+      toast(res.message);
+      showSettingsDrawer();
+      return;
+    }
+
+    if (action === 'remove-link') {
+      const key = el.getAttribute('data-key');
+      const linkId = el.getAttribute('data-link-id');
+      state.snapshot = await req('delivery.removeLink', { ticketKey: key, linkId });
+      render();
+      showLinksDrawer();
+      toast('Tautan dihapus.');
+      return;
+    }
+
+    if (action === 'compose-mode') {
+      if (!state.draft) return;
+      const mode = el.getAttribute('data-mode') === 'agent' ? 'agent' : 'bot';
+      state.draft.mode = mode;
+      renderComposeDrawer();
+      return;
+    }
+
+    if (action === 'compose-preview') {
+      if (!state.draft) return;
+      state.draft.message = buildDraftMessage();
+      renderPreviewDrawer();
+      return;
+    }
+
+    if (action === 'copy-preview') {
+      if (!state.draft) return;
+      const msg = ($('previewMsg') && $('previewMsg').value) || state.draft.message;
+      const subj = ($('previewSubject') && $('previewSubject').value) || state.draft.subject;
+      await copyText(subj ? subj + '\n\n' + msg : msg);
+      return;
+    }
+
+    if (action === 'copy-result') {
+      if (state.lastResult && state.lastResult.copyPrompt) {
+        await copyText(state.lastResult.copyPrompt);
+      }
+      return;
+    }
+
+    if (action === 'send-confirm') {
+      if (!state.draft || !state.snapshot) return;
+      const ev = currentEvent();
+      const ticket = currentTicket();
+      const msg = (($('previewMsg') && $('previewMsg').value) || state.draft.message).trim();
+      const subject = (($('previewSubject') && $('previewSubject').value) || state.draft.subject).trim();
+      if (!msg) {
+        toast('Isi pesan terlebih dahulu.');
+        return;
+      }
+      const payload = {
+        mode: state.draft.mode,
+        ticketKey: ticket ? ticket.key : (ev && ev.ticketKey ? ev.ticketKey : 'UMUM'),
+        eventId: ev ? ev.id : '',
+        targetId: state.draft.mode === 'bot' ? (state.draft.botId || state.draft.botName) : state.draft.agentId,
+        targetName: state.draft.mode === 'bot' ? state.draft.botName : (state.draft.agentName || state.draft.agentId),
+        chatMode: state.draft.mode === 'bot' ? state.draft.chatMode : undefined,
+        chatId: state.draft.mode === 'bot' && state.draft.chatMode === 'existing' ? state.draft.chatId : undefined,
+        chatTitle: state.draft.mode === 'bot' ? state.draft.chatTitle : undefined,
+        workspaceId: state.draft.mode === 'agent' ? state.draft.workspaceId : undefined,
+        workspaceName: state.draft.mode === 'agent' ? state.draft.workspaceName : undefined,
+        subject: subject || 'Pembaruan Delivery Desk',
+        message: msg,
+        demoMode: state.snapshot.mode === 'demo'
+      };
+      const result = await req('delivery.sendToOrca', payload);
+      state.snapshot = await req('delivery.getState');
+      render();
+      renderSendResultDrawer(result);
+    }
+  }
+
+  function bindEvents() {
+    const app = $('app');
+
+    app.addEventListener('click', (e) => {
+      const target = e.target.closest('[data-action]');
+      if (target) {
+        if (target.disabled) return;
+        void handleAction(target);
+        return;
+      }
+      if (e.target === $('layer')) {
+        closeLayer();
+      }
+    });
+
+    app.addEventListener('input', (e) => {
+      const el = e.target;
+      if (el.id === 'searchInput') {
+        state.query = el.value;
+        renderItems();
+        return;
+      }
+      const settingKey = el.getAttribute && el.getAttribute('data-setting');
+      if (settingKey && state.settingsDraft && el.type !== 'checkbox') {
+        state.settingsDraft[settingKey] = el.value;
+        return;
+      }
+      const secretProv = el.getAttribute && el.getAttribute('data-secret-input');
+      if (secretProv) {
+        state.secretInputs[secretProv] = el.value;
+        return;
+      }
+      if (el.id === 'composeChatTitle' && state.draft) {
+        state.draft.chatTitle = el.value;
+        return;
+      }
+      if (el.id === 'previewSubject' && state.draft) {
+        state.draft.subject = el.value;
+        return;
+      }
+      if (el.id === 'previewMsg' && state.draft) {
+        state.draft.message = el.value;
+      }
+    });
+
+    app.addEventListener('change', (e) => {
+      const el = e.target;
+      const settingKey = el.getAttribute && el.getAttribute('data-setting');
+      if (settingKey && state.settingsDraft && el.type === 'checkbox') {
+        state.settingsDraft[settingKey] = el.checked;
+        return;
+      }
+      const draftCheck = el.getAttribute && el.getAttribute('data-draft-check');
+      if (draftCheck && state.draft) {
+        state.draft[draftCheck] = el.checked;
+        return;
+      }
+      if (el.id === 'composeBot' && state.draft) {
+        const botName = el.value;
+        const found = state.destinations && state.destinations.bots.find((b) => b.name === botName);
+        state.draft.botName = botName;
+        state.draft.botId = found ? found.id : botName;
+        state.draft.chatId = '';
+        state.draft.chatMode = 'existing';
+        void loadBotChats(botName);
+        return;
+      }
+      if (el.id === 'composeChat' && state.draft) {
+        const val = el.value;
+        if (val === '__new__') {
+          state.draft.chatMode = 'new';
+          state.draft.chatId = '';
+        } else if (val === '__home__') {
+          state.draft.chatMode = 'home';
+          state.draft.chatId = '';
+          state.draft.chatTitle = 'Home Chat';
+        } else {
+          state.draft.chatMode = 'existing';
+          state.draft.chatId = val;
+          const hit = state.botChatsState.chats.find((c) => c.id === val);
+          state.draft.chatTitle = hit ? hit.title : val;
+        }
+        renderComposeDrawer();
+        return;
+      }
+      if (el.id === 'composeAgent' && state.draft) {
+        const id = el.value;
+        const hit = state.destinations && state.destinations.agents.find((a) => a.id === id);
+        state.draft.agentId = id;
+        state.draft.agentName = hit ? hit.name : id;
+        return;
+      }
+      if (el.id === 'composeWorkspace' && state.draft) {
+        const id = el.value;
+        const hit = state.destinations && state.destinations.workspaces.find((w) => w.id === id);
+        state.draft.workspaceId = id;
+        state.draft.workspaceName = hit ? hit.name : id;
+        return;
+      }
+      if (el.id === 'composeAction' && state.draft) {
+        state.draft.action = el.value;
+      }
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && $('layer') && $('layer').firstChild) {
+        closeLayer();
+      }
+    });
+  }
+
+  async function loadInitial() {
+    state.loading = true;
+    state.loadError = null;
+    render();
+    try {
+      state.snapshot = await req('delivery.getState');
+      state.loading = false;
+      render();
+    } catch (err) {
+      state.loading = false;
+      state.loadError = 'Gagal terhubung ke worker Delivery Desk: ' + (err.message || err);
+      render();
+    }
+  }
+
+  function init() {
+    bindEvents();
+    const orca = getOrca();
+    if (orca && typeof orca.on === 'function') {
+      orca.on('theme', (payload) => {
+        if (payload && payload.colorScheme) applyTheme(payload.colorScheme);
+      });
+    }
+    if (orca && orca.plugin && typeof orca.plugin.on === 'function') {
+      orca.plugin.on('delivery.state', (snap) => {
+        if (!snap) return;
+        state.snapshot = snap;
+        // Preserve active search input focus when background state arrives
+        const focusedSearch = document.activeElement && document.activeElement.id === 'searchInput';
+        const selStart = focusedSearch ? document.activeElement.selectionStart : null;
+        render();
+        if (focusedSearch) {
+          const inp = $('searchInput');
+          if (inp) {
+            inp.focus();
+            if (selStart !== null) inp.setSelectionRange(selStart, selStart);
+          }
+        }
+      });
+      orca.plugin.on('delivery.notify', (payload) => {
+        if (payload && Array.isArray(payload.events) && payload.events.length > 0) {
+          notifyEvent(payload.events[0]);
+        }
+      });
+    }
+    setInterval(updateCountdown, 1000);
+    void loadInitial();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();
