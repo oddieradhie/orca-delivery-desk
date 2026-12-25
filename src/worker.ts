@@ -627,6 +627,35 @@ export default function activate(orca: OrcaWorkerApi): void {
     return buildSnapshot()
   }
 
+  const applyConnectionChanges = (changedProviders: readonly ProviderId[]): void => {
+    for (const p of changedProviders) {
+      if (p === 'github') {
+        poller.bumpGeneration('github')
+        githubCache.clear()
+      } else {
+        poller.resetProvider(p)
+        if (p === 'gitlab') gitlabCache.clear()
+      }
+      markProviderNeedsCheck(p)
+    }
+  }
+
+  const clearProviderTokenData = (p: ProviderId): void => {
+    poller.resetProvider(p)
+    if (p === 'gitlab') gitlabCache.clear()
+    if (p === 'github') githubCache.clear()
+    liveState.events = liveState.events.filter((e) => e.provider !== p)
+    liveState.tickets = liveState.tickets.filter((t) => providerOfTicketKey(t.key) !== p)
+    liveState.unreadIds = liveState.events.filter((e) => e.unread).map((e) => e.id)
+    liveState.seenIds[p] = []
+    liveState.baselineDone = liveState.baselineDone.filter((x) => x !== p)
+    liveState.baselineScopes = (liveState.baselineScopes ?? []).filter((s) => !s.startsWith(`${p}:`))
+    liveState.providerHealth[p].itemCount = 0
+    liveState.providerHealth[p].baselineDone = false
+    recentNotifications = recentNotifications.filter((e) => e.provider !== p)
+    markProviderNeedsCheck(p)
+  }
+
   const markProviderNeedsCheck = (p: ProviderId): void => {
     const h = liveState.providerHealth[p]
     h.lastSuccessAt = null
@@ -1098,13 +1127,6 @@ export default function activate(orca: OrcaWorkerApi): void {
       return { ok: false, message: 'GitHub repo scope contains an entry that is not in owner/repo format.', snapshot: buildSnapshot() }
     }
 
-    const gitlabCacheInvalidated =
-      next.gitlabUrl !== settings.gitlabUrl ||
-      next.gitlabProjects !== settings.gitlabProjects ||
-      next.allowLocalHttp !== settings.allowLocalHttp ||
-      next.allowPrivateHttp !== settings.allowPrivateHttp
-    const githubCacheInvalidated = next.githubRepos !== settings.githubRepos
-
     const changedProviders = changedConnectionProviders(settings, next)
     const modeChanged = next.demoMode !== settings.demoMode
     if (modeChanged) {
@@ -1112,23 +1134,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       modeEpoch += 1
     }
     settings = next
-
-    for (const p of changedProviders) {
-      if (p === 'github') {
-        poller.bumpGeneration('github')
-      } else {
-        poller.resetProvider(p)
-      }
-      markProviderNeedsCheck(p)
-    }
-    if (gitlabCacheInvalidated) {
-      gitlabCache.clear()
-      liveState.providerHealth.gitlab.notice = null
-    }
-    if (githubCacheInvalidated) {
-      githubCache.clear()
-      liveState.providerHealth.github.notice = null
-    }
+    applyConnectionChanges(changedProviders)
 
     for (const [key, value] of Object.entries(next)) {
       try {
@@ -1370,23 +1376,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         if (bindingUrl) liveState.secretBindings[provider] = bindingUrl
         else delete liveState.secretBindings[provider]
       }
-      poller.resetProvider(provider)
-      if (provider === 'gitlab') {
-        gitlabCache.clear()
-        liveState.baselineScopes = (liveState.baselineScopes ?? []).filter((s) => !s.startsWith('gitlab:'))
-        liveState.baselineDone = liveState.baselineDone.filter((p) => p !== 'gitlab')
-      }
-      if (provider === 'github') {
-        githubCache.clear()
-        liveState.providerHealth.github.itemCount = 0
-        liveState.baselineScopes = (liveState.baselineScopes ?? []).filter((s) => !s.startsWith('github:'))
-        liveState.events = liveState.events.filter((e) => e.provider !== 'github')
-        liveState.tickets = liveState.tickets.filter((t) => providerOfTicketKey(t.key) !== 'github')
-        liveState.unreadIds = liveState.events.filter((e) => e.unread).map((e) => e.id)
-        liveState.seenIds.github = []
-        recentNotifications = recentNotifications.filter((e) => e.provider !== 'github')
-      }
-      markProviderNeedsCheck(provider)
+      clearProviderTokenData(provider)
       syncProviderHealth()
       await persistModeState('live')
       await broadcastState()
@@ -1418,23 +1408,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (liveState.secretBindings) {
         delete liveState.secretBindings[provider]
       }
-      poller.resetProvider(provider)
-      if (provider === 'gitlab') {
-        gitlabCache.clear()
-        liveState.baselineScopes = (liveState.baselineScopes ?? []).filter((s) => !s.startsWith('gitlab:'))
-        liveState.baselineDone = liveState.baselineDone.filter((p) => p !== 'gitlab')
-      }
-      if (provider === 'github') {
-        githubCache.clear()
-        liveState.providerHealth.github.itemCount = 0
-        liveState.baselineScopes = (liveState.baselineScopes ?? []).filter((s) => !s.startsWith('github:'))
-        liveState.events = liveState.events.filter((e) => e.provider !== 'github')
-        liveState.tickets = liveState.tickets.filter((t) => providerOfTicketKey(t.key) !== 'github')
-        liveState.unreadIds = liveState.events.filter((e) => e.unread).map((e) => e.id)
-        liveState.seenIds.github = []
-        recentNotifications = recentNotifications.filter((e) => e.provider !== 'github')
-      }
-      markProviderNeedsCheck(provider)
+      clearProviderTokenData(provider)
       if (makeRunners()[provider].isEnabled(settings)) {
         liveState.providerHealth[provider].state = 'unconfigured'
         liveState.providerHealth[provider].lastError = `The ${provider} token is not saved in Orca secrets.`
@@ -1561,33 +1535,12 @@ export default function activate(orca: OrcaWorkerApi): void {
         const raw = await orca.settings.get()
         const next = coerceSettings(raw as Record<string, unknown>)
         const changedProviders = changedConnectionProviders(settings, next)
-        if (
-          next.gitlabUrl !== settings.gitlabUrl ||
-          next.gitlabProjects !== settings.gitlabProjects ||
-          next.allowLocalHttp !== settings.allowLocalHttp ||
-          next.allowPrivateHttp !== settings.allowPrivateHttp
-        ) {
-          gitlabCache.clear()
-          poller.resetProvider('gitlab')
-          liveState.providerHealth.gitlab.notice = null
-        }
-        if (next.githubRepos !== settings.githubRepos) {
-          githubCache.clear()
-          liveState.providerHealth.github.notice = null
-        }
         if (next.demoMode !== settings.demoMode) {
           queuedFullPoll = null
           modeEpoch += 1
         }
         settings = next
-        for (const p of changedProviders) {
-          if (p === 'github') {
-            poller.bumpGeneration('github')
-          } else {
-            poller.resetProvider(p)
-          }
-          markProviderNeedsCheck(p)
-        }
+        applyConnectionChanges(changedProviders)
         if (settings.demoMode) ensureDemoSeeded()
         syncProviderHealth()
         scheduleNextPoll()

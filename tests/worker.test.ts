@@ -2613,4 +2613,199 @@ describe('worker integration', () => {
       await first.deactivate().catch(() => undefined)
     }
   })
+
+  test('HTTPS GitLab never gets stuck in polling when allowLocalHttp changes mid-poll', async () => {
+    const origFetch = globalThis.fetch
+    const glGate: { release: (() => void) | null } = { release: null }
+    let holdGl = false
+
+    globalThis.fetch = (async () => {
+      if (holdGl) {
+        await new Promise<void>((resolve) => { glGate.release = resolve })
+        holdGl = false
+      }
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }) as typeof fetch
+
+    const worker = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: { gitlabEnabled: true, gitlabUrl: 'https://gitlab.example.invalid', gitlabProjects: 'good/app' },
+      secrets: { 'gitlab.token': 'gl-https-ok' }
+    })
+    try {
+      const initial = await worker.request<AppSnapshot>('delivery.pollNow')
+      assert.equal(initial.providers.gitlab.state, 'ok')
+
+      holdGl = true
+      const p = worker.request<AppSnapshot>('delivery.pollNow')
+      await new Promise((r) => setTimeout(r, 20))
+      await worker.request<SettingsUpdateResult>('delivery.updateSettings', { allowLocalHttp: true })
+      glGate.release?.()
+      const after = await p
+      assert.notEqual(after.providers.gitlab.state, 'polling', 'GitLab must never stay stuck in polling')
+      assert.equal(after.providers.gitlab.state, 'ok')
+    } finally {
+      globalThis.fetch = origFetch
+      await worker.deactivate()
+    }
+  })
+
+  test('saveSecret and deleteSecret clear data for all six sources while paused, preserve follows/links/other sources, and re-baseline on new token', async () => {
+    const origFetch = globalThis.fetch
+    const now = Date.now()
+    const nowIso = new Date(now - 60_000).toISOString()
+
+    globalThis.fetch = (async (url, init) => {
+      const u = String(url)
+      if (u.startsWith('https://kerjan.example.invalid')) {
+        const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string }
+        if (req.method === 'initialize') return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: '2025-03-26' } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        if (req.method === 'notifications/initialized') return new Response('', { status: 202 })
+        if (req.method === 'tools/list') return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { tools: [] } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { structuredContent: { tickets: [{ key: 'KJ-9', title: 'New KJ', status: 'Open', repo: 'svc' }] } } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (u.startsWith('https://gitlab.example.invalid')) {
+        if (u.includes('/approvals')) return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } })
+        if (u.includes('/notes')) return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+        return new Response(JSON.stringify([{ id: 9, iid: 9, title: 'New GL', state: 'opened', target_branch: 'main', sha: 'abc9999', updated_at: nowIso, author: { name: 'Ben' } }]), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (u.startsWith('https://jenkins.example.invalid')) {
+        return new Response(JSON.stringify({ name: 'job-a', lastBuild: { number: 9, result: 'SUCCESS', timestamp: now, url: 'https://jenkins.example.invalid/job/job-a/9' } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (u.startsWith('https://site.atlassian.net/rest/api/3/search/jql')) {
+        return new Response(JSON.stringify({ issues: [{ key: 'SYN-9', fields: { summary: 'New Jira', updated: nowIso, status: { name: 'Open', statusCategory: { key: 'new' } }, project: { key: 'SYN' }, comment: { comments: [] } } }], isLast: true }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (u.startsWith('https://api.linear.app/graphql')) {
+        return new Response(JSON.stringify({ data: { issues: { nodes: [{ id: 'lin-9', identifier: 'ENG-9', title: 'New Lin', url: 'https://linear.app/issue/ENG-9', updatedAt: nowIso, state: { name: 'Open', type: 'unstarted' }, team: { key: 'ENG' }, comments: { nodes: [] } }], pageInfo: { hasNextPage: false, endCursor: null } } } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (u.startsWith('https://api.github.com/')) {
+        if (u.includes('/comments')) return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+        return new Response(JSON.stringify([{ number: 9, title: 'New GH', state: 'open', updated_at: nowIso, html_url: 'https://github.com/example/all/issues/9', user: { login: 'dev' } }]), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }) as typeof fetch
+
+    const ticketKeyByProvider: Record<ProviderId, string> = {
+      kerjan: 'KJ-1',
+      gitlab: 'DEMO-GL',
+      jenkins: 'DEMO-JN',
+      jira: 'JIRA:SYN-1',
+      linear: 'LINEAR:ENG-1',
+      github: 'GH:example/all#1'
+    }
+    const makeSeeded = () => {
+      const s = createEmptyModeState()
+      s.paused = true
+      s.baselineDone = [...PROVIDER_IDS]
+      s.baselineScopes = ['github:example/all:issues', 'gitlab:good/app:mr']
+      s.followedKeys = Object.values(ticketKeyByProvider)
+      s.links = {
+        'KJ-1': [{ id: 'l-kj', ticketKey: 'KJ-1', kind: 'bot', targetId: 'b1', targetName: 'Bot', linkedAt: 100 }]
+      }
+      s.events = PROVIDER_IDS.map((p) => ({
+        id: `old-${p}`,
+        provider: p,
+        ticketKey: ticketKeyByProvider[p],
+        kind: p === 'gitlab' ? 'mr' : p === 'jenkins' ? 'build' : 'ticket',
+        title: `Old ${p}`,
+        author: 'dev',
+        subtitle: p,
+        body: 'old token',
+        repo: p === 'github' ? 'example/all' : p === 'gitlab' ? 'good/app' : 'svc',
+        timestamp: now,
+        unread: true,
+        correlation: { status: 'cocok', reason: 'ok', matchedBy: ['key'] }
+      }))
+      s.tickets = PROVIDER_IDS.map((p) => ({
+        key: ticketKeyByProvider[p],
+        title: `Old ${p}`,
+        state: 'Open',
+        tone: 'blue',
+        repo: p === 'github' ? 'example/all' : p === 'gitlab' ? 'good/app' : 'svc',
+        follow: true,
+        correlation: { status: 'cocok', reason: 'ok', matchedBy: ['key'] },
+        updatedAt: now
+      }))
+      s.unreadIds = s.events.map((e) => e.id)
+      for (const p of PROVIDER_IDS) s.seenIds[p] = [`old-${p}`]
+      return s
+    }
+
+    const baseSettings = {
+      kerjanEnabled: true, kerjanUrl: 'https://kerjan.example.invalid/mcp',
+      gitlabEnabled: true, gitlabUrl: 'https://gitlab.example.invalid', gitlabProjects: 'good/app',
+      jenkinsEnabled: true, jenkinsUrl: 'https://jenkins.example.invalid', jenkinsJobs: 'job-a',
+      jiraEnabled: true, jiraUrl: 'https://site.atlassian.net', jiraEmail: 'r@example.invalid', jiraProjects: 'SYN',
+      linearEnabled: true, linearTeams: 'ENG',
+      githubEnabled: true, githubRepos: 'example/all', githubIssuesEnabled: true
+    }
+    const baseSecrets = {
+      'kerjan.token': 'kj-old', 'gitlab.token': 'gl-old', 'jenkins.token': 'jn-old',
+      'jira.token': 'jr-old', 'linear.token': 'ln-old', 'github.token': 'gh-old'
+    }
+
+    try {
+      // Failed save (keyring unavailable) changes nothing for any provider.
+      const locked = await mountTestWorker(workerModule, {
+        secretProtection: 'unavailable',
+        settings: baseSettings,
+        storage: { [LIVE_STORAGE_KEY]: makeSeeded() },
+        secrets: baseSecrets
+      })
+      try {
+        for (const p of PROVIDER_IDS) {
+          const r = await locked.request<SecretSaveResult>('delivery.saveSecret', { provider: p, token: `new-${p}` })
+          assert.equal(r.ok, false)
+        }
+        const snap = await locked.request<AppSnapshot>('delivery.getState')
+        assert.equal(snap.events.length, 6, 'failed saves must leave all 6 providers intact')
+      } finally {
+        await locked.deactivate()
+      }
+
+      // Successful saveSecret and deleteSecret clear ONLY that provider while paused, and first poll with new token is silent baseline.
+      for (const p of PROVIDER_IDS) {
+        const w = await mountTestWorker(workerModule, {
+          secretProtection: 'os-keyring',
+          settings: baseSettings,
+          storage: { [LIVE_STORAGE_KEY]: makeSeeded() },
+          secrets: baseSecrets
+        })
+        try {
+          const saved = await w.request<SecretSaveResult>('delivery.saveSecret', { provider: p, token: `new-${p}` })
+          assert.equal(saved.ok, true, `${p} saveSecret must succeed`)
+          const afterSave = await w.request<AppSnapshot>('delivery.getState')
+          assert.equal(afterSave.events.some((e) => e.provider === p), false, `${p} old events cleared on saveSecret while paused`)
+          assert.equal(afterSave.events.length, 5, `${p} other 5 providers must stay intact`)
+          assert.equal(afterSave.providers[p].itemCount, 0)
+          assert.equal(afterSave.providers[p].baselineDone, false)
+          assert.equal(afterSave.providers[p].state, 'ready')
+          assert.ok(afterSave.links['KJ-1']?.length, 'links preserved')
+          const rawStored = w.data().storage[LIVE_STORAGE_KEY] as { followedKeys: string[]; seenIds: Record<ProviderId, string[]>; baselineDone: ProviderId[] }
+          assert.equal(rawStored.followedKeys.length, 6, 'followedKeys preserved')
+          assert.deepEqual(rawStored.seenIds[p], [], `${p} seenIds cleared`)
+          assert.equal(rawStored.baselineDone.includes(p), false, `${p} baselineDone cleared`)
+
+          // First poll after saving new token MUST be silent baseline (unread: false) for that provider!
+          const firstPoll = await w.request<AppSnapshot>('delivery.pollNow')
+          assert.equal(
+            firstPoll.events.some((e) => e.provider === p && e.unread),
+            false,
+            `${p} first poll with new token must be baseline without notification flood`
+          )
+
+          // deleteSecret also clears only that provider while paused.
+          const del = await w.request<SecretSaveResult>('delivery.deleteSecret', { provider: p })
+          assert.equal(del.ok, true)
+          const afterDel = await w.request<AppSnapshot>('delivery.getState')
+          assert.equal(afterDel.events.some((e) => e.provider === p), false, `${p} events cleared on deleteSecret while paused`)
+          assert.equal(afterDel.providers[p].state, 'unconfigured')
+        } finally {
+          await w.deactivate()
+        }
+      }
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
 })

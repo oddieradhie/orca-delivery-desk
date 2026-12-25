@@ -187,6 +187,9 @@ export class PollingCoordinator {
           const result = await runner.fetch()
           if (this.providerGen[p] !== startGen) {
             staleProviders.add(p)
+            if (health.state === 'polling') {
+              health.state = health.lastSuccessAt !== null ? 'ok' : 'ready'
+            }
             return
           }
           if (Array.isArray(result.completedScopes)) {
@@ -280,6 +283,9 @@ export class PollingCoordinator {
         } catch (err) {
           if (this.providerGen[p] !== startGen) {
             staleProviders.add(p)
+            if (health.state === 'polling') {
+              health.state = health.lastSuccessAt !== null ? 'ok' : 'ready'
+            }
             return
           }
           health.consecutiveErrors += 1
