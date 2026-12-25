@@ -936,4 +936,56 @@ describe('worker integration', () => {
       await worker.deactivate()
     }
   })
+
+  test('delivery.saveSecret rejects non-Atlassian Jira HTTPS draft targetUrl without mutating existing token or binding', async () => {
+    const worker = await mountTestWorker(workerModule, { secretProtection: 'os-keyring' })
+    const origFetch = globalThis.fetch
+    let outbound = 0
+    globalThis.fetch = (async () => {
+      outbound += 1
+      throw new Error('saveSecret must not make outbound requests')
+    }) as typeof fetch
+
+    try {
+      await worker.request<SettingsUpdateResult>('delivery.updateSettings', {
+        jiraEnabled: true,
+        jiraUrl: 'https://site-a.atlassian.net',
+        jiraEmail: 'reader@example.invalid',
+        jiraProjects: 'SYN'
+      })
+      const firstSave = await worker.request<SecretSaveResult>('delivery.saveSecret', {
+        provider: 'jira',
+        token: 'jira-tok-valid-a',
+        targetUrl: 'https://site-a.atlassian.net'
+      })
+      assert.equal(firstSave.ok, true)
+
+      const setsBefore = worker.callsOf('secrets.set').length
+      const rejected = await worker.request<SecretSaveResult>('delivery.saveSecret', {
+        provider: 'jira',
+        token: 'jira-tok-bad-host',
+        targetUrl: 'https://jira.example.invalid'
+      })
+      assert.equal(rejected.ok, false)
+      assert.equal(rejected.code, 'invalid_input')
+      assert.match(rejected.message, /atlassian\.net/i)
+      assert.equal(worker.callsOf('secrets.set').length, setsBefore)
+      assert.equal(worker.data().secrets['jira.token'], 'jira-tok-valid-a')
+      const stateAfterReject = await worker.request<AppSnapshot>('delivery.getState')
+      assert.equal(stateAfterReject.providers.jira.state, 'ready')
+
+      // Valid Jira Cloud targetUrl continues to succeed.
+      const secondSave = await worker.request<SecretSaveResult>('delivery.saveSecret', {
+        provider: 'jira',
+        token: 'jira-tok-valid-b',
+        targetUrl: 'https://site-b.atlassian.net'
+      })
+      assert.equal(secondSave.ok, true)
+      assert.equal(worker.data().secrets['jira.token'], 'jira-tok-valid-b')
+      assert.equal(outbound, 0)
+    } finally {
+      globalThis.fetch = origFetch
+      await worker.deactivate()
+    }
+  })
 })

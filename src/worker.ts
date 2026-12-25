@@ -996,6 +996,14 @@ export default function activate(orca: OrcaWorkerApi): void {
             secretStatus: currentSecretStatus()
           }
         }
+        if (provider === 'jira' && !isAtlassianCloudUrl(check.url)) {
+          return {
+            ok: false,
+            code: 'invalid_input',
+            message: JIRA_CLOUD_URL_ERROR,
+            secretStatus: currentSecretStatus()
+          }
+        }
         bindingUrl = check.url
       } else {
         bindingUrl = normalizeBindingUrl(settings, provider)
