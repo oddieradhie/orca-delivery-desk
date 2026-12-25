@@ -10,6 +10,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Clearly visible warning in the manifest description and Settings drawer that HTTP does not encrypt credentials or traffic, to use only on a trusted network or VPN, and to prefer HTTPS.
 - Strict `isPrivateIpv4Literal` check in `src/core/security.ts` permitting HTTP only for literal dotted-decimal RFC1918 IPv4 addresses (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`). Rejects hostnames, alternate numeric formats (octal, hex, decimal integer, shortened, leading zeros), userinfo, backslashes in authority, link-local addresses, public IPs, and IPv6.
 - Persistent inline alert banner inside the Settings drawer (above Cancel / Save settings) for rejected settings.
+- Optional **GitLab project or group scope**: blank polls all authenticated membership projects (`GET /api/v4/projects?membership=true`, never public-only repos); bare group names and `group:parent/subgroup` expand via `GET /api/v4/groups/:id/projects?include_subgroups=true&with_shared=false`; explicit project paths, nested paths, numeric IDs, and mixed comma lists stay supported. Includes pagination with explicit truncation notices, deduplication, 5-minute TTL cache cleared on URL/scope/HTTP-flag/token changes, and bounded rotating polling (10 projects per cycle) to avoid starvation and rate limits while preserving events from non-rotated projects.
+- Panel **Test connection** and **Discover projects** actions for GitLab with selectable checkboxes, stale-response protection, saved-token host binding (never sends a saved token to an unsaved different host), demo isolation, and protection against accidentally switching scope to all membership projects on deselect.
+- Conditional `*` required markers with a visible `* Required` legend and `aria-required` attributes across all six providers in Settings (aligned with actual validators; GitLab project/group scope, Kerjan project scope, and Jenkins username remain optional).
+- Saved-token reuse UX across all six sources: Settings shows **Token saved** and clarifies that leaving the replacement field blank keeps the saved token (no `*` on saved tokens, and saving settings never calls `saveSecret` or `deleteSecret`).
+- Collapsible **How to get a token** guides under **Credentials** for all six sources, verified against official docs (recommending classic unscoped tokens for Jira Cloud since scoped tokens require the unsupported `api.atlassian.com` gateway, and directing Kerjan users to ask their admin without guessing tenant menus).
 
 ### Changed
 - Configurable sources (Jenkins, GitLab, Kerjan) validate URLs consistently with both `allowLocalHttp` and `allowPrivateHttp` at save time, config check, and runtime.
@@ -19,6 +24,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Tests
 - Added boundary and flag-independence tests for `allowPrivateHttp` and `allowLocalHttp`, save/reload/tighten worker tests, mocked Jenkins private HTTP request and redirect/cross-origin tests, and Chromium tests covering the warning, rejected settings feedback, and saving a Jenkins URL with `:8080` and trailing slash.
+- Added GitLab discovery, pagination/truncation, dedup, TTL cache invalidation, rotation, host-binding, rate-limit, and demo-isolation tests across provider and worker suites.
+- Added worker and Chromium tests for `* Required` markers, optional GitLab scope, **How to get a token** guides, saved-token reuse across scope changes and restarts (zero `saveSecret`/`deleteSecret` calls on save), and GitLab Test connection / Discover projects interactions including deselect safety and stale response handling.
 
 ## [0.2.1] - 2026-12-24
 

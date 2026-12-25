@@ -92,6 +92,10 @@
     botChatsState: { loading: false, ok: false, chats: [], canCreateNew: false, reason: '', newChatReason: '' },
     settingsDraft: null,
     settingsError: '',
+    gitlabTest: { loading: false, ok: null, message: '' },
+    gitlabDiscovery: { loading: false, ok: null, message: '', projects: [], selected: {}, truncated: false, source: '' },
+    gitlabTestReqId: 0,
+    gitlabDiscoverReqId: 0,
     secretInputs: { kerjan: '', gitlab: '', jenkins: '', jira: '', linear: '', github: '' },
     lastResult: null,
     sending: false,
@@ -507,7 +511,7 @@
     const footerDots = PROVIDER_IDS.map((p) => {
       const h = snap.providers[p];
       const m = HEALTH_META[h.state] || HEALTH_META.disabled;
-      const tip = PROVIDER_NAMES[p] + ': ' + m.label + (h.lastError ? ' — ' + h.lastError : '');
+      const tip = PROVIDER_NAMES[p] + ': ' + m.label + (h.lastError ? ' — ' + h.lastError : (h.notice ? ' — ' + h.notice : ''));
       return '<span class="line" title="' + esc(tip) + '"><span class="dot ' + m.dot + '"></span>' + esc(PROVIDER_NAMES[p]) + '</span>';
     }).join('');
 
@@ -601,11 +605,152 @@
     layer.innerHTML = '';
     state.drawerKind = null;
     state.settingsError = '';
+    state.gitlabTestReqId += 1;
+    state.gitlabDiscoverReqId += 1;
+    state.gitlabTest.loading = false;
+    state.gitlabDiscovery.loading = false;
     $('base').inert = false;
     if (state.openerEl && typeof state.openerEl.focus === 'function') {
       state.openerEl.focus({ preventScroll: true });
     }
     state.openerEl = null;
+  }
+
+  function resetGitLabChecks(clearProjects) {
+    state.gitlabTestReqId += 1;
+    state.gitlabDiscoverReqId += 1;
+    state.gitlabTest = { loading: false, ok: null, message: '' };
+    if (clearProjects) {
+      state.gitlabDiscovery = { loading: false, ok: null, message: '', projects: [], selected: {}, truncated: false, source: '' };
+    } else {
+      state.gitlabDiscovery.loading = false;
+    }
+  }
+
+  function reqLabel(text, isRequired) {
+    return esc(text) + (isRequired ? ' <span class="req-mark" aria-hidden="true">*</span><span class="sr-only"> (required)</span>' : '');
+  }
+
+  function tokenDocsHtml(pId) {
+    const docsBtn = (label, url) =>
+      '<button type="button" class="textbtn" data-action="open-external" data-url="' + esc(url) + '">' + icon('external', 12) + esc(label) + '</button>';
+
+    let steps = '';
+    if (pId === 'gitlab') {
+      steps =
+        '<ol>' +
+        '<li>In GitLab (GitLab.com or self-managed), open your profile → <b>Edit profile</b> → <b>Access Tokens</b> (or <b>Preferences</b> → <b>Access tokens</b>).</li>' +
+        '<li>Click <b>Add new token</b>, set an expiration date, and select only the <b>read_api</b> scope.</li>' +
+        '<li>Create the token, copy it right away, paste it above, and click <b>Save</b>.</li>' +
+        '</ol>' +
+        '<div class="tiny">Access limit: read-only API access to groups and projects visible to that account. Do not grant write scopes.</div>' +
+        '<div class="token-docs-link">' + docsBtn('GitLab token docs', 'https://docs.gitlab.com/user/profile/personal_access_tokens/') + '</div>';
+    } else if (pId === 'jenkins') {
+      steps =
+        '<ol>' +
+        '<li>Sign in to Jenkins, click your username in the top-right corner, and open <b>Security</b> (<code>/me/security</code>).</li>' +
+        '<li>Under <b>API Token</b>, click <b>Add new Token</b>, give it a label, and click <b>Generate</b>.</li>' +
+        '<li>Copy the token right away (Jenkins shows it once), enter your Jenkins username above for Basic auth, paste the token, and click <b>Save</b>.</li>' +
+        '</ol>' +
+        '<div class="tiny">Access limit: use an account with <b>Overall/Read</b> and <b>Job/Read</b> only (no build or configure rights).</div>' +
+        '<div class="token-docs-link">' + docsBtn('Jenkins API token docs', 'https://www.jenkins.io/doc/book/system-administration/authenticating-scripted-clients/') + '</div>';
+    } else if (pId === 'github') {
+      steps =
+        '<ol>' +
+        '<li>In GitHub, open <b>Settings</b> → <b>Developer settings</b> → <b>Personal access tokens</b> → <b>Fine-grained tokens</b>.</li>' +
+        '<li>Click <b>Generate new token</b>, choose <b>Only select repositories</b>, and pick the repos you monitor.</li>' +
+        '<li>Under <b>Repository permissions</b>, set <b>Issues</b> to <b>Read-only</b> (<b>Metadata: Read-only</b> is included automatically).</li>' +
+        '<li>Generate, copy the token, paste it above, and click <b>Save</b>.</li>' +
+        '</ol>' +
+        '<div class="tiny">Access limit: github.com only; no Contents, Pull requests, or write scopes needed. Org repos may require admin approval.</div>' +
+        '<div class="token-docs-link">' + docsBtn('GitHub token docs', 'https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens') + '</div>';
+    } else if (pId === 'jira') {
+      steps =
+        '<ol>' +
+        '<li>Open your Atlassian account → <b>Security</b> → <b>API tokens</b> (link below).</li>' +
+        '<li>Create a <b>classic (unscoped) API token</b> with a label and copy it right away.</li>' +
+        '<li>Enter the matching reader account email above, paste the token, and click <b>Save</b>.</li>' +
+        '</ol>' +
+        '<div class="tiny">Access limit: Jira Cloud only (<code>*.atlassian.net</code>). Use a dedicated account with <b>Browse projects</b> only on selected projects. Scoped API tokens require Atlassian\'s <code>api.atlassian.com</code> gateway, which Delivery Desk does not support yet.</div>' +
+        '<div class="token-docs-link">' + docsBtn('Atlassian API tokens', 'https://id.atlassian.com/manage-profile/security/api-tokens') + '</div>';
+    } else if (pId === 'linear') {
+      steps =
+        '<ol>' +
+        '<li>In Linear, open <b>Settings</b> → <b>Account</b> → <b>Security &amp; Access</b>.</li>' +
+        '<li>Under <b>Personal API keys</b>, create a key with <b>Read</b> permission only and limit it to the teams you monitor if available.</li>' +
+        '<li>Copy the key right away (shown once), paste it above, and click <b>Save</b>.</li>' +
+        '</ol>' +
+        '<div class="tiny">Access limit: Linear Cloud only (<code>api.linear.app</code>). Admins may need to allow Member API keys in workspace settings.</div>' +
+        '<div class="token-docs-link">' + docsBtn('Linear API docs', 'https://linear.app/docs/api-and-webhooks') + '</div>';
+    } else {
+      steps =
+        '<p class="tiny">Menu steps vary by Kerjan tenant, so Delivery Desk does not guess them.</p>' +
+        '<ol>' +
+        '<li>Ask your Kerjan administrator for a <b>read-only</b> MCP access token scoped to your project.</li>' +
+        '<li>Paste the token into the field above and click <b>Save</b>.</li>' +
+        '</ol>' +
+        '<div class="tiny">Access limit: Delivery Desk calls only read-only tools (<code>list_tickets</code> and <code>get_ticket</code>).</div>';
+    }
+
+    return (
+      '<details class="token-help" data-token-help="' + esc(pId) + '">' +
+      '<summary>How to get a token</summary>' +
+      '<div class="token-help-body">' + steps + '</div>' +
+      '</details>'
+    );
+  }
+
+  function renderGitLabDiscoveryHtml(d) {
+    const t = state.gitlabTest;
+    const disc = state.gitlabDiscovery;
+    const selectedKeys = Object.keys(disc.selected).filter((k) => disc.selected[k]);
+    let statusHtml = '';
+    if (t.loading) {
+      statusHtml += '<div class="hint-box tiny" data-gitlab-test-status="loading">Testing GitLab connection…</div>';
+    } else if (t.message) {
+      statusHtml += '<div class="hint-box ' + (t.ok ? '' : 'warn') + '" data-gitlab-test-status="' + (t.ok ? 'ok' : 'error') + '" role="' + (t.ok ? 'status' : 'alert') + '">' + esc(t.message) + '</div>';
+    }
+    if (disc.loading) {
+      statusHtml += '<div class="hint-box tiny" data-gitlab-discover-status="loading">Discovering GitLab projects…</div>';
+    } else if (disc.message) {
+      statusHtml += '<div class="hint-box ' + (disc.ok === false || disc.truncated ? 'warn' : '') + '" data-gitlab-discover-status="' + (disc.ok ? 'ok' : 'error') + '" role="' + (disc.ok === false ? 'alert' : 'status') + '">' + esc(disc.message) + '</div>';
+    }
+
+    let listHtml = '';
+    if (disc.projects && disc.projects.length > 0) {
+      listHtml =
+        '<div class="gitlab-discovery" data-gitlab-discovery="true">' +
+        '<div class="spread tiny" style="margin-bottom:6px;flex-wrap:wrap;gap:6px">' +
+        '<span><b>' + disc.projects.length + '</b> discovered · <b>' + selectedKeys.length + '</b> selected</span>' +
+        '<span class="line" style="gap:8px">' +
+        '<button type="button" class="textbtn" data-action="gitlab-select-all">Select all</button>' +
+        '<button type="button" class="textbtn" data-action="gitlab-clear-all">Clear selection</button>' +
+        '</span></div>' +
+        '<div class="gitlab-project-list">' +
+        disc.projects.map((p) => {
+          const checked = Boolean(disc.selected[p.pathWithNamespace]);
+          return (
+            '<label class="check gitlab-project-item">' +
+            '<input type="checkbox" data-gitlab-project="' + esc(p.pathWithNamespace) + '"' + (checked ? ' checked' : '') + '>' +
+            '<span class="grow cut">' + esc(p.pathWithNamespace) + '</span>' +
+            '<span class="tiny mono">#' + esc(p.id) + '</span>' +
+            '</label>'
+          );
+        }).join('') +
+        '</div>' +
+        '<div class="gitlab-actions" style="margin-top:8px">' +
+        '<button type="button" class="btn" data-action="gitlab-apply-projects">Apply selection to scope</button>' +
+        '</div></div>';
+    }
+
+    return (
+      '<div class="gitlab-actions">' +
+      '<button type="button" class="btn" data-action="gitlab-test"' + (t.loading ? ' disabled' : '') + '>Test connection</button>' +
+      '<button type="button" class="btn" data-action="gitlab-discover"' + (disc.loading ? ' disabled' : '') + '>Discover projects</button>' +
+      '</div>' +
+      statusHtml +
+      listHtml
+    );
   }
 
   function showFiltersDrawer() {
@@ -637,26 +782,35 @@
       const h = snap.providers[pId];
       const m = HEALTH_META[h.state] || HEALTH_META.disabled;
       const enabledKey = pId + 'Enabled';
+      const isEnabled = Boolean(d[enabledKey]);
       const hasSecret = sec.configured[pId];
+      const tokenRequired = isEnabled && !hasSecret;
       return (
-        '<div class="provider-card">' +
+        '<div class="provider-card" data-provider-card="' + pId + '">' +
         '<div class="spread">' +
         '<div class="line">' + mark(pId) + '<div><b>' + esc(title) + '</b><div class="tiny">' + esc(desc) + '</div></div></div>' +
         tag(m.label, m.cls) +
         '</div>' +
-        '<div class="group"><label class="check"><input type="checkbox" data-setting="' + enabledKey + '"' + (d[enabledKey] ? ' checked' : '') + '> Turn on ' + esc(title) + '</label></div>' +
+        '<div class="group"><label class="check"><input type="checkbox" data-setting="' + enabledKey + '"' + (isEnabled ? ' checked' : '') + '> Turn on ' + esc(title) + '</label></div>' +
         fieldsHtml +
-        '<div class="field"><span>Credentials (protected local Orca secrets only)</span>' +
-        '<div class="tiny" style="margin-bottom:5px">' +
+        '<div class="field"><span>' + reqLabel('Credentials (protected local Orca secrets only)', tokenRequired) + '</span>' +
+        '<div class="tiny" style="margin-bottom:5px" data-token-status="' + pId + '">' +
         (keyringOk
-          ? (hasSecret ? 'Status: saved encrypted in the OS keyring.' : 'Status: no token saved yet.')
+          ? (hasSecret
+              ? '<b>Token saved</b> (saved encrypted in the OS keyring). Leave this field blank to keep it — no reentry needed.'
+              : (isEnabled
+                  ? 'Required to poll. No token saved yet — enter a token and click Save.'
+                  : 'Status: no token saved yet.'))
           : 'Warning: the OS keyring is not available; token storage is turned off.') +
         '</div>' +
         '<div class="secret-row">' +
-        '<input type="password" autocomplete="off" placeholder="' + (hasSecret ? 'Replace with a new token…' : 'Enter token…') + '" data-secret-input="' + pId + '" value="' + esc(state.secretInputs[pId]) + '"' + (keyringOk ? '' : ' disabled') + '>' +
+        '<input type="password" autocomplete="off" placeholder="' + (hasSecret ? 'Leave blank to keep saved token…' : 'Enter token…') + '" data-secret-input="' + pId + '"' + (tokenRequired ? ' aria-required="true"' : '') + ' value="' + esc(state.secretInputs[pId]) + '"' + (keyringOk ? '' : ' disabled') + '>' +
         '<button type="button" class="btn" data-action="save-secret" data-provider="' + pId + '"' + (keyringOk ? '' : ' disabled') + '>Save</button>' +
         (hasSecret ? '<button type="button" class="btn danger" title="Remove token" aria-label="Remove token ' + esc(title) + '" data-action="delete-secret" data-provider="' + pId + '">' + icon('trash', 14) + '</button>' : '') +
-        '</div></div>' +
+        '</div>' +
+        tokenDocsHtml(pId) +
+        '</div>' +
+        (h.notice ? '<div class="provider-notice">' + esc(h.notice) + '</div>' : '') +
         (h.lastError ? '<div class="provider-err">' + esc(h.lastError) + '</div>' : '') +
         '</div>'
       );
@@ -686,31 +840,35 @@
       '<div class="hint-box warn" role="note"><b>Warning:</b> HTTP does not encrypt credentials or traffic. Use only on a trusted network or VPN, and prefer HTTPS. Allows only literal IPv4 addresses in 10.0.0.0/8, 172.16.0.0/12, or 192.168.0.0/16.</div>' +
       '</div>' +
       '<div class="break"><div class="section">Data sources (optional)</div>' +
+      '<p class="note req-legend" data-required-legend="true"><span class="req-mark" aria-hidden="true">*</span> Required for enabled sources. Saved tokens do not need to be entered again.</p>' +
       providerBlock('kerjan', 'Kerjan', 'MCP list_tickets & get_ticket',
-        '<label class="field"><span>URL endpoint MCP</span><input type="url" placeholder="https://kerjan.example.invalid/mcp" data-setting="kerjanUrl" value="' + esc(d.kerjanUrl) + '"></label>' +
+        '<label class="field"><span>' + reqLabel('URL endpoint MCP', d.kerjanEnabled) + '</span><input type="url" placeholder="https://kerjan.example.invalid/mcp" data-setting="kerjanUrl"' + (d.kerjanEnabled ? ' aria-required="true"' : '') + ' value="' + esc(d.kerjanUrl) + '"></label>' +
         '<label class="field"><span>Project scope (optional)</span><input type="text" placeholder="DEMO" data-setting="kerjanProject" value="' + esc(d.kerjanProject) + '"></label>'
       ) +
       providerBlock('gitlab', 'GitLab', 'GitLab.com & self-managed',
-        '<label class="field"><span>GitLab base URL</span><input type="url" placeholder="https://gitlab.com" data-setting="gitlabUrl" value="' + esc(d.gitlabUrl) + '"></label>' +
-        '<label class="field"><span>Project scope (comma-separated)</span><input type="text" placeholder="group/api-project, group/web-app" data-setting="gitlabProjects" value="' + esc(d.gitlabProjects) + '"></label>'
+        '<label class="field"><span>' + reqLabel('GitLab base URL', d.gitlabEnabled) + '</span><input type="url" placeholder="https://gitlab.com" data-setting="gitlabUrl"' + (d.gitlabEnabled ? ' aria-required="true"' : '') + ' value="' + esc(d.gitlabUrl) + '"></label>' +
+        '<label class="field"><span>Project or group scope (optional)</span><input type="text" placeholder="group/api-project, my-group, group:parent/subgroup, 42" data-setting="gitlabProjects" value="' + esc(d.gitlabProjects) + '">' +
+        '<div class="tiny field-hint">Leave blank to poll all membership projects automatically (never public-only repos). Supports project paths, numeric IDs, bare group names, and <code>group:parent/subgroup</code> (comma-separated).</div>' +
+        '</label>' +
+        renderGitLabDiscoveryHtml(d)
       ) +
       providerBlock('jira', 'Jira', 'Jira Cloud (read-only)',
-        '<label class="field"><span>Jira Cloud URL</span><input type="url" placeholder="https://site-name.example.invalid" data-setting="jiraUrl" value="' + esc(d.jiraUrl) + '"></label>' +
+        '<label class="field"><span>' + reqLabel('Jira Cloud URL', d.jiraEnabled) + '</span><input type="url" placeholder="https://site-name.example.invalid" data-setting="jiraUrl"' + (d.jiraEnabled ? ' aria-required="true"' : '') + ' value="' + esc(d.jiraUrl) + '"></label>' +
         '<div class="formrow">' +
-        '<label class="field"><span>Reader account email</span><input type="email" placeholder="reader@example.invalid" data-setting="jiraEmail" value="' + esc(d.jiraEmail) + '"></label>' +
-        '<label class="field"><span>Project scope (comma-separated)</span><input type="text" placeholder="SYN, LAY" data-setting="jiraProjects" value="' + esc(d.jiraProjects) + '"></label>' +
+        '<label class="field"><span>' + reqLabel('Reader account email', d.jiraEnabled) + '</span><input type="email" placeholder="reader@example.invalid" data-setting="jiraEmail"' + (d.jiraEnabled ? ' aria-required="true"' : '') + ' value="' + esc(d.jiraEmail) + '"></label>' +
+        '<label class="field"><span>' + reqLabel('Project scope (comma-separated)', d.jiraEnabled) + '</span><input type="text" placeholder="SYN, LAY" data-setting="jiraProjects"' + (d.jiraEnabled ? ' aria-required="true"' : '') + ' value="' + esc(d.jiraProjects) + '"></label>' +
         '</div>'
       ) +
       providerBlock('linear', 'Linear', 'GraphQL API (read-only)',
-        '<label class="field"><span>Team scope (comma-separated)</span><input type="text" placeholder="ENG, PRD" data-setting="linearTeams" value="' + esc(d.linearTeams) + '"></label>'
+        '<label class="field"><span>' + reqLabel('Team scope (comma-separated)', d.linearEnabled) + '</span><input type="text" placeholder="ENG, PRD" data-setting="linearTeams"' + (d.linearEnabled ? ' aria-required="true"' : '') + ' value="' + esc(d.linearTeams) + '"></label>'
       ) +
       providerBlock('github', 'GitHub Issues', 'Issue repo (not pull requests)',
-        '<label class="field"><span>Repo (owner/repo, comma-separated)</span><input type="text" placeholder="example/synthetic-service" data-setting="githubRepos" value="' + esc(d.githubRepos) + '"></label>'
+        '<label class="field"><span>' + reqLabel('Repo (owner/repo, comma-separated)', d.githubEnabled) + '</span><input type="text" placeholder="example/synthetic-service" data-setting="githubRepos"' + (d.githubEnabled ? ' aria-required="true"' : '') + ' value="' + esc(d.githubRepos) + '"></label>'
       ) +
       providerBlock('jenkins', 'Jenkins', 'Remote API & multibranch',
-        '<label class="field"><span>Jenkins base URL</span><input type="url" placeholder="https://jenkins.example.invalid" data-setting="jenkinsUrl" value="' + esc(d.jenkinsUrl) + '"></label>' +
+        '<label class="field"><span>' + reqLabel('Jenkins base URL', d.jenkinsEnabled) + '</span><input type="url" placeholder="https://jenkins.example.invalid" data-setting="jenkinsUrl"' + (d.jenkinsEnabled ? ' aria-required="true"' : '') + ' value="' + esc(d.jenkinsUrl) + '"></label>' +
         '<div class="formrow">' +
-        '<label class="field"><span>Job / folder scope (comma-separated)</span><input type="text" placeholder="team/api-service" data-setting="jenkinsJobs" value="' + esc(d.jenkinsJobs) + '"></label>' +
+        '<label class="field"><span>' + reqLabel('Job / folder scope (comma-separated)', d.jenkinsEnabled) + '</span><input type="text" placeholder="team/api-service" data-setting="jenkinsJobs"' + (d.jenkinsEnabled ? ' aria-required="true"' : '') + ' value="' + esc(d.jenkinsJobs) + '"></label>' +
         '<label class="field"><span>Username (optional)</span><input type="text" placeholder="ci-reader" data-setting="jenkinsUsername" value="' + esc(d.jenkinsUsername) + '"></label>' +
         '</div>'
       ) +
@@ -1222,6 +1380,7 @@
     if (action === 'open-settings') {
       state.settingsDraft = state.snapshot ? Object.assign({}, state.snapshot.settings) : null;
       state.settingsError = '';
+      resetGitLabChecks(true);
       showSettingsDrawer();
       return;
     }
@@ -1372,6 +1531,7 @@
       const res = await req('delivery.saveSecret', { provider, token });
       state.secretInputs[provider] = '';
       if (res.secretStatus && state.snapshot) state.snapshot.secretStatus = res.secretStatus;
+      if (provider === 'gitlab') resetGitLabChecks(true);
       toast(res.message);
       showSettingsDrawer();
       return;
@@ -1381,7 +1541,113 @@
       const provider = el.getAttribute('data-provider');
       const res = await req('delivery.deleteSecret', { provider });
       if (res.secretStatus && state.snapshot) state.snapshot.secretStatus = res.secretStatus;
+      if (provider === 'gitlab') resetGitLabChecks(true);
       toast(res.message);
+      showSettingsDrawer();
+      return;
+    }
+
+    if (action === 'gitlab-test') {
+      if (!state.settingsDraft) return;
+      const myReqId = ++state.gitlabTestReqId;
+      state.gitlabTest = { loading: true, ok: null, message: '' };
+      showSettingsDrawer();
+      try {
+        const res = await req('delivery.testGitLab', {
+          gitlabUrl: state.settingsDraft.gitlabUrl,
+          allowLocalHttp: state.settingsDraft.allowLocalHttp,
+          allowPrivateHttp: state.settingsDraft.allowPrivateHttp
+        });
+        if (myReqId !== state.gitlabTestReqId || state.drawerKind !== 'settings') return;
+        state.gitlabTest = { loading: false, ok: Boolean(res && res.ok), message: (res && res.message) || 'Check complete.' };
+      } catch (err) {
+        if (myReqId !== state.gitlabTestReqId || state.drawerKind !== 'settings') return;
+        state.gitlabTest = { loading: false, ok: false, message: 'Failed to test GitLab connection: ' + ((err && err.message) || err) };
+      }
+      showSettingsDrawer();
+      return;
+    }
+
+    if (action === 'gitlab-discover') {
+      if (!state.settingsDraft) return;
+      const myReqId = ++state.gitlabDiscoverReqId;
+      state.gitlabDiscovery = { loading: true, ok: null, message: '', projects: [], selected: {}, truncated: false, source: '' };
+      showSettingsDrawer();
+      try {
+        const res = await req('delivery.discoverGitLabProjects', {
+          gitlabUrl: state.settingsDraft.gitlabUrl,
+          gitlabProjects: state.settingsDraft.gitlabProjects,
+          allowLocalHttp: state.settingsDraft.allowLocalHttp,
+          allowPrivateHttp: state.settingsDraft.allowPrivateHttp
+        });
+        if (myReqId !== state.gitlabDiscoverReqId || state.drawerKind !== 'settings') return;
+        const projects = res && Array.isArray(res.projects) ? res.projects : [];
+        const existingSet = new Set(
+          String(state.settingsDraft.gitlabProjects || '')
+            .split(/[\n,;]+/)
+            .map((s) => s.trim().replace(/^\/+|\/+$/g, '').toLowerCase())
+            .filter(Boolean)
+        );
+        const selected = {};
+        for (const p of projects) {
+          if (existingSet.has(String(p.pathWithNamespace || '').toLowerCase()) || existingSet.has(String(p.id))) {
+            selected[p.pathWithNamespace] = true;
+          }
+        }
+        state.gitlabDiscovery = {
+          loading: false,
+          ok: Boolean(res && res.ok),
+          message: (res && res.message) || '',
+          projects,
+          selected,
+          truncated: Boolean(res && res.truncated),
+          source: (res && res.source) || ''
+        };
+      } catch (err) {
+        if (myReqId !== state.gitlabDiscoverReqId || state.drawerKind !== 'settings') return;
+        state.gitlabDiscovery = {
+          loading: false,
+          ok: false,
+          message: 'Failed to discover GitLab projects: ' + ((err && err.message) || err),
+          projects: [],
+          selected: {},
+          truncated: false,
+          source: ''
+        };
+      }
+      showSettingsDrawer();
+      return;
+    }
+
+    if (action === 'gitlab-select-all') {
+      for (const p of state.gitlabDiscovery.projects) {
+        state.gitlabDiscovery.selected[p.pathWithNamespace] = true;
+      }
+      showSettingsDrawer();
+      return;
+    }
+
+    if (action === 'gitlab-clear-all') {
+      state.gitlabDiscovery.selected = {};
+      showSettingsDrawer();
+      return;
+    }
+
+    if (action === 'gitlab-apply-projects') {
+      if (!state.settingsDraft) return;
+      const chosen = state.gitlabDiscovery.projects
+        .map((p) => p.pathWithNamespace)
+        .filter((path) => Boolean(state.gitlabDiscovery.selected[path]));
+      if (chosen.length === 0) {
+        // Avoid accidentally switching scope to blank (all membership projects) on deselect.
+        state.gitlabDiscovery.ok = false;
+        state.gitlabDiscovery.message = 'No projects selected. Previous scope was kept so polling does not switch to all membership projects. Clear the scope field directly if you want all membership projects.';
+        showSettingsDrawer();
+        return;
+      }
+      state.settingsDraft.gitlabProjects = chosen.join(', ');
+      state.gitlabDiscovery.ok = true;
+      state.gitlabDiscovery.message = 'Applied ' + chosen.length + ' project(s) to the scope draft. Click Save settings to keep them.';
       showSettingsDrawer();
       return;
     }
@@ -1532,6 +1798,9 @@
       const settingKey = el.getAttribute && el.getAttribute('data-setting');
       if (settingKey && state.settingsDraft && el.type !== 'checkbox') {
         state.settingsDraft[settingKey] = el.value;
+        if (settingKey === 'gitlabUrl') {
+          resetGitLabChecks(true);
+        }
         return;
       }
       const secretProv = el.getAttribute && el.getAttribute('data-secret-input');
@@ -1554,9 +1823,21 @@
 
     app.addEventListener('change', (e) => {
       const el = e.target;
+      const gitlabProject = el.getAttribute && el.getAttribute('data-gitlab-project');
+      if (gitlabProject && el.type === 'checkbox') {
+        state.gitlabDiscovery.selected[gitlabProject] = el.checked;
+        showSettingsDrawer();
+        return;
+      }
       const settingKey = el.getAttribute && el.getAttribute('data-setting');
       if (settingKey && state.settingsDraft && el.type === 'checkbox') {
         state.settingsDraft[settingKey] = el.checked;
+        if (settingKey === 'allowLocalHttp' || settingKey === 'allowPrivateHttp') {
+          resetGitLabChecks(true);
+        }
+        if (/Enabled$/.test(settingKey) && state.drawerKind === 'settings') {
+          showSettingsDrawer();
+        }
         return;
       }
       const draftCheck = el.getAttribute && el.getAttribute('data-draft-check');

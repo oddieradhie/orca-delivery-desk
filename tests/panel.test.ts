@@ -70,7 +70,7 @@ describe('panel UI & manifest consistency', () => {
       new RegExp(['gh', 'p_'].join('') + '[A-Za-z0-9]{20,}'),
       new RegExp(['xo', 'xb-'].join('') + '[A-Za-z0-9-]{20,}'),
       /BEGIN [A-Z ]*PRIVATE KEY/,
-      /https?:\/\/(?!localhost|127\.0\.0\.1|\[::1\]|gitlab\.com|orca\.stably\.ai|github\.com\/oddieradhie|[a-z0-9.-]*example\.invalid)[^\s"'`)]+/i
+      /https?:\/\/(?!localhost|127\.0\.0\.1|\[::1\]|gitlab\.com|orca\.stably\.ai|github\.com\/oddieradhie|docs\.gitlab\.com|www\.jenkins\.io|docs\.github\.com|id\.atlassian\.com|linear\.app\/docs|[a-z0-9.-]*example\.invalid)[^\s"'`)]+/i
     ]
     for (const rel of files) {
       const text = readFileSync(resolve(root, rel), 'utf8')

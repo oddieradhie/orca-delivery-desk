@@ -1,7 +1,27 @@
-import type { ActivityEvent, BadgeTone, DeliverySettings, ProviderFetchResult } from '../protocol'
+import { createHash } from 'node:crypto'
+import type {
+  ActivityEvent,
+  BadgeTone,
+  DeliverySettings,
+  GitLabDiscoverResult,
+  GitLabProjectSummary,
+  GitLabTestResult,
+  ProviderFetchResult
+} from '../protocol'
 import { extractTicketKeys } from '../core/correlate'
-import { redactSecrets, truncateText, validateExternalLink, validateServiceUrl } from '../core/security'
-import { safeFetchText } from './http'
+import { redactSecrets, sanitizeErrorMessage, truncateText, validateExternalLink, validateServiceUrl } from '../core/security'
+import { ProviderHttpError, safeFetchText } from './http'
+
+const DEFAULT_CACHE_TTL_MS = 5 * 60_000
+const DEFAULT_MAX_PROJECTS_PER_CYCLE = 10
+const DEFAULT_DISCOVERY_MAX_PAGES = 5
+const GITLAB_PER_PAGE = 100
+const PATH_SEGMENT_PATTERN = /^(?!\.{1,2}$)[A-Za-z0-9_.-]+$/
+
+export interface GitLabScopeEntry {
+  kind: 'project' | 'group'
+  ref: string
+}
 
 export interface GitLabProviderOptions {
   settings: DeliverySettings
@@ -9,6 +29,22 @@ export interface GitLabProviderOptions {
   fetchImpl?: typeof fetch
   timeoutMs?: number
   perProjectLimit?: number
+  maxProjectsPerCycle?: number
+  maxDiscoveryPages?: number
+  cache?: GitLabProjectCache
+  now?: number
+}
+
+interface GitLabProjectApi {
+  id?: number
+  name?: string
+  path_with_namespace?: string
+  web_url?: string
+}
+
+interface GitLabUserApi {
+  username?: string
+  name?: string
 }
 
 interface GitLabMergeRequest {
@@ -45,6 +81,82 @@ interface GitLabApprovals {
   approved_by?: Array<{ user?: { name?: string; username?: string } }>
 }
 
+interface CachedProjectList {
+  at: number
+  projects: GitLabProjectSummary[]
+  truncated: boolean
+  source: 'membership' | 'scope'
+}
+
+function hashToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex').slice(0, 16)
+}
+
+export class GitLabProjectCache {
+  private readonly ttlMs: number
+  private lastOrigin: string | null = null
+  private lastTokenFp: string | null = null
+  private entries = new Map<string, CachedProjectList>()
+  private cursors = new Map<string, number>()
+
+  constructor(ttlMs = DEFAULT_CACHE_TTL_MS) {
+    this.ttlMs = ttlMs
+  }
+
+  private ensureContext(origin: string, tokenFp: string): void {
+    if (this.lastOrigin !== origin || this.lastTokenFp !== tokenFp) {
+      this.clear()
+      this.lastOrigin = origin
+      this.lastTokenFp = tokenFp
+    }
+  }
+
+  get(origin: string, token: string, scopeKey: string, now = Date.now()): CachedProjectList | null {
+    const tokenFp = hashToken(token)
+    this.ensureContext(origin, tokenFp)
+    const entry = this.entries.get(scopeKey)
+    if (!entry) return null
+    if (now - entry.at >= this.ttlMs) {
+      this.entries.delete(scopeKey)
+      return null
+    }
+    return entry
+  }
+
+  set(origin: string, token: string, scopeKey: string, value: Omit<CachedProjectList, 'at'>, now = Date.now()): void {
+    const tokenFp = hashToken(token)
+    this.ensureContext(origin, tokenFp)
+    this.entries.set(scopeKey, { ...value, at: now })
+  }
+
+  takeRotationBatch<T>(origin: string, token: string, scopeKey: string, items: T[], maxPerCycle: number): {
+    batch: T[]
+    partial: boolean
+    startIndex: number
+  } {
+    const tokenFp = hashToken(token)
+    this.ensureContext(origin, tokenFp)
+    if (items.length <= maxPerCycle) {
+      this.cursors.set(scopeKey, 0)
+      return { batch: items, partial: false, startIndex: 0 }
+    }
+    const startIndex = (this.cursors.get(scopeKey) ?? 0) % items.length
+    const batch: T[] = []
+    for (let i = 0; i < maxPerCycle; i++) {
+      batch.push(items[(startIndex + i) % items.length])
+    }
+    this.cursors.set(scopeKey, (startIndex + maxPerCycle) % items.length)
+    return { batch, partial: true, startIndex }
+  }
+
+  clear(): void {
+    this.entries.clear()
+    this.cursors.clear()
+    this.lastOrigin = null
+    this.lastTokenFp = null
+  }
+}
+
 export function parseScopeList(raw: string): string[] {
   return Array.from(
     new Set(
@@ -56,6 +168,56 @@ export function parseScopeList(raw: string): string[] {
   )
 }
 
+function isValidPathSegments(path: string): boolean {
+  const parts = path.split('/')
+  if (parts.length === 0) return false
+  return parts.every((seg) => PATH_SEGMENT_PATTERN.test(seg))
+}
+
+export function classifyGitLabScopeEntry(rawEntry: string): { ok: true; entry: GitLabScopeEntry } | { ok: false; error: string } {
+  const trimmed = rawEntry.trim()
+  if (/^group:/i.test(trimmed)) {
+    const inner = trimmed.slice(6).trim().replace(/^\/+|\/+$/g, '')
+    if (!inner || !isValidPathSegments(inner)) {
+      return { ok: false, error: `Invalid GitLab group scope entry "${trimmed}". Use group:parent/subgroup.` }
+    }
+    return { ok: true, entry: { kind: 'group', ref: inner } }
+  }
+  const cleaned = trimmed.replace(/^\/+|\/+$/g, '')
+  if (/^\d+$/.test(cleaned)) {
+    return { ok: true, entry: { kind: 'project', ref: cleaned } }
+  }
+  if (!isValidPathSegments(cleaned)) {
+    return { ok: false, error: `Invalid GitLab scope entry "${trimmed}".` }
+  }
+  if (!cleaned.includes('/')) {
+    return { ok: true, entry: { kind: 'group', ref: cleaned } }
+  }
+  return { ok: true, entry: { kind: 'project', ref: cleaned } }
+}
+
+export function parseGitLabScope(raw: string): { ok: true; entries: GitLabScopeEntry[]; normalizedKey: string } | { ok: false; error: string } {
+  const items = parseScopeList(raw)
+  if (items.length === 0) {
+    return { ok: true, entries: [], normalizedKey: '__membership__' }
+  }
+  const entries: GitLabScopeEntry[] = []
+  const seen = new Set<string>()
+  for (const item of items) {
+    const parsed = classifyGitLabScopeEntry(item)
+    if (!parsed.ok) return parsed
+    const dedupKey = `${parsed.entry.kind}:${parsed.entry.ref.toLowerCase()}`
+    if (seen.has(dedupKey)) continue
+    seen.add(dedupKey)
+    entries.push(parsed.entry)
+  }
+  return {
+    ok: true,
+    entries,
+    normalizedKey: entries.map((e) => `${e.kind}:${e.ref.toLowerCase()}`).sort().join(',')
+  }
+}
+
 export function validateGitLabConfig(settings: DeliverySettings, hasToken: boolean): { ok: boolean; reason?: string } {
   const urlCheck = validateServiceUrl(settings.gitlabUrl, {
     allowLocalHttp: settings.allowLocalHttp,
@@ -63,10 +225,8 @@ export function validateGitLabConfig(settings: DeliverySettings, hasToken: boole
     label: 'GitLab URL'
   })
   if (!urlCheck.ok) return { ok: false, reason: urlCheck.error }
-  const projects = parseScopeList(settings.gitlabProjects)
-  if (projects.length === 0) {
-    return { ok: false, reason: 'GitLab project scope is not set.' }
-  }
+  const scope = parseGitLabScope(settings.gitlabProjects)
+  if (!scope.ok) return { ok: false, reason: scope.error }
   if (!hasToken) {
     return { ok: false, reason: 'The GitLab token is not saved in Orca secrets.' }
   }
@@ -106,6 +266,295 @@ function isUsefulNote(note: GitLabNote): boolean {
   return /\b(approved|unapproved|merged|closed|reopened|requested review|marked this merge request as)\b/i.test(body)
 }
 
+function toProjectSummary(p: GitLabProjectApi, extraSecrets: readonly string[]): GitLabProjectSummary | null {
+  if (!p || typeof p.id !== 'number' || !Number.isFinite(p.id)) return null
+  const pathWithNamespace = String(p.path_with_namespace ?? '').trim()
+  if (!pathWithNamespace) return null
+  return {
+    id: p.id,
+    pathWithNamespace,
+    name: truncateText(redactSecrets(String(p.name ?? pathWithNamespace), extraSecrets), 120),
+    webUrl: validateExternalLink(p.web_url)
+  }
+}
+
+function dedupProjects(projects: GitLabProjectSummary[]): GitLabProjectSummary[] {
+  const seen = new Set<string>()
+  const out: GitLabProjectSummary[] = []
+  for (const p of projects) {
+    const key = p.pathWithNamespace ? p.pathWithNamespace.toLowerCase() : `id:${p.id}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(p)
+  }
+  return out
+}
+
+async function fetchPaginatedProjects(
+  buildUrl: (page: number) => string,
+  options: {
+    headers: Record<string, string>
+    origin: string
+    timeoutMs: number
+    extraSecrets: readonly string[]
+    fetchImpl?: typeof fetch
+    maxPages: number
+  }
+): Promise<{ projects: GitLabProjectSummary[]; truncated: boolean }> {
+  const collected: GitLabProjectSummary[] = []
+  let truncated = false
+  let page = 1
+
+  for (let i = 0; i < options.maxPages; i++) {
+    const res = await safeFetchText(buildUrl(page), {
+      headers: options.headers,
+      expectedOrigin: options.origin,
+      timeoutMs: options.timeoutMs,
+      extraSecrets: options.extraSecrets,
+      fetchImpl: options.fetchImpl
+    })
+    const parsed = JSON.parse(res.text) as unknown
+    if (!Array.isArray(parsed)) {
+      throw new Error('GitLab returned an unexpected project list response.')
+    }
+    for (const item of parsed as GitLabProjectApi[]) {
+      const summary = toProjectSummary(item, options.extraSecrets)
+      if (summary) collected.push(summary)
+    }
+    const nextHeader = (res.headers.get('x-next-page') ?? '').trim()
+    const hasMore = nextHeader ? Number(nextHeader) > page : parsed.length >= GITLAB_PER_PAGE
+    if (!hasMore) break
+    if (i === options.maxPages - 1) {
+      truncated = true
+      break
+    }
+    page = nextHeader ? Number(nextHeader) : page + 1
+  }
+
+  return { projects: dedupProjects(collected), truncated }
+}
+
+async function resolveProjects(options: {
+  baseUrl: string
+  origin: string
+  token: string
+  headers: Record<string, string>
+  scopeRaw: string
+  timeoutMs: number
+  fetchImpl?: typeof fetch
+  maxDiscoveryPages: number
+  cache?: GitLabProjectCache
+  refresh?: boolean
+  now: number
+}): Promise<{ projects: GitLabProjectSummary[]; truncated: boolean; source: 'membership' | 'scope'; fromCache: boolean; scopeKey: string }> {
+  const parsedScope = parseGitLabScope(options.scopeRaw)
+  if (!parsedScope.ok) {
+    throw new Error(parsedScope.error)
+  }
+
+  const extraSecrets = [options.token]
+  const source: 'membership' | 'scope' = parsedScope.entries.length === 0 ? 'membership' : 'scope'
+  if (!options.refresh && options.cache) {
+    const cached = options.cache.get(options.origin, options.token, parsedScope.normalizedKey, options.now)
+    if (cached) {
+      return { ...cached, fromCache: true, scopeKey: parsedScope.normalizedKey }
+    }
+  }
+
+  const collected: GitLabProjectSummary[] = []
+  let truncated = false
+
+  if (parsedScope.entries.length === 0) {
+    // Blank scope: authenticated membership projects only (never entire public instance).
+    const res = await fetchPaginatedProjects(
+      (page) =>
+        `${options.baseUrl}/api/v4/projects?membership=true&simple=true&archived=false&order_by=last_activity_at&sort=desc&per_page=${GITLAB_PER_PAGE}&page=${page}`,
+      {
+        headers: options.headers,
+        origin: options.origin,
+        timeoutMs: options.timeoutMs,
+        extraSecrets,
+        fetchImpl: options.fetchImpl,
+        maxPages: options.maxDiscoveryPages
+      }
+    )
+    collected.push(...res.projects)
+    truncated = truncated || res.truncated
+  } else {
+    for (const entry of parsedScope.entries) {
+      if (entry.kind === 'group') {
+        const encoded = encodeURIComponent(entry.ref)
+        const res = await fetchPaginatedProjects(
+          (page) =>
+            `${options.baseUrl}/api/v4/groups/${encoded}/projects?include_subgroups=true&with_shared=false&archived=false&simple=true&order_by=last_activity_at&sort=desc&per_page=${GITLAB_PER_PAGE}&page=${page}`,
+          {
+            headers: options.headers,
+            origin: options.origin,
+            timeoutMs: options.timeoutMs,
+            extraSecrets,
+            fetchImpl: options.fetchImpl,
+            maxPages: options.maxDiscoveryPages
+          }
+        )
+        collected.push(...res.projects)
+        truncated = truncated || res.truncated
+      } else {
+        // Explicit project path or numeric project ID: preserve directly without extra lookup.
+        const isNumeric = /^\d+$/.test(entry.ref)
+        collected.push({
+          id: isNumeric ? Number(entry.ref) : -1,
+          pathWithNamespace: entry.ref,
+          name: entry.ref
+        })
+      }
+    }
+  }
+
+  const unique = dedupProjects(collected)
+  if (options.cache) {
+    options.cache.set(
+      options.origin,
+      options.token,
+      parsedScope.normalizedKey,
+      { projects: unique, truncated, source },
+      options.now
+    )
+  }
+  return { projects: unique, truncated, source, fromCache: false, scopeKey: parsedScope.normalizedKey }
+}
+
+function classifyGitLabError(err: unknown, extraSecrets: readonly string[]): {
+  code: 'unauthorized' | 'forbidden' | 'rate_limited' | 'failed'
+  message: string
+} {
+  if (err instanceof ProviderHttpError) {
+    if (err.status === 401) {
+      return {
+        code: 'unauthorized',
+        message: 'GitLab rejected the token (HTTP 401). Check that the token is valid and not expired.'
+      }
+    }
+    if (err.status === 403) {
+      return {
+        code: 'forbidden',
+        message: 'GitLab denied access (HTTP 403). Make sure the token has the read_api scope and access to the requested group or projects.'
+      }
+    }
+    if (err.status === 429) {
+      return {
+        code: 'rate_limited',
+        message: 'GitLab rate limit reached (HTTP 429). Wait before trying again.'
+      }
+    }
+  }
+  return {
+    code: 'failed',
+    message: sanitizeErrorMessage(err, extraSecrets)
+  }
+}
+
+export async function testGitLabConnection(options: {
+  settings: DeliverySettings
+  token: string | null
+  fetchImpl?: typeof fetch
+  timeoutMs?: number
+}): Promise<GitLabTestResult> {
+  const urlCheck = validateServiceUrl(options.settings.gitlabUrl, {
+    allowLocalHttp: options.settings.allowLocalHttp,
+    allowPrivateHttp: options.settings.allowPrivateHttp,
+    label: 'GitLab URL'
+  })
+  if (!urlCheck.ok || !urlCheck.url || !urlCheck.origin) {
+    return { ok: false, code: 'invalid_url', message: urlCheck.error ?? 'GitLab URL is not valid.' }
+  }
+  const token = options.token?.trim()
+  if (!token) {
+    return { ok: false, code: 'missing_token', message: 'The GitLab token is not saved in Orca secrets.' }
+  }
+  const extraSecrets = [token]
+  try {
+    const res = await safeFetchText(`${urlCheck.url}/api/v4/user`, {
+      headers: { Accept: 'application/json', 'PRIVATE-TOKEN': token },
+      expectedOrigin: urlCheck.origin,
+      timeoutMs: options.timeoutMs ?? 10_000,
+      extraSecrets,
+      fetchImpl: options.fetchImpl
+    })
+    const user = JSON.parse(res.text) as GitLabUserApi
+    const username = truncateText(redactSecrets(String(user?.username ?? user?.name ?? ''), extraSecrets), 80)
+    return {
+      ok: true,
+      username: username || undefined,
+      message: username
+        ? `Connected to GitLab as ${username} (read-only check).`
+        : 'Connected to GitLab (read-only check).'
+    }
+  } catch (err) {
+    const mapped = classifyGitLabError(err, extraSecrets)
+    return { ok: false, code: mapped.code, message: mapped.message }
+  }
+}
+
+export async function discoverGitLabProjects(options: {
+  settings: DeliverySettings
+  token: string | null
+  fetchImpl?: typeof fetch
+  timeoutMs?: number
+  maxDiscoveryPages?: number
+  cache?: GitLabProjectCache
+  refresh?: boolean
+  now?: number
+}): Promise<GitLabDiscoverResult> {
+  const urlCheck = validateServiceUrl(options.settings.gitlabUrl, {
+    allowLocalHttp: options.settings.allowLocalHttp,
+    allowPrivateHttp: options.settings.allowPrivateHttp,
+    label: 'GitLab URL'
+  })
+  if (!urlCheck.ok || !urlCheck.url || !urlCheck.origin) {
+    return { ok: false, code: 'invalid_url', projects: [], truncated: false, message: urlCheck.error ?? 'GitLab URL is not valid.' }
+  }
+  const parsedScope = parseGitLabScope(options.settings.gitlabProjects)
+  if (!parsedScope.ok) {
+    return { ok: false, code: 'invalid_scope', projects: [], truncated: false, message: parsedScope.error }
+  }
+  const token = options.token?.trim()
+  if (!token) {
+    return { ok: false, code: 'missing_token', projects: [], truncated: false, message: 'The GitLab token is not saved in Orca secrets.' }
+  }
+  const extraSecrets = [token]
+  try {
+    const resolved = await resolveProjects({
+      baseUrl: urlCheck.url,
+      origin: urlCheck.origin,
+      token,
+      headers: { Accept: 'application/json', 'PRIVATE-TOKEN': token },
+      scopeRaw: options.settings.gitlabProjects,
+      timeoutMs: options.timeoutMs ?? 12_000,
+      fetchImpl: options.fetchImpl,
+      maxDiscoveryPages: options.maxDiscoveryPages ?? DEFAULT_DISCOVERY_MAX_PAGES,
+      cache: options.cache,
+      refresh: options.refresh,
+      now: options.now ?? Date.now()
+    })
+    const label = resolved.source === 'membership' ? 'membership project(s)' : 'project(s) from scope'
+    const parts = [`Found ${resolved.projects.length} ${label}${resolved.fromCache ? ' (cached)' : ''}.`]
+    if (resolved.truncated) {
+      parts.push('Discovery reached the page limit; narrow your scope to see every project.')
+    }
+    return {
+      ok: true,
+      source: resolved.source,
+      projects: resolved.projects,
+      truncated: resolved.truncated,
+      fromCache: resolved.fromCache,
+      message: parts.join(' ')
+    }
+  } catch (err) {
+    const mapped = classifyGitLabError(err, extraSecrets)
+    return { ok: false, code: mapped.code, projects: [], truncated: false, message: mapped.message }
+  }
+}
+
 export async function fetchGitLab(options: GitLabProviderOptions): Promise<ProviderFetchResult> {
   const urlCheck = validateServiceUrl(options.settings.gitlabUrl, {
     allowLocalHttp: options.settings.allowLocalHttp,
@@ -115,9 +564,9 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
   if (!urlCheck.ok || !urlCheck.url || !urlCheck.origin) {
     throw new Error(urlCheck.error ?? 'GitLab URL is not valid.')
   }
-  const projects = parseScopeList(options.settings.gitlabProjects)
-  if (projects.length === 0) {
-    throw new Error('GitLab project scope is not set.')
+  const parsedScope = parseGitLabScope(options.settings.gitlabProjects)
+  if (!parsedScope.ok) {
+    throw new Error(parsedScope.error)
   }
   const token = options.token?.trim()
   if (!token) {
@@ -130,11 +579,44 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
   }
   const extraSecrets = [token]
   const limit = Math.min(30, Math.max(1, options.perProjectLimit ?? 15))
-  const events: Omit<ActivityEvent, 'unread' | 'isBaseline' | 'correlation'>[] = []
-  const now = Date.now()
+  const maxProjectsPerCycle = Math.max(1, options.maxProjectsPerCycle ?? DEFAULT_MAX_PROJECTS_PER_CYCLE)
+  const now = options.now ?? Date.now()
 
-  for (const projectPath of projects) {
-    const encodedProject = encodeURIComponent(projectPath)
+  const resolved = await resolveProjects({
+    baseUrl: urlCheck.url,
+    origin: urlCheck.origin,
+    token,
+    headers,
+    scopeRaw: options.settings.gitlabProjects,
+    timeoutMs: options.timeoutMs ?? 12_000,
+    fetchImpl: options.fetchImpl,
+    maxDiscoveryPages: options.maxDiscoveryPages ?? DEFAULT_DISCOVERY_MAX_PAGES,
+    cache: options.cache,
+    now
+  })
+
+  const { batch: selectedProjects, partial } = options.cache
+    ? options.cache.takeRotationBatch(urlCheck.origin, token, resolved.scopeKey, resolved.projects, maxProjectsPerCycle)
+    : {
+        batch: resolved.projects.slice(0, maxProjectsPerCycle),
+        partial: resolved.projects.length > maxProjectsPerCycle
+      }
+
+  const notices: string[] = []
+  if (partial) {
+    notices.push(`Polling ${selectedProjects.length} of ${resolved.projects.length} GitLab projects per cycle (rotating).`)
+  }
+  if (resolved.truncated) {
+    notices.push('GitLab project discovery hit the page limit; narrow the scope to cover every project.')
+  }
+
+  const events: Omit<ActivityEvent, 'unread' | 'isBaseline' | 'correlation'>[] = []
+  const polledRepos: string[] = []
+
+  for (const project of selectedProjects) {
+    const projectRef = project.pathWithNamespace
+    polledRepos.push(projectRef)
+    const encodedProject = encodeURIComponent(projectRef)
     const mrUrl = `${urlCheck.url}/api/v4/projects/${encodedProject}/merge_requests?state=all&order_by=updated_at&sort=desc&per_page=${limit}`
     const mrRes = await safeFetchText(mrUrl, {
       headers,
@@ -150,7 +632,7 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
     for (const mr of mrs) {
       if (!mr || typeof mr.iid !== 'number') continue
       const sha = mr.sha ?? mr.diff_refs?.head_sha ?? undefined
-      const repo = projectPath
+      const repo = projectRef
       const targetBranch = mr.target_branch ?? 'main'
       const sourceBranch = mr.source_branch ?? ''
       const title = truncateText(redactSecrets(mr.title ?? `MR !${mr.iid}`, extraSecrets), 180)
@@ -169,7 +651,8 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
           fetchImpl: options.fetchImpl
         })
         approvals = JSON.parse(apprRes.text) as GitLabApprovals
-      } catch {
+      } catch (err) {
+        if (err instanceof ProviderHttpError && err.status === 429) throw err
         // Approvals endpoint may return 403/404 on some tiers or scopes
       }
 
@@ -187,7 +670,8 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
         if (Array.isArray(parsedNotes)) {
           notes = (parsedNotes as GitLabNote[]).filter(isUsefulNote)
         }
-      } catch {
+      } catch (err) {
+        if (err instanceof ProviderHttpError && err.status === 429) throw err
         // Keep MR event even if notes call fails
       }
 
@@ -202,13 +686,13 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
             : `MR !${mr.iid} · ${review.label}`
 
       events.push({
-        id: `gitlab:mr:${projectPath}:${mr.iid}:${mr.state ?? 'opened'}:${(sha ?? '').slice(0, 12)}`,
+        id: `gitlab:mr:${projectRef}:${mr.iid}:${mr.state ?? 'opened'}:${(sha ?? '').slice(0, 12)}`,
         provider: 'gitlab',
         ticketKey: guessedKey,
         kind: 'mr',
         title: stateTitle,
         author,
-        subtitle: `${projectPath} → ${targetBranch}`,
+        subtitle: `${projectRef} → ${targetBranch}`,
         body: truncateText(redactSecrets(`${title}${mr.description ? '\n' + mr.description : ''}`, extraSecrets), 1000),
         url: webUrl,
         repo,
@@ -234,13 +718,13 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
               : `MR !${mr.iid} note`
 
         events.push({
-          id: `gitlab:note:${projectPath}:${mr.iid}:${note.id}`,
+          id: `gitlab:note:${projectRef}:${mr.iid}:${note.id}`,
           provider: 'gitlab',
           ticketKey: guessedKey,
           kind: 'note',
           title: noteTitle,
           author: noteAuthor,
-          subtitle: `${noteAuthor} · MR !${mr.iid} · ${projectPath}`,
+          subtitle: `${noteAuthor} · MR !${mr.iid} · ${projectRef}`,
           body: noteBody,
           url: webUrl ? `${webUrl}#note_${note.id}` : undefined,
           repo,
@@ -255,5 +739,11 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
     }
   }
 
-  return { tickets: [], events }
+  return {
+    tickets: [],
+    events,
+    partial,
+    polledRepos,
+    notice: notices.length > 0 ? notices.join(' ') : null
+  }
 }

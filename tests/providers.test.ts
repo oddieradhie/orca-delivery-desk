@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import { DEFAULT_SETTINGS, type DeliverySettings } from '../src/protocol'
-import { validateGitLabConfig, fetchGitLab } from '../src/providers/gitlab'
+import {
+  GitLabProjectCache,
+  discoverGitLabProjects,
+  fetchGitLab,
+  parseGitLabScope,
+  testGitLabConnection,
+  validateGitLabConfig
+} from '../src/providers/gitlab'
 import { safeFetchText } from '../src/providers/http'
 import { buildJenkinsJobApiUrl, fetchJenkins, validateJenkinsConfig } from '../src/providers/jenkins'
 import { fetchJira, validateJiraConfig } from '../src/providers/jira'
@@ -556,5 +563,154 @@ describe('providers (synthetic fixtures)', () => {
     const jiraNonCloud: DeliverySettings = { ...jiraHttp, jiraUrl: 'https://10.0.0.5:8080' }
     assert.equal(validateJiraConfig(jiraNonCloud, true).ok, false)
     await assert.rejects(() => fetchJira({ settings: jiraNonCloud, token: 'jira-tok', fetchImpl: async () => makeResponse('{}') }), /atlassian\.net/i)
+  })
+
+  test('GitLab scope parser supports blank membership, bare groups, group:parent/subgroup, explicit paths, and numeric IDs', () => {
+    const blank = parseGitLabScope('')
+    assert.equal(blank.ok, true)
+    if (blank.ok) assert.deepEqual(blank.entries, [])
+
+    const mixed = parseGitLabScope('my-team, group:parent/subgroup, org/app, org/sub/api, 42, MY-TEAM')
+    assert.equal(mixed.ok, true)
+    if (mixed.ok) {
+      assert.deepEqual(mixed.entries, [
+        { kind: 'group', ref: 'my-team' },
+        { kind: 'group', ref: 'parent/subgroup' },
+        { kind: 'project', ref: 'org/app' },
+        { kind: 'project', ref: 'org/sub/api' },
+        { kind: 'project', ref: '42' }
+      ])
+    }
+
+    assert.equal(parseGitLabScope('group:').ok, false)
+    assert.equal(parseGitLabScope('group:parent/..').ok, false)
+    assert.equal(parseGitLabScope('../escape').ok, false)
+    assert.equal(
+      validateGitLabConfig({ ...DEFAULT_SETTINGS, gitlabUrl: 'https://gitlab.example.invalid', gitlabProjects: '' }, true).ok,
+      true
+    )
+    assert.equal(
+      validateGitLabConfig({ ...DEFAULT_SETTINGS, gitlabUrl: 'https://gitlab.example.invalid', gitlabProjects: 'group:' }, true).ok,
+      false
+    )
+  })
+
+  test('GitLab discovery uses membership=true for blank scope, expands groups safely, paginates, deduplicates, caches, and rotates', async () => {
+    const urls: string[] = []
+    const cache = new GitLabProjectCache(60_000)
+
+    const fetchMembership: typeof fetch = async (url) => {
+      const u = String(url)
+      urls.push(u)
+      if (u.includes('/api/v4/projects?')) {
+        const parsed = new URL(u)
+        const page = Number(parsed.searchParams.get('page'))
+        if (page === 1) {
+          return makeResponse(
+            JSON.stringify([
+              { id: 1, name: 'one', path_with_namespace: 'team/one' },
+              { id: 2, name: 'two', path_with_namespace: 'team/two' }
+            ]),
+            { headers: { 'x-next-page': '2' } }
+          )
+        }
+        return makeResponse(
+          JSON.stringify([
+            { id: 2, name: 'two-dup', path_with_namespace: 'team/two' },
+            { id: 3, name: 'three', path_with_namespace: 'team/three' }
+          ]),
+          { headers: { 'x-next-page': '' } }
+        )
+      }
+      if (u.includes('/merge_requests?')) {
+        return makeResponse(JSON.stringify([]))
+      }
+      return makeResponse(JSON.stringify([]))
+    }
+
+    const settings: DeliverySettings = {
+      ...DEFAULT_SETTINGS,
+      gitlabEnabled: true,
+      gitlabUrl: 'https://gitlab.example.invalid',
+      gitlabProjects: ''
+    }
+
+    const disc1 = await discoverGitLabProjects({ settings, token: 'gl-tok-1', fetchImpl: fetchMembership, cache, now: 1_000 })
+    assert.equal(disc1.ok, true)
+    assert.equal(disc1.source, 'membership')
+    assert.equal(disc1.fromCache, false)
+    assert.equal(disc1.truncated, false)
+    assert.deepEqual(disc1.projects.map((p) => p.pathWithNamespace), ['team/one', 'team/two', 'team/three'])
+    assert.ok(urls[0].includes('/api/v4/projects?membership=true'))
+
+    // Cached within TTL: no extra network call.
+    const countBeforeCache = urls.length
+    const discCached = await discoverGitLabProjects({ settings, token: 'gl-tok-1', fetchImpl: fetchMembership, cache, now: 10_000 })
+    assert.equal(discCached.fromCache, true)
+    assert.equal(urls.length, countBeforeCache)
+
+    // Token change immediately invalidates cache.
+    const discNewTok = await discoverGitLabProjects({ settings, token: 'gl-tok-2', fetchImpl: fetchMembership, cache, now: 10_000 })
+    assert.equal(discNewTok.fromCache, false)
+    assert.ok(urls.length > countBeforeCache)
+
+    // Bounded rotation avoids starvation across cycles.
+    const r1 = await fetchGitLab({ settings, token: 'gl-tok-2', fetchImpl: fetchMembership, cache, maxProjectsPerCycle: 2, now: 11_000 })
+    assert.equal(r1.partial, true)
+    assert.deepEqual(r1.polledRepos, ['team/one', 'team/two'])
+    assert.match(r1.notice ?? '', /2 of 3/)
+
+    const r2 = await fetchGitLab({ settings, token: 'gl-tok-2', fetchImpl: fetchMembership, cache, maxProjectsPerCycle: 2, now: 12_000 })
+    assert.equal(r2.partial, true)
+    assert.deepEqual(r2.polledRepos, ['team/three', 'team/one'])
+
+    // Truncation is surfaced explicitly when page cap is hit.
+    const truncFetch: typeof fetch = async () =>
+      makeResponse(JSON.stringify([{ id: 10, name: 'p10', path_with_namespace: 'team/p10' }]), { headers: { 'x-next-page': '2' } })
+    const discTrunc = await discoverGitLabProjects({
+      settings,
+      token: 'gl-tok-3',
+      fetchImpl: truncFetch,
+      cache,
+      maxDiscoveryPages: 1
+    })
+    assert.equal(discTrunc.truncated, true)
+    assert.match(discTrunc.message, /page limit/i)
+
+    // Group and group:parent/subgroup expand with include_subgroups=true&with_shared=false.
+    const groupUrls: string[] = []
+    const groupFetch: typeof fetch = async (url) => {
+      groupUrls.push(String(url))
+      return makeResponse(JSON.stringify([{ id: 50, name: 'svc', path_with_namespace: 'parent/subgroup/svc' }]))
+    }
+    const groupDisc = await discoverGitLabProjects({
+      settings: { ...settings, gitlabProjects: 'my-group, group:parent/subgroup, 42' },
+      token: 'gl-tok-4',
+      fetchImpl: groupFetch
+    })
+    assert.equal(groupDisc.ok, true)
+    assert.ok(groupUrls.some((u) => u.includes('/api/v4/groups/my-group/projects?include_subgroups=true&with_shared=false')))
+    assert.ok(groupUrls.some((u) => u.includes('/api/v4/groups/parent%2Fsubgroup/projects?include_subgroups=true&with_shared=false')))
+    assert.ok(groupDisc.projects.some((p) => p.pathWithNamespace === '42'))
+
+    // testGitLabConnection handles success and permission errors without leaking tokens.
+    const okTest = await testGitLabConnection({
+      settings,
+      token: 'secret-gl-token-xyz',
+      fetchImpl: async () => makeResponse(JSON.stringify({ username: 'ci-reader' }))
+    })
+    assert.equal(okTest.ok, true)
+    assert.equal(okTest.username, 'ci-reader')
+    assert.ok(!okTest.message.includes('secret-gl-token-xyz'))
+
+    const err403 = await testGitLabConnection({
+      settings,
+      token: 'secret-gl-token-xyz',
+      fetchImpl: async () => makeResponse('forbidden secret-gl-token-xyz', { status: 403 })
+    })
+    assert.equal(err403.ok, false)
+    assert.equal(err403.code, 'forbidden')
+    assert.match(err403.message, /read_api/)
+    assert.ok(!err403.message.includes('secret-gl-token-xyz'))
   })
 })

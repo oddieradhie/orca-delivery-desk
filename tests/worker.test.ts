@@ -509,4 +509,160 @@ describe('worker integration', () => {
       await second.deactivate()
     }
   })
+
+  test('GitLab test/discover never send saved token to another host, isolate demo mode, and clear cache on change', async () => {
+    const worker = await mountTestWorker(workerModule, { secretProtection: 'os-keyring' })
+    await worker.request<SecretSaveResult>('delivery.saveSecret', { provider: 'gitlab', token: 'gl-synth-host-bind' })
+    await worker.request<SettingsUpdateResult>('delivery.updateSettings', {
+      gitlabEnabled: true,
+      gitlabUrl: 'https://gitlab.example.invalid',
+      gitlabProjects: ''
+    })
+
+    const origFetch = globalThis.fetch
+    const calledUrls: string[] = []
+    globalThis.fetch = (async (url) => {
+      calledUrls.push(String(url))
+      if (String(url).endsWith('/api/v4/user')) {
+        return new Response(JSON.stringify({ username: 'synth-reader' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        })
+      }
+      return new Response(
+        JSON.stringify([{ id: 7, name: 'api', path_with_namespace: 'team/api' }]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    }) as typeof fetch
+
+    try {
+      // Unsaved different host must be blocked with zero outbound requests.
+      const blockedTest = await worker.request<{ ok: boolean; code?: string }>('delivery.testGitLab', {
+        gitlabUrl: 'https://attacker.example.invalid'
+      })
+      assert.equal(blockedTest.ok, false)
+      assert.equal(blockedTest.code, 'url_changed')
+      const blockedDisc = await worker.request<{ ok: boolean; code?: string }>('delivery.discoverGitLabProjects', {
+        gitlabUrl: 'https://attacker.example.invalid'
+      })
+      assert.equal(blockedDisc.ok, false)
+      assert.equal(blockedDisc.code, 'url_changed')
+      assert.equal(calledUrls.length, 0)
+
+      // Matching saved host works using saved token.
+      const okTest = await worker.request<{ ok: boolean; username?: string }>('delivery.testGitLab', {
+        gitlabUrl: 'https://gitlab.example.invalid/'
+      })
+      assert.equal(okTest.ok, true)
+      assert.equal(okTest.username, 'synth-reader')
+
+      const okDisc = await worker.request<{ ok: boolean; fromCache?: boolean; projects: Array<{ pathWithNamespace: string }> }>(
+        'delivery.discoverGitLabProjects',
+        { gitlabUrl: 'https://gitlab.example.invalid', gitlabProjects: '' }
+      )
+      assert.equal(okDisc.ok, true)
+      assert.equal(okDisc.fromCache, false)
+      assert.deepEqual(okDisc.projects.map((p) => p.pathWithNamespace), ['team/api'])
+
+      // Second call hits TTL cache; changing URL clears cache.
+      const cached = await worker.request<{ ok: boolean; fromCache?: boolean }>('delivery.discoverGitLabProjects', {
+        gitlabUrl: 'https://gitlab.example.invalid',
+        gitlabProjects: ''
+      })
+      assert.equal(cached.fromCache, true)
+
+      await worker.request<SettingsUpdateResult>('delivery.updateSettings', {
+        gitlabProjects: 'team/api'
+      })
+      const afterScopeChange = await worker.request<{ ok: boolean; fromCache?: boolean }>('delivery.discoverGitLabProjects', {
+        gitlabUrl: 'https://gitlab.example.invalid',
+        gitlabProjects: 'team/api'
+      })
+      assert.equal(afterScopeChange.fromCache, false)
+
+      // Demo mode never calls real network.
+      const callsBeforeDemo = calledUrls.length
+      await worker.request<SettingsUpdateResult>('delivery.updateSettings', { demoMode: true })
+      const demoTest = await worker.request<{ ok: boolean; demo?: boolean }>('delivery.testGitLab', {
+        gitlabUrl: 'https://gitlab.example.invalid'
+      })
+      assert.equal(demoTest.ok, true)
+      assert.equal(demoTest.demo, true)
+      const demoDisc = await worker.request<{ ok: boolean; demo?: boolean; projects: unknown[] }>('delivery.discoverGitLabProjects', {})
+      assert.equal(demoDisc.ok, true)
+      assert.equal(demoDisc.demo, true)
+      assert.ok(demoDisc.projects.length > 0)
+      assert.equal(calledUrls.length, callsBeforeDemo)
+    } finally {
+      globalThis.fetch = origFetch
+      await worker.deactivate()
+    }
+  })
+
+  test('changing scope across all six sources reuses saved tokens without touching secrets and survives restart', async () => {
+    const first = await mountTestWorker(workerModule, { secretProtection: 'os-keyring' })
+    const providers = ['kerjan', 'gitlab', 'jenkins', 'jira', 'linear', 'github'] as const
+    for (const p of providers) {
+      await first.request<SecretSaveResult>('delivery.saveSecret', { provider: p, token: `tok-synth-${p}-keep` })
+    }
+    const setsAfterInitial = first.callsOf('secrets.set').length
+    const deletesAfterInitial = first.callsOf('secrets.delete').length
+
+    const saved = await first.request<SettingsUpdateResult>('delivery.updateSettings', {
+      kerjanEnabled: true,
+      kerjanUrl: 'https://kerjan.example.invalid/mcp',
+      kerjanProject: 'DEMO-A',
+      gitlabEnabled: true,
+      gitlabUrl: 'https://gitlab.example.invalid',
+      gitlabProjects: 'team/one',
+      jenkinsEnabled: true,
+      jenkinsUrl: 'https://jenkins.example.invalid',
+      jenkinsJobs: 'team/job-a',
+      jiraEnabled: true,
+      jiraUrl: 'https://site-name.atlassian.net',
+      jiraEmail: 'reader@example.invalid',
+      jiraProjects: 'SYN',
+      linearEnabled: true,
+      linearTeams: 'ENG',
+      githubEnabled: true,
+      githubRepos: 'example/synthetic-service'
+    })
+    assert.equal(saved.ok, true)
+
+    // Change scopes again without touching any token.
+    const changed = await first.request<SettingsUpdateResult>('delivery.updateSettings', {
+      kerjanProject: 'DEMO-B',
+      gitlabProjects: '',
+      jenkinsJobs: 'team/job-b',
+      jiraProjects: 'LAY',
+      linearTeams: 'PRD',
+      githubRepos: 'example/other-service'
+    })
+    assert.equal(changed.ok, true)
+    assert.equal(first.callsOf('secrets.set').length, setsAfterInitial)
+    assert.equal(first.callsOf('secrets.delete').length, deletesAfterInitial)
+    for (const p of providers) {
+      assert.equal(changed.snapshot.secretStatus.configured[p], true)
+      assert.equal(changed.snapshot.providers[p].state, 'ready')
+    }
+
+    const persisted = first.data()
+    await first.deactivate()
+
+    // Reload worker: all saved tokens remain configured and ready.
+    const second = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: persisted.settings,
+      storage: persisted.storage,
+      secrets: persisted.secrets
+    })
+    const reloaded = await second.request<AppSnapshot>('delivery.getState')
+    for (const p of providers) {
+      assert.equal(reloaded.secretStatus.configured[p], true)
+      assert.equal(reloaded.providers[p].state, 'ready')
+    }
+    assert.equal(second.callsOf('secrets.set').length, 0)
+    assert.equal(second.callsOf('secrets.delete').length, 0)
+    await second.deactivate()
+  })
 })

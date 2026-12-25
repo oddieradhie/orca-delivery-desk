@@ -1279,4 +1279,186 @@ window.__handlers['delivery.updateSettings'] = async function (patch) {
       await page.close()
     }
   })
+
+  test('Settings shows * Required legend, conditional markers, Token saved reuse, and How to get a token guides for all six sources', async () => {
+    const scenario = `
+window.__handlers['delivery.updateSettings'] = async function (patch) {
+  window.__snapshot = Object.assign({}, window.__snapshot, { settings: Object.assign({}, window.__snapshot.settings, patch) });
+  return { ok: true, message: 'Settings saved.', snapshot: window.__snapshot };
+};
+`
+    const snap = makeSnapshot({
+      settings: {
+        ...DEFAULT_SETTINGS,
+        kerjanEnabled: true,
+        kerjanUrl: 'https://kerjan.example.invalid/mcp',
+        gitlabEnabled: true,
+        gitlabUrl: 'https://gitlab.example.invalid',
+        gitlabProjects: 'team/old',
+        jenkinsEnabled: false,
+        jiraEnabled: false,
+        linearEnabled: false,
+        githubEnabled: false
+      },
+      secretStatus: {
+        protection: 'os-keyring',
+        configured: { kerjan: true, gitlab: false, jenkins: false, jira: false, linear: false, github: false }
+      }
+    })
+    const page = await openPage(snap, scenario)
+    try {
+      // Narrow drawer check (340px wide)
+      await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: 340, height: 800, deviceScaleFactor: 1, mobile: false })
+      await click(page, '[data-action="open-settings"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-required-legend="true"]\'))')
+
+      const legendText = await page.evaluate<string>('document.querySelector(\'[data-required-legend="true"]\').innerText')
+      assert.match(legendText, /\*\s*Required/i)
+
+      // Kerjan enabled + token saved: kerjanUrl required, kerjanProject optional, token input NOT required.
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-setting="kerjanUrl"]\').getAttribute("aria-required")'), 'true')
+      assert.equal(await page.evaluate<string | null>('document.querySelector(\'[data-setting="kerjanProject"]\').getAttribute("aria-required")'), null)
+      assert.equal(await page.evaluate<string | null>('document.querySelector(\'[data-secret-input="kerjan"]\').getAttribute("aria-required")'), null)
+      assert.match(await page.evaluate<string>('document.querySelector(\'[data-token-status="kerjan"]\').innerText'), /Token saved/i)
+      assert.match(await page.evaluate<string>('document.querySelector(\'[data-token-status="kerjan"]\').innerText'), /blank to keep it/i)
+
+      // GitLab enabled + NO token saved: gitlabUrl required, gitlabProjects optional (NO *), token input required.
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-setting="gitlabUrl"]\').getAttribute("aria-required")'), 'true')
+      assert.equal(await page.evaluate<string | null>('document.querySelector(\'[data-setting="gitlabProjects"]\').getAttribute("aria-required")'), null)
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-secret-input="gitlab"]\').getAttribute("aria-required")'), 'true')
+
+      // Disabled sources show no aria-required markers until enabled.
+      for (const field of ['jiraUrl', 'jiraEmail', 'jiraProjects', 'linearTeams', 'githubRepos', 'jenkinsUrl', 'jenkinsJobs']) {
+        assert.equal(await page.evaluate<string | null>(`document.querySelector('[data-setting="${field}"]').getAttribute("aria-required")`), null, `${field} disabled`)
+      }
+
+      // Enabling Jira, Linear, GitHub, Jenkins marks exact validator-required fields and keeps jenkinsUsername optional.
+      for (const toggle of ['jiraEnabled', 'linearEnabled', 'githubEnabled', 'jenkinsEnabled']) {
+        await page.evaluate(`(() => { const el = document.querySelector('[data-setting="${toggle}"]'); el.checked = true; el.dispatchEvent(new Event('change', { bubbles: true })); })()`)
+      }
+      for (const field of ['jiraUrl', 'jiraEmail', 'jiraProjects', 'linearTeams', 'githubRepos', 'jenkinsUrl', 'jenkinsJobs']) {
+        assert.equal(await page.evaluate<string>(`document.querySelector('[data-setting="${field}"]').getAttribute("aria-required")`), 'true', `${field} enabled`)
+      }
+      assert.equal(await page.evaluate<string | null>('document.querySelector(\'[data-setting="jenkinsUsername"]\').getAttribute("aria-required")'), null)
+
+      // All six sources have collapsible How to get a token guides.
+      const guideCount = await page.evaluate<number>('document.querySelectorAll("details[data-token-help]").length')
+      assert.equal(guideCount, 6)
+      await page.evaluate(`(() => {
+        document.querySelector('details[data-token-help="jira"]').open = true;
+        document.querySelector('details[data-token-help="kerjan"]').open = true;
+        document.querySelector('details[data-token-help="gitlab"]').open = true;
+      })()`)
+      assert.match(await page.evaluate<string>('document.querySelector(\'details[data-token-help="jira"]\').innerText'), /classic \(unscoped\)|api\.atlassian\.com/i)
+      assert.match(await page.evaluate<string>('document.querySelector(\'details[data-token-help="kerjan"]\').innerText'), /administrator/i)
+      assert.match(await page.evaluate<string>('document.querySelector(\'details[data-token-help="gitlab"]\').innerText'), /read_api/i)
+
+      // Narrow drawer (340px) has no horizontal overflow.
+      const overflow = await page.evaluate<boolean>(
+        'document.querySelector(".drawer").scrollWidth > document.querySelector(".drawer").clientWidth + 1'
+      )
+      assert.equal(overflow, false, 'drawer should not overflow horizontally at 340px')
+
+      // Changing scope with saved token and saving never calls saveSecret or deleteSecret.
+      await page.evaluate(`(() => {
+        const inp = document.querySelector('[data-setting="kerjanProject"]');
+        inp.value = 'DEMO-NEW';
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`)
+      await click(page, '[data-action="save-settings"]')
+      await waitFor(page, '!document.querySelector(".drawer")')
+      const secretCalls = await page.evaluate<number>(
+        'window.__calls.filter(function (c) { return c.name === "delivery.saveSecret" || c.name === "delivery.deleteSecret"; }).length'
+      )
+      assert.equal(secretCalls, 0)
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('GitLab Test connection and Discover projects protect against accidental all on deselect and ignore stale responses', async () => {
+    const scenario = `
+window.__resolveSlowDiscover = null;
+window.__handlers['delivery.testGitLab'] = async function () {
+  return { ok: true, username: 'synth-reader', message: 'Connected to GitLab as synth-reader (read-only check).' };
+};
+window.__handlers['delivery.discoverGitLabProjects'] = function (input) {
+  if (input && input.gitlabProjects === 'stale-trigger') {
+    return new Promise(function (resolve) {
+      window.__resolveSlowDiscover = function () {
+        resolve({ ok: true, source: 'scope', projects: [{ id: 99, pathWithNamespace: 'stale/project', name: 'project' }], truncated: false, message: 'Stale.' });
+      };
+    });
+  }
+  return Promise.resolve({
+    ok: true,
+    source: 'membership',
+    projects: [
+      { id: 1, pathWithNamespace: 'team/api', name: 'api' },
+      { id: 2, pathWithNamespace: 'team/web', name: 'web' }
+    ],
+    truncated: false,
+    message: 'Found 2 membership project(s).'
+  });
+};
+`
+    const snap = makeSnapshot({
+      settings: {
+        ...DEFAULT_SETTINGS,
+        gitlabEnabled: true,
+        gitlabUrl: 'https://gitlab.example.invalid',
+        gitlabProjects: 'team/original'
+      },
+      secretStatus: {
+        protection: 'os-keyring',
+        configured: { kerjan: false, gitlab: true, jenkins: false, jira: false, linear: false, github: false }
+      }
+    })
+    const page = await openPage(snap, scenario)
+    try {
+      await click(page, '[data-action="open-settings"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="gitlab-test"]\'))')
+
+      await click(page, '[data-action="gitlab-test"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-gitlab-test-status="ok"]\'))')
+      assert.match(await page.evaluate<string>('document.querySelector(\'[data-gitlab-test-status="ok"]\').innerText'), /synth-reader/)
+
+      await click(page, '[data-action="gitlab-discover"]')
+      await waitFor(page, 'document.querySelectorAll("[data-gitlab-project]").length === 2')
+
+      // Deselect all and click Apply: previous scope must be kept (never blanked accidentally).
+      await click(page, '[data-action="gitlab-clear-all"]')
+      await click(page, '[data-action="gitlab-apply-projects"]')
+      await waitFor(page, 'document.querySelector(\'[data-gitlab-discover-status="error"]\')')
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-setting="gitlabProjects"]\').value'), 'team/original')
+
+      // Selecting one project and clicking Apply updates draft cleanly.
+      await page.evaluate(`(() => {
+        const cb = document.querySelector('[data-gitlab-project="team/api"]');
+        cb.checked = true;
+        cb.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`)
+      await click(page, '[data-action="gitlab-apply-projects"]')
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-setting="gitlabProjects"]\').value'), 'team/api')
+
+      // Stale discovery response after URL edit is ignored.
+      await page.evaluate(`(() => {
+        const inp = document.querySelector('[data-setting="gitlabProjects"]');
+        inp.value = 'stale-trigger';
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`)
+      await click(page, '[data-action="gitlab-discover"]')
+      await waitFor(page, 'Boolean(window.__resolveSlowDiscover)')
+      await page.evaluate(`(() => {
+        const url = document.querySelector('[data-setting="gitlabUrl"]');
+        url.value = 'https://other.example.invalid';
+        url.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`)
+      await page.evaluate('window.__resolveSlowDiscover()')
+      await sleep(100)
+      assert.equal(await page.evaluate<boolean>('document.body.innerText.includes("stale/project")'), false)
+    } finally {
+      await page.close()
+    }
+  })
 })

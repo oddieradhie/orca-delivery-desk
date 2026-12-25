@@ -46,7 +46,7 @@ import {
   type PersistedModeState
 } from './core/store'
 import { fetchGitHub, validateGitHubConfig } from './providers/github'
-import { fetchGitLab, validateGitLabConfig } from './providers/gitlab'
+import { GitLabProjectCache, discoverGitLabProjects, fetchGitLab, parseGitLabScope, testGitLabConnection, validateGitLabConfig } from './providers/gitlab'
 import { JIRA_CLOUD_URL_ERROR, fetchJira, isAtlassianCloudUrl, validateJiraConfig } from './providers/jira'
 import { fetchLinear, validateLinearConfig } from './providers/linear'
 import { fetchJenkins, validateJenkinsConfig } from './providers/jenkins'
@@ -147,6 +147,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   let secretProtection: 'os-keyring' | 'unavailable' = 'unavailable'
   const poller = new PollingCoordinator()
   const bridge = new OrcaBridge({ host: orca.host })
+  const gitlabCache = new GitLabProjectCache()
   const secretCache = Object.fromEntries(PROVIDER_IDS.map((p) => [p, null])) as Record<ProviderId, string | null>
 
   // M4: Prevent duplicate sends from double-clicks / retries within worker
@@ -312,7 +313,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       id: 'gitlab',
       isEnabled: (s) => s.gitlabEnabled,
       isConfigured: (s, hasSecret) => validateGitLabConfig(s, hasSecret),
-      fetch: () => fetchGitLab({ settings, token: secretCache.gitlab })
+      fetch: () => fetchGitLab({ settings, token: secretCache.gitlab, cache: gitlabCache })
     },
     jenkins: {
       id: 'jenkins',
@@ -444,12 +445,14 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (!runners[p].isEnabled(settings)) {
         liveState.providerHealth[p].state = 'disabled'
         liveState.providerHealth[p].lastError = null
+        liveState.providerHealth[p].notice = null
         liveState.providerHealth[p].nextRetryAt = null
       } else {
         const cfg = runners[p].isConfigured(settings, Boolean(secretCache[p]))
         if (!cfg.ok) {
           liveState.providerHealth[p].state = 'unconfigured'
           liveState.providerHealth[p].lastError = cfg.reason ?? null
+          liveState.providerHealth[p].notice = null
           liveState.providerHealth[p].nextRetryAt = null
           if (cfg.reason && /HTTPS/i.test(cfg.reason)) needsHttpsNotice = true
         } else if (
@@ -651,8 +654,27 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
     }
 
+    if (next.gitlabEnabled) {
+      const scopeCheck = parseGitLabScope(next.gitlabProjects)
+      if (!scopeCheck.ok) {
+        return { ok: false, message: scopeCheck.error, snapshot: buildSnapshot() }
+      }
+    }
+
+    const gitlabCacheInvalidated =
+      next.gitlabUrl !== settings.gitlabUrl ||
+      next.gitlabProjects !== settings.gitlabProjects ||
+      next.allowLocalHttp !== settings.allowLocalHttp ||
+      next.allowPrivateHttp !== settings.allowPrivateHttp
+
     const modeChanged = next.demoMode !== settings.demoMode
     settings = next
+
+    if (gitlabCacheInvalidated) {
+      gitlabCache.clear()
+      poller.resetProvider('gitlab')
+      liveState.providerHealth.gitlab.notice = null
+    }
 
     for (const [key, value] of Object.entries(next)) {
       try {
@@ -681,6 +703,95 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { ok: true, message, snapshot: buildSnapshot() }
   })
 
+  const checkGitLabActionTarget = (input?: {
+    gitlabUrl?: string
+    gitlabProjects?: string
+    allowLocalHttp?: boolean
+    allowPrivateHttp?: boolean
+  }):
+    | { ok: true; targetSettings: DeliverySettings }
+    | { ok: false; code: 'invalid_url' | 'url_changed' | 'missing_token'; message: string } => {
+    const targetSettings: DeliverySettings = {
+      ...settings,
+      gitlabUrl: typeof input?.gitlabUrl === 'string' && input.gitlabUrl.trim() ? input.gitlabUrl.trim() : settings.gitlabUrl,
+      gitlabProjects: typeof input?.gitlabProjects === 'string' ? input.gitlabProjects.trim() : settings.gitlabProjects,
+      allowLocalHttp: typeof input?.allowLocalHttp === 'boolean' ? input.allowLocalHttp : settings.allowLocalHttp,
+      allowPrivateHttp: typeof input?.allowPrivateHttp === 'boolean' ? input.allowPrivateHttp : settings.allowPrivateHttp
+    }
+    const targetCheck = validateServiceUrl(targetSettings.gitlabUrl, {
+      allowLocalHttp: targetSettings.allowLocalHttp,
+      allowPrivateHttp: targetSettings.allowPrivateHttp,
+      label: 'GitLab URL'
+    })
+    if (!targetCheck.ok || !targetCheck.origin) {
+      return { ok: false, code: 'invalid_url', message: targetCheck.error ?? 'GitLab URL is not valid.' }
+    }
+    const savedCheck = validateServiceUrl(settings.gitlabUrl, {
+      allowLocalHttp: settings.allowLocalHttp,
+      allowPrivateHttp: settings.allowPrivateHttp,
+      label: 'GitLab URL'
+    })
+    if (!savedCheck.ok || !savedCheck.origin || savedCheck.origin !== targetCheck.origin) {
+      return {
+        ok: false,
+        code: 'url_changed',
+        message: 'The GitLab base URL differs from the saved URL. Save settings first (and update the token if needed) so your saved token is not sent to another host.'
+      }
+    }
+    if (!secretCache.gitlab) {
+      return { ok: false, code: 'missing_token', message: 'Save a GitLab read_api token in Orca secrets first.' }
+    }
+    return { ok: true, targetSettings }
+  }
+
+  orca.panels.handle('delivery.testGitLab', async (input) => {
+    await ensureReady()
+    if (settings.demoMode) {
+      return {
+        ok: true,
+        demo: true,
+        username: 'demo-reader',
+        message: 'Demo mode: connection check is simulated locally. No real GitLab server was contacted.'
+      }
+    }
+    const guard = checkGitLabActionTarget(input)
+    if (!guard.ok) {
+      return { ok: false, code: guard.code, message: guard.message }
+    }
+    return testGitLabConnection({
+      settings: guard.targetSettings,
+      token: secretCache.gitlab
+    })
+  })
+
+  orca.panels.handle('delivery.discoverGitLabProjects', async (input) => {
+    await ensureReady()
+    if (settings.demoMode) {
+      return {
+        ok: true,
+        demo: true,
+        source: input?.gitlabProjects?.trim() ? 'scope' : 'membership',
+        projects: [
+          { id: 101, pathWithNamespace: 'demo-team/reporting-service', name: 'reporting-service' },
+          { id: 102, pathWithNamespace: 'demo-team/web-app', name: 'web-app' },
+          { id: 103, pathWithNamespace: 'demo-team/contact-service', name: 'contact-service' }
+        ],
+        truncated: false,
+        message: 'Demo mode: showing 3 synthetic projects. No real GitLab server was contacted.'
+      }
+    }
+    const guard = checkGitLabActionTarget(input)
+    if (!guard.ok) {
+      return { ok: false, code: guard.code, projects: [], truncated: false, message: guard.message }
+    }
+    return discoverGitLabProjects({
+      settings: guard.targetSettings,
+      token: secretCache.gitlab,
+      cache: gitlabCache,
+      refresh: Boolean(input?.refresh)
+    })
+  })
+
   orca.panels.handle('delivery.saveSecret', async (input): Promise<SecretSaveResult> => {
     await ensureReady()
     const provider = input?.provider
@@ -705,6 +816,11 @@ export default function activate(orca: OrcaWorkerApi): void {
     try {
       await orca.secrets.set(SECRET_KEYS[provider], token)
       secretCache[provider] = token
+      if (provider === 'gitlab') {
+        gitlabCache.clear()
+        poller.resetProvider('gitlab')
+        liveState.providerHealth.gitlab.notice = null
+      }
       const runner = makeRunners()[provider]
       if (runner.isEnabled(settings)) {
         const cfg = runner.isConfigured(settings, true)
@@ -741,6 +857,11 @@ export default function activate(orca: OrcaWorkerApi): void {
     try {
       await orca.secrets.delete(SECRET_KEYS[provider])
       secretCache[provider] = null
+      if (provider === 'gitlab') {
+        gitlabCache.clear()
+        poller.resetProvider('gitlab')
+        liveState.providerHealth.gitlab.notice = null
+      }
       if (makeRunners()[provider].isEnabled(settings)) {
         liveState.providerHealth[provider].state = 'unconfigured'
         liveState.providerHealth[provider].lastError = `The ${provider} token is not saved in Orca secrets.`
@@ -864,7 +985,18 @@ export default function activate(orca: OrcaWorkerApi): void {
     void (async () => {
       try {
         const raw = await orca.settings.get()
-        settings = coerceSettings(raw as Record<string, unknown>)
+        const next = coerceSettings(raw as Record<string, unknown>)
+        if (
+          next.gitlabUrl !== settings.gitlabUrl ||
+          next.gitlabProjects !== settings.gitlabProjects ||
+          next.allowLocalHttp !== settings.allowLocalHttp ||
+          next.allowPrivateHttp !== settings.allowPrivateHttp
+        ) {
+          gitlabCache.clear()
+          poller.resetProvider('gitlab')
+          liveState.providerHealth.gitlab.notice = null
+        }
+        settings = next
         if (settings.demoMode) ensureDemoSeeded()
         syncProviderHealth()
         scheduleNextPoll()

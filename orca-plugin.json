@@ -153,11 +153,11 @@
       },
       {
         "key": "gitlabProjects",
-        "title": "GitLab project scope",
-        "description": "Comma-separated list of project paths or IDs (for example group/api-project, group/web-app).",
+        "title": "GitLab project or group scope (optional)",
+        "description": "Optional comma-separated list of project paths, numeric IDs, bare group names, or group:parent/subgroup. Leave blank to poll all membership projects (never public-only repos).",
         "type": "string",
         "default": "",
-        "placeholder": "group/api-project"
+        "placeholder": "group/api-project, my-group, group:parent/subgroup, 42"
       },
       {
         "key": "jenkinsEnabled",

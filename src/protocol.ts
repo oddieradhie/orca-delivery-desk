@@ -126,6 +126,7 @@ export interface ProviderHealth {
   nextRetryAt: number | null
   consecutiveErrors: number
   lastError: string | null
+  notice?: string | null
   baselineDone: boolean
   itemCount: number
 }
@@ -222,6 +223,43 @@ export interface StateChangedSignal {
 export interface ProviderFetchResult {
   tickets: Omit<TicketRecord, 'follow' | 'correlation'>[]
   events: Omit<ActivityEvent, 'unread' | 'isBaseline' | 'correlation'>[]
+  partial?: boolean
+  polledRepos?: string[]
+  notice?: string | null
+}
+
+export interface GitLabProjectSummary {
+  id: number
+  pathWithNamespace: string
+  name: string
+  webUrl?: string
+}
+
+export interface GitLabActionInput {
+  gitlabUrl?: string
+  gitlabProjects?: string
+  allowLocalHttp?: boolean
+  allowPrivateHttp?: boolean
+  refresh?: boolean
+}
+
+export interface GitLabTestResult {
+  ok: boolean
+  demo?: boolean
+  code?: 'missing_token' | 'url_changed' | 'invalid_url' | 'unauthorized' | 'forbidden' | 'rate_limited' | 'failed'
+  username?: string
+  message: string
+}
+
+export interface GitLabDiscoverResult {
+  ok: boolean
+  demo?: boolean
+  code?: 'missing_token' | 'url_changed' | 'invalid_url' | 'invalid_scope' | 'unauthorized' | 'forbidden' | 'rate_limited' | 'failed'
+  source?: 'membership' | 'scope'
+  projects: GitLabProjectSummary[]
+  truncated: boolean
+  fromCache?: boolean
+  message: string
 }
 
 export interface OrcaBotSummary {
@@ -339,6 +377,8 @@ declare module 'orca' {
     'delivery.markAllRead': { input?: undefined; output: AppSnapshot }
     'delivery.toggleFollow': { input: { ticketKey: string }; output: AppSnapshot }
     'delivery.updateSettings': { input: Partial<DeliverySettings>; output: SettingsUpdateResult }
+    'delivery.testGitLab': { input?: GitLabActionInput; output: GitLabTestResult }
+    'delivery.discoverGitLabProjects': { input?: GitLabActionInput; output: GitLabDiscoverResult }
     'delivery.saveSecret': { input: SecretSaveInput; output: SecretSaveResult }
     'delivery.deleteSecret': { input: { provider: ProviderId }; output: SecretSaveResult }
     'delivery.listDestinations': { input?: undefined; output: OrcaDestinations }

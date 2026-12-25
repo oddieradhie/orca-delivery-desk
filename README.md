@@ -70,7 +70,8 @@ General rules for the three new trackers:
 
 **Minimum access**
 - The **Browse projects** permission on the projects you specify only.
-- If you use a scoped API token, grant the read scope `read:jira-work`.
+- Create a **classic (unscoped) API token** at `https://id.atlassian.com/manage-profile/security/api-tokens`.
+- Scoped API tokens require Atlassian's `api.atlassian.com` gateway, which Delivery Desk does not support yet.
 
 **Example configuration (synthetic)**
 
@@ -165,8 +166,8 @@ All sources are optional and off by default. Enable only the ones you need. The 
 | Token | stored in Orca secrets (`kerjan.token`) |
 
 - Tools called: `list_tickets` and `get_ticket` (reads comments and status history). There are no write tools.
-- Minimum scope: a token with **read-only** access, according to your Kerjan policy.
-- The endpoint must be Streamable HTTP over `https://`. JSON and SSE responses are supported.
+- How to get a token: tenant menus vary, so ask your Kerjan administrator for a **read-only** MCP access token scoped to your project, then paste it in Settings and click **Save**.
+- The endpoint must be Streamable HTTP over `https://` (or opt-in HTTP options below). JSON and SSE responses are supported.
 
 ### GitLab (GitLab.com or self-managed)
 
@@ -174,11 +175,18 @@ All sources are optional and off by default. Enable only the ones you need. The 
 |---|---|
 | Enable GitLab | on |
 | GitLab base URL | `https://gitlab.com` or the address of your instance |
-| GitLab project scope | `group/api-project, group/web-app` |
+| GitLab project or group scope (optional) | `group/api-project, my-group, group:parent/subgroup, 42` |
 | Token | stored in Orca secrets (`gitlab.token`) |
 
-- Endpoints read: `GET /merge_requests`, `GET /approvals` (best-effort), and `GET /notes` (REST v4).
-- Minimum scope: **a personal or project access token with `read_api`**. Do not grant any write scope.
+- Endpoints read: `GET /user` (Test connection), `GET /projects?membership=true` (blank scope / discovery), `GET /groups/:id/projects?include_subgroups=true&with_shared=false` (group expansion), `GET /merge_requests`, `GET /approvals` (best-effort), and `GET /notes` (REST v4).
+- Scope behavior:
+  - Leave **Project or group scope** blank to poll all authenticated membership projects automatically (never the entire public instance).
+  - Use a bare group name (`my-group`) or explicit `group:parent/subgroup` for nested groups.
+  - Explicit project paths (`group/api-project`, `parent/subgroup/api-project`) and numeric project IDs (`42`) stay supported and can be mixed in comma lists.
+  - Discovery is paginated, deduplicated, cached with a 5-minute TTL, and reports explicitly if the page cap is hit (500 projects per scope). Large project sets poll in bounded rotating batches (10 projects per cycle) so no project starves and rate limits are respected.
+  - Changing the GitLab URL, scope, HTTP policy flags, or token clears the cached project list and rotation cursor immediately.
+- Settings actions: **Test connection** checks read-only access via `/api/v4/user`, and **Discover projects** shows selectable checkboxes. Applying with zero selected projects keeps the previous scope instead of silently switching to all membership projects. Neither action sends a saved token to an unsaved different host.
+- How to get a token: GitLab → **Edit profile** / **Preferences** → **Access Tokens** → **Add new token** with only the **`read_api`** scope (`https://docs.gitlab.com/user/profile/personal_access_tokens/`). Do not grant any write scope.
 
 ### Jenkins (Remote API and multibranch)
 
@@ -192,8 +200,16 @@ All sources are optional and off by default. Enable only the ones you need. The 
 | Fetch failed build log excerpts (redacted) | off by default |
 
 - Endpoint read: the Remote API `api/json` with a limited `tree`, including `lastBuild`.
+- How to get a token: Jenkins → username (top-right) → **Security** (`/me/security`) → **API Token** → **Add new Token** → **Generate** (`https://www.jenkins.io/doc/book/system-administration/authenticating-scripted-clients/`). Copy it immediately; Jenkins hashes and hides it afterward.
 - Minimum scope: an API token with **Overall/Read** and **Job/Read** only.
 - Log excerpts are opt-in. The plugin reads at most the last **64 KiB** of a log and redacts credentials before showing it.
+
+### Required fields and reusing saved tokens
+
+- In **Settings**, a visible **`* Required`** legend marks mandatory fields for **enabled** sources only, aligned with the actual validators (with accessible `aria-required` attributes).
+- Optional fields (Kerjan project scope, GitLab project/group scope, and Jenkins username) are never marked required.
+- When a token is already saved in the OS keyring, Settings shows **Token saved** and does not require reentry. Leaving the token field blank keeps the saved token when you click **Save settings** (for example when changing project scope). Saving settings never deletes or overwrites tokens; only explicit **Save** or remove actions modify them.
+- Each source card includes a collapsible **How to get a token** guide directly beneath **Credentials**.
 
 ### Security options
 

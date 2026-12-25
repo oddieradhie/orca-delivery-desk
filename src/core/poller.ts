@@ -76,6 +76,11 @@ export class PollingCoordinator {
     this.lastRawEvents = emptyByProvider()
   }
 
+  public resetProvider(provider: ProviderId): void {
+    this.lastRawTickets[provider] = []
+    this.lastRawEvents[provider] = []
+  }
+
   public seedFromPersisted(state: PersistedModeState): void {
     for (const p of PROVIDER_IDS) {
       this.lastRawEvents[p] = state.events
@@ -130,9 +135,10 @@ export class PollingCoordinator {
         const health: ProviderHealth = state.providerHealth[p]
 
         if (!runner.isEnabled(settings)) {
-          if (health.state !== 'disabled' || health.lastError !== null) {
+          if (health.state !== 'disabled' || health.lastError !== null || health.notice) {
             health.state = 'disabled'
             health.lastError = null
+            health.notice = null
             health.nextRetryAt = null
             changed = true
           }
@@ -160,16 +166,24 @@ export class PollingCoordinator {
 
         try {
           const result = await runner.fetch()
-          this.lastRawTickets[p] = result.tickets
-          this.lastRawEvents[p] = result.events
+          if (result.partial && result.polledRepos) {
+            const polled = new Set(result.polledRepos.map((r) => r.toLowerCase()))
+            const keptEvents = this.lastRawEvents[p].filter((e) => !e.repo || !polled.has(e.repo.toLowerCase()))
+            this.lastRawEvents[p] = [...result.events, ...keptEvents]
+            this.lastRawTickets[p] = result.tickets.length > 0 ? result.tickets : this.lastRawTickets[p]
+          } else {
+            this.lastRawTickets[p] = result.tickets
+            this.lastRawEvents[p] = result.events
+          }
 
           health.state = 'ok'
           health.lastSuccessAt = now
           health.nextRetryAt = null
           health.consecutiveErrors = 0
           health.lastError = null
+          health.notice = result.notice ?? null
           health.baselineDone = true
-          health.itemCount = result.events.length
+          health.itemCount = this.lastRawEvents[p].length
           if (!state.baselineDone.includes(p)) {
             state.baselineDone.push(p)
           }
