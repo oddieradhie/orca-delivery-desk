@@ -1473,4 +1473,83 @@ describe('providers (synthetic fixtures)', () => {
     assert.equal(err404.ok, false)
     assert.equal(/group:/i.test(err404.message), false)
   })
+
+  test('per-entry cache avoids repeating healthy lookups when a sibling fails, preserves Team/App casing, and formats group 403/401 messages', async () => {
+    const baseSettings = {
+      ...DEFAULT_SETTINGS,
+      gitlabEnabled: true,
+      gitlabUrl: 'https://gitlab.example.invalid',
+      gitlabProjects: 'good/app, bad/missing'
+    }
+    const cache = new GitLabProjectCache()
+    const hits: string[] = []
+    let badMissing = true
+    const mixedFetch: typeof fetch = async (url) => {
+      const u = String(url)
+      hits.push(u)
+      if (u.endsWith('/projects/good%2Fapp')) {
+        return new Response(JSON.stringify({ id: 1, path_with_namespace: 'good/app', name: 'app' }), { status: 200 })
+      }
+      if (u.includes('bad%2Fmissing')) {
+        if (badMissing) return new Response('not found', { status: 404 })
+        if (u.endsWith('/projects/bad%2Fmissing')) {
+          return new Response(JSON.stringify({ id: 2, path_with_namespace: 'bad/missing', name: 'missing' }), { status: 200 })
+        }
+      }
+      if (u.includes('/approvals')) return new Response('{}', { status: 200 })
+      if (u.includes('/notes')) return new Response('[]', { status: 200 })
+      return new Response('[]', { status: 200 })
+    }
+
+    await fetchGitLab({ settings: baseSettings, token: 'gl-per-entry', cache, fetchImpl: mixedFetch })
+    assert.equal(hits.filter((u) => u.endsWith('/projects/good%2Fapp')).length, 1)
+
+    // Second poll while bad/missing still 404: good/app MUST hit per-entry cache (0 project lookups), bad/missing retried!
+    hits.length = 0
+    await fetchGitLab({ settings: baseSettings, token: 'gl-per-entry', cache, fetchImpl: mixedFetch })
+    assert.equal(hits.filter((u) => u.endsWith('/projects/good%2Fapp')).length, 0, 'healthy entry must stay cached when sibling fails')
+    assert.equal(hits.filter((u) => u.endsWith('/projects/bad%2Fmissing')).length, 1, 'failed entry must be retried each poll')
+
+    // Third poll after recovery: bad/missing succeeds and notice clears!
+    badMissing = false
+    const rec = await fetchGitLab({ settings: baseSettings, token: 'gl-per-entry', cache, fetchImpl: mixedFetch })
+    assert.equal(rec.notice, null)
+
+    // Item 4: Saved casing Team/App preserved when API returns lowercase team/app.
+    const caseRes = await fetchGitLab({
+      settings: { ...baseSettings, gitlabProjects: 'Team/App' },
+      token: 'gl-case-tok',
+      fetchImpl: async (url) => {
+        const u = String(url)
+        if (u.endsWith('/projects/Team%2FApp')) {
+          return new Response(JSON.stringify({ id: 7, path_with_namespace: 'team/app', name: 'App' }), { status: 200 })
+        }
+        if (u.includes('/approvals')) return new Response('{}', { status: 200 })
+        if (u.includes('/notes')) return new Response('[]', { status: 200 })
+        return new Response(JSON.stringify([{ id: 1, iid: 1, title: 'Old MR', state: 'opened', target_branch: 'main', sha: 'aaa', author: { name: 'Ben' } }]), { status: 200 })
+      }
+    })
+    assert.equal(caseRes.events[0]?.repo, 'Team/App')
+    assert.equal(caseRes.events[0]?.id.startsWith('gitlab:mr:Team/App:'), true)
+    assert.deepEqual(caseRes.completedScopes, ['gitlab:team/app:mr'])
+
+    // Item 5: Group 403 says access denied (never "not found" or group: hint).
+    await assert.rejects(
+      () => fetchGitLab({
+        settings: { ...baseSettings, gitlabProjects: 'group:private-grp' },
+        token: 'gl-grp-403',
+        fetchImpl: async () => new Response('forbidden', { status: 403 })
+      }),
+      (err: unknown) => err instanceof Error && /Access denied to GitLab group "private-grp" \(HTTP 403\)/.test(err.message)
+    )
+    // Any 401 says token rejected.
+    await assert.rejects(
+      () => fetchGitLab({
+        settings: { ...baseSettings, gitlabProjects: 'group:private-grp' },
+        token: 'gl-grp-401',
+        fetchImpl: async () => new Response('unauthorized', { status: 401 })
+      }),
+      (err: unknown) => err instanceof Error && /rejected the token \(HTTP 401\)/.test(err.message)
+    )
+  })
 })

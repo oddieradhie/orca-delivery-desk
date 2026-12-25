@@ -672,7 +672,8 @@
   function captureDrawerFocus(drawer) {
     const active = document.activeElement;
     if (!drawer || !active || !drawer.contains(active)) return null;
-    const info = { selector: null, selStart: null, selEnd: null };
+    const card = active.closest('[data-provider-card]');
+    const info = { selector: null, selStart: null, selEnd: null, providerCard: card ? card.getAttribute('data-provider-card') : null };
     if (active.id) {
       info.selector = '#' + active.id;
     } else if (active.hasAttribute('data-gitlab-project')) {
@@ -708,7 +709,14 @@
     } catch {
       return;
     }
-    if (!next || typeof next.focus !== 'function' || next.disabled) return;
+    if (!next || typeof next.focus !== 'function' || next.disabled) {
+      if (info.providerCard) {
+        const card = drawer.querySelector('[data-provider-card="' + cssAttrVal(info.providerCard) + '"]');
+        const fallback = card && card.querySelector('button[data-action="check-provider"]:not([disabled]), input:not([disabled]), button:not([disabled]), select:not([disabled])');
+        if (fallback && typeof fallback.focus === 'function') fallback.focus({ preventScroll: true });
+      }
+      return;
+    }
     next.focus({ preventScroll: true });
     if (info.selStart !== null) {
       try {

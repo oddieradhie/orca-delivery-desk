@@ -2468,4 +2468,54 @@ window.orca.shell.openExternal = async function (url) {
       await page.close()
     }
   })
+
+  test('when focused Save token button becomes disabled after refresh, focus moves to a stable enabled control in the same provider card', async () => {
+    const snap = makeSnapshot({
+      settings: {
+        ...DEFAULT_SETTINGS,
+        demoMode: false,
+        gitlabEnabled: true,
+        gitlabUrl: 'https://gitlab.example.invalid',
+        gitlabProjects: 'team/original'
+      },
+      secretStatus: {
+        protection: 'os-keyring',
+        configured: { kerjan: false, gitlab: false, jenkins: false, jira: false, linear: false, github: false }
+      }
+    })
+    const page = await openPage(
+      snap,
+      `
+      window.__handlers['delivery.pollProvider'] = async function () {
+        const copy = JSON.parse(JSON.stringify(window.__snapshot));
+        copy.secretStatus.protection = 'unavailable';
+        return { ok: true, code: 'ok', message: 'Checked.', snapshot: copy };
+      };
+      `
+    )
+    try {
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="open-settings"]\'))')
+      await click(page, '[data-action="open-settings"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="save-secret"][data-provider="gitlab"]\'))')
+
+      // Focus GitLab's Save token button, then trigger incoming snapshot with protection = unavailable.
+      await page.evaluate(`(() => {
+        const btn = document.querySelector('[data-action="save-secret"][data-provider="gitlab"]');
+        btn.focus({ preventScroll: true });
+        const copy = JSON.parse(JSON.stringify(window.__snapshot));
+        copy.secretStatus.protection = 'unavailable';
+        window.__handlers['delivery.getState'] = async function () { return copy; };
+        window.__emitPlugin('delivery.state', copy);
+      })()`)
+      await waitFor(page, 'document.querySelector(\'[data-action="save-secret"][data-provider="gitlab"]\').disabled === true')
+      const inSameCard = await page.evaluate<boolean>(`(() => {
+        const a = document.activeElement;
+        const card = a && a.closest('[data-provider-card="gitlab"]');
+        return Boolean(card && a && !a.disabled);
+      })()`)
+      assert.equal(inSameCard, true, 'focus must move to an enabled control inside the same provider card')
+    } finally {
+      await page.close()
+    }
+  })
 })

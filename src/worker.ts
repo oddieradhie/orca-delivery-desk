@@ -519,7 +519,19 @@ export default function activate(orca: OrcaWorkerApi): void {
         id: 'gitlab',
         isEnabled: (s) => s.gitlabEnabled,
         isConfigured: guardConfigured('gitlab', validateGitLabConfig),
-        fetch: guardFetch('gitlab', () => fetchGitLab({ settings, token: secretCache.gitlab, cache: gitlabCache }))
+        fetch: guardFetch('gitlab', () => {
+          const known = new Set<string>()
+          for (const ev of liveState.events) {
+            if (ev.provider === 'gitlab' && ev.repo) known.add(ev.repo)
+          }
+          for (const s of liveState.baselineScopes ?? []) {
+            if (s.startsWith('gitlab:')) {
+              const lastColon = s.lastIndexOf(':')
+              if (lastColon > 'gitlab:'.length) known.add(s.slice('gitlab:'.length, lastColon))
+            }
+          }
+          return fetchGitLab({ settings, token: secretCache.gitlab, cache: gitlabCache, knownRepos: Array.from(known) })
+        })
       },
       jenkins: {
         id: 'jenkins',
@@ -1290,17 +1302,23 @@ export default function activate(orca: OrcaWorkerApi): void {
         return { ok: false, message: 'GitHub repo scope contains an entry that is not in owner/repo format.', snapshot: buildSnapshot() }
       }
 
-      const writtenKeys: Array<[string, unknown]> = []
+      const changedEntries = (Object.entries(next) as Array<[keyof DeliverySettings, unknown]>).filter(
+        ([k, v]) => v !== prevSettings[k]
+      )
+      const writtenKeys: Array<[keyof DeliverySettings, unknown]> = []
       let writeError: { key: string; reason: string } | null = null
       settingsWriteDepth += 1
       try {
-        for (const [key, value] of Object.entries(next)) {
+        for (const [key, value] of changedEntries) {
           try {
-            await orca.settings.set(key, toJsonSafe(value))
+            await orca.settings.set(
+              key,
+              toJsonSafe(value) as Parameters<typeof orca.settings.set>[1]
+            )
             writtenKeys.push([key, value])
           } catch (err) {
             writeError = { key, reason: sanitizeErrorMessage(err) }
-            // Roll back previously written keys from this batch while onDidChange is held.
+            // Roll back only keys written by this batch while onDidChange is held.
             for (const [prevKey] of writtenKeys.reverse()) {
               try {
                 await orca.settings.set(

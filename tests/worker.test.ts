@@ -3561,7 +3561,7 @@ describe('worker integration', () => {
       // 1c. Genuine outside change made during updateSettings must still be picked up afterwards!
       let injectedExternal = false
       writeHook = (k) => {
-        if (!injectedExternal && k === 'kerjanEnabled') {
+        if (!injectedExternal && k === 'demoMode') {
           injectedExternal = true
           liveSettings.pollIntervalSec = 180
           for (const fn of listeners) fn()
@@ -3612,6 +3612,218 @@ describe('worker integration', () => {
       assert.equal(mw.data().settings.pollIntervalSec, 180)
     } finally {
       await mw.deactivate()
+    }
+  })
+
+  test('updateSettings writes only changed keys (outside edit sorting after written key, in-flight outside event, and refused save)', async () => {
+    const liveSettings: Record<string, unknown> = {
+      demoMode: false,
+      pollIntervalSec: 60,
+      kerjanProject: 'OLD',
+      gitlabEnabled: true,
+      gitlabUrl: 'https://gitlab.example.invalid',
+      gitlabProjects: 'good/app'
+    }
+    const listeners: Array<() => void> = []
+    const handlers = new Map<string, (input: unknown, ctx: unknown) => unknown>()
+    const savedStorage: Record<string, unknown> = {}
+    const written: string[] = []
+    let writeHook: ((key: string, val: unknown) => Promise<void> | void) | null = null
+    let holdGet!: () => void
+    let holdNextGet = false
+
+    await workerModule.default({
+      api: { major: 1, minor: 10 },
+      host: {
+        has: () => true,
+        call: async (method: string, params?: unknown) => {
+          const p = (params ?? {}) as Record<string, unknown>
+          if (method === 'secrets.protection') return { status: 'os-keyring' }
+          if (method === 'secrets.get') return { value: p.key === 'gitlab.token' ? 'gl-tok' : null }
+          if (method === 'storage.get') return { value: savedStorage[String(p.key)] ?? null }
+          if (method === 'storage.set') { savedStorage[String(p.key)] = p.value; return { ok: true } }
+          if (method === 'settings.get') {
+            if (holdNextGet) {
+              holdNextGet = false
+              await new Promise<void>((r) => { holdGet = r })
+            }
+            return { settings: { ...liveSettings } }
+          }
+          if (method === 'settings.set') {
+            written.push(String(p.key))
+            if (writeHook) await writeHook(String(p.key), p.value)
+            liveSettings[String(p.key)] = p.value
+            for (const fn of listeners) fn()
+            return { ok: true }
+          }
+          return { ok: true }
+        }
+      },
+      grantedCapabilities: ['storage:own', 'secrets:own', 'settings:own', 'workspace:read', 'agent:launch', 'notifications:show'],
+      log: () => {},
+      commands: { register: () => ({ dispose: () => {} }) },
+      events: { on: () => ({ dispose: () => {} }) },
+      hooks: { on: () => ({ dispose: () => {} }) },
+      panels: {
+        handle: (name: string, fn: (input: unknown, ctx: unknown) => unknown) => { handlers.set(name, fn); return { dispose: () => {} } },
+        post: () => {}
+      },
+      storage: {
+        get: async (k: string) => savedStorage[k] ?? null,
+        set: async (k: string, v: unknown) => { savedStorage[k] = v },
+        delete: async (k: string) => { delete savedStorage[k] },
+        keys: async () => Object.keys(savedStorage),
+        onDidChange: () => ({ dispose: () => {} })
+      },
+      settings: {
+        get: async () => {
+          if (holdNextGet) {
+            holdNextGet = false
+            await new Promise<void>((r) => { holdGet = r })
+          }
+          return { ...liveSettings }
+        },
+        set: async (k: string, v: unknown) => {
+          written.push(k)
+          if (writeHook) await writeHook(k, v)
+          liveSettings[k] = v
+          for (const fn of listeners) fn()
+        },
+        onDidChange: (fn: () => void) => { listeners.push(fn); return { dispose: () => {} } }
+      },
+      secrets: {
+        get: async (k: string) => (k === 'gitlab.token' ? 'gl-tok' : null),
+        set: async () => {},
+        delete: async () => {}
+      }
+    } as unknown as Parameters<typeof workerModule.default>[0])
+
+    try {
+      const req = <T,>(name: string, input?: unknown) =>
+        handlers.get(name)!(input, { panel: { id: 'inbox' }, signal: new AbortController().signal }) as Promise<T>
+
+      // 1a. Outside change to linearTeams (sorts after kerjanProject) during save must NOT be overwritten.
+      written.length = 0
+      writeHook = (k) => {
+        if (k === 'kerjanProject') {
+          liveSettings.linearTeams = 'OUTSIDE'
+          for (const fn of listeners) fn()
+        }
+      }
+      const r1 = await req<SettingsUpdateResult>('delivery.updateSettings', { kerjanProject: 'NEW' })
+      writeHook = null
+      assert.equal(r1.ok, true)
+      assert.deepEqual(written, ['kerjanProject'], 'only changed keys must be written')
+      assert.equal(liveSettings.linearTeams, 'OUTSIDE', 'outside key must not be overwritten')
+      await new Promise((r) => setTimeout(r, 15))
+      assert.equal((await req<AppSnapshot>('delivery.getState')).settings.linearTeams, 'OUTSIDE')
+
+      // 1b. Outside event already in flight when save starts is picked up cleanly after save.
+      holdNextGet = true
+      liveSettings.jenkinsUsername = 'inflight-user'
+      for (const fn of listeners) fn()
+      await new Promise((r) => setTimeout(r, 5))
+      const r2 = await req<SettingsUpdateResult>('delivery.updateSettings', { kerjanProject: 'NEW2' })
+      holdGet()
+      await new Promise((r) => setTimeout(r, 15))
+      assert.equal(r2.ok, true)
+      assert.equal((await req<AppSnapshot>('delivery.getState')).settings.jenkinsUsername, 'inflight-user')
+
+      // 1c. Refused save writes only changed keys, rolls back only written keys, keeps outside edit.
+      written.length = 0
+      writeHook = (k, v) => {
+        if (k === 'kerjanProject') {
+          liveSettings.linearTeams = 'REFUSED_OUTSIDE'
+          for (const fn of listeners) fn()
+        }
+        if (k === 'gitlabProjects' && typeof v === 'string' && v.length > 10_000) {
+          throw new Error('gitlabProjects too long')
+        }
+      }
+      const longScope = Array.from({ length: 500 }, (_, i) => `group-name/project-service-${i}`).join(', ')
+      const r3 = await req<SettingsUpdateResult>('delivery.updateSettings', { kerjanProject: 'ROLLBACK', gitlabProjects: longScope })
+      writeHook = null
+      assert.equal(r3.ok, false)
+      assert.equal(liveSettings.kerjanProject, 'NEW2', 'written key rolled back')
+      assert.equal(liveSettings.linearTeams, 'REFUSED_OUTSIDE', 'outside edit preserved on refused save')
+      await new Promise((r) => setTimeout(r, 15))
+      assert.equal((await req<AppSnapshot>('delivery.getState')).settings.linearTeams, 'REFUSED_OUTSIDE')
+    } finally {
+      if (workerModule.deactivate) await workerModule.deactivate()
+    }
+  })
+
+  test('GitLab project or group 403/404 after restart keeps inbox events, unread count, and baseline until recovery', async () => {
+    const origFetch = globalThis.fetch
+    let grpFail = false
+    let mrSeq = 1
+    globalThis.fetch = (async (url) => {
+      const u = String(url)
+      if (u.endsWith('/projects/parent%2Fgrp')) return new Response('not found', { status: 404 })
+      if (u.includes('/groups/parent%2Fgrp/projects')) {
+        if (grpFail) return new Response('forbidden', { status: 403 })
+        return new Response(JSON.stringify([{ id: 10, path_with_namespace: 'parent/grp/svc', name: 'svc' }]), { status: 200 })
+      }
+      if (u.endsWith('/projects/good%2Fapp')) {
+        return new Response(JSON.stringify({ id: 1, path_with_namespace: 'good/app', name: 'app' }), { status: 200 })
+      }
+      if (u.includes('/approvals')) return new Response('{}', { status: 200 })
+      if (u.includes('/notes')) return new Response('[]', { status: 200 })
+      if (u.includes('parent%2Fgrp%2Fsvc')) {
+        return new Response(JSON.stringify([{ id: mrSeq, iid: mrSeq, title: `MR ${mrSeq}`, state: 'opened', target_branch: 'main', sha: `s${mrSeq}`, author: { name: 'Ben' } }]), { status: 200 })
+      }
+      return new Response('[]', { status: 200 })
+    }) as typeof fetch
+
+    const w1 = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: {
+        demoMode: false,
+        gitlabEnabled: true,
+        gitlabUrl: 'https://gitlab.example.invalid',
+        gitlabProjects: 'good/app, parent/grp'
+      },
+      secrets: { 'gitlab.token': 'gl-outage-tok' }
+    })
+    let savedStorage: Record<string, unknown>
+    let savedSettings: Record<string, unknown>
+    let savedSecrets: Record<string, string>
+    try {
+      await w1.request<AppSnapshot>('delivery.pollNow')
+      mrSeq = 2
+      const withUnread = await w1.request<AppSnapshot>('delivery.pollNow')
+      assert.equal(withUnread.unreadCount, 1, 'new MR on member project is unread before outage')
+      const data = w1.data()
+      savedStorage = data.storage
+      savedSettings = data.settings
+      savedSecrets = data.secrets
+    } finally {
+      await w1.deactivate()
+    }
+
+    // Restart while parent/grp answers 403 -> events, unread count, and baseline MUST be preserved!
+    grpFail = true
+    const w2 = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      storage: savedStorage,
+      settings: savedSettings,
+      secrets: savedSecrets
+    })
+    try {
+      const duringOutage = await w2.request<AppSnapshot>('delivery.pollNow')
+      assert.equal(duringOutage.unreadCount, 1, 'unread count must stay unchanged during group outage after restart')
+      assert.equal(duringOutage.events.some((e) => e.repo === 'parent/grp/svc' && e.mrIid === 2 && e.unread), true)
+      assert.match(duringOutage.providers.gitlab.notice ?? '', /Access denied to GitLab group "parent\/grp"/)
+
+      // Recover with a new MR #3 -> ONLY MR #3 notifies (no flood of MR #1 or MR #2).
+      grpFail = false
+      mrSeq = 3
+      const afterRec = await w2.request<AppSnapshot>('delivery.pollNow')
+      assert.equal(afterRec.events.filter((e) => e.repo === 'parent/grp/svc' && e.mrIid === 3 && e.unread).length, 1)
+      assert.equal(afterRec.events.some((e) => e.repo === 'parent/grp/svc' && e.mrIid === 1 && e.unread), false)
+    } finally {
+      await w2.deactivate()
+      globalThis.fetch = origFetch
     }
   })
 })
