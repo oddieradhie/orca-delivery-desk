@@ -81,8 +81,16 @@ interface GitLabApprovals {
   approved_by?: Array<{ user?: { name?: string; username?: string } }>
 }
 
-function gitLabProjectAccessMessage(ref: string): string {
-  return `GitLab project "${ref}" was not found or the token cannot access it. If it is a group, use group:${ref}.`
+function gitLabProjectAccessMessage(ref: string, status?: number): string {
+  const isNumeric = /^\d+$/.test(ref)
+  if (status === 401 || status === 403) {
+    return isNumeric
+      ? `Access denied to GitLab project ID "${ref}" (HTTP ${status}). Check that the token has the read_api scope and access to this project.`
+      : `Access denied to GitLab project "${ref}" (HTTP ${status}). Check that the token has the read_api scope and access to this project.`
+  }
+  return isNumeric
+    ? `GitLab project ID "${ref}" was not found or the token cannot access it.`
+    : `No GitLab project or group "${ref}" was found or the token cannot access it.`
 }
 
 function gitLabGroupAccessMessage(ref: string): string {
@@ -485,7 +493,7 @@ async function resolveProjects(options: {
   refresh?: boolean
   verifyProjects?: boolean
   now: number
-}): Promise<{ projects: GitLabProjectSummary[]; truncated: boolean; source: 'membership' | 'scope'; fromCache: boolean; scopeKey: string; notices: string[]; cacheGen?: number; implicitPathRefs: Set<string> }> {
+}): Promise<{ projects: GitLabProjectSummary[]; truncated: boolean; source: 'membership' | 'scope'; fromCache: boolean; scopeKey: string; notices: string[]; failedRepos: string[]; cacheGen?: number; implicitPathRefs: Set<string> }> {
   const parsedScope = parseGitLabScope(options.scopeRaw)
   if (!parsedScope.ok) {
     throw new Error(parsedScope.error)
@@ -508,6 +516,7 @@ async function resolveProjects(options: {
         scopeKey: cached.effectiveScopeKey ?? parsedScope.normalizedKey,
         notices: cached.notices ?? [],
         cacheGen: options.cache.currentGeneration(),
+        failedRepos: [],
         implicitPathRefs
       }
     }
@@ -521,6 +530,7 @@ async function resolveProjects(options: {
 
   const collected: GitLabProjectSummary[] = []
   const notices: string[] = []
+  const failedRepos: string[] = []
   const effectiveEntries: GitLabScopeEntry[] = []
   let truncated = false
 
@@ -607,10 +617,12 @@ async function resolveProjects(options: {
             } catch (projErr) {
               if (isNotFoundError(projErr)) {
                 notices.push(gitLabPathNotFoundMessage(entry.ref))
+                failedRepos.push(entry.ref)
                 continue
               }
               if (isAccessError(projErr)) {
-                notices.push(gitLabProjectAccessMessage(entry.ref))
+                notices.push(gitLabProjectAccessMessage(entry.ref, projErr.status))
+                failedRepos.push(entry.ref)
                 continue
               }
               throw projErr
@@ -659,16 +671,19 @@ async function resolveProjects(options: {
             } catch (grpErr) {
               if (isNotFoundError(grpErr)) {
                 notices.push(gitLabPathNotFoundMessage(entry.ref))
+                failedRepos.push(entry.ref)
                 continue
               }
               if (isAccessError(grpErr)) {
                 notices.push(gitLabGroupAccessMessage(entry.ref))
+                failedRepos.push(entry.ref)
                 continue
               }
               throw grpErr
             }
           } else if (isAccessError(projErr)) {
-            notices.push(gitLabProjectAccessMessage(entry.ref))
+            notices.push(gitLabProjectAccessMessage(entry.ref, projErr.status))
+            failedRepos.push(entry.ref)
             continue
           } else {
             throw projErr
@@ -692,7 +707,7 @@ async function resolveProjects(options: {
   if (unique.length === 0 && notices.length > 0) {
     throw new Error(notices.join(' '))
   }
-  if (options.cache && options.cache.currentGeneration() === startCacheGen) {
+  if (failedRepos.length === 0 && options.cache && options.cache.currentGeneration() === startCacheGen) {
     options.cache.set(
       options.baseUrl,
       options.token,
@@ -710,7 +725,7 @@ async function resolveProjects(options: {
       )
     }
   }
-  return { projects: unique, truncated, source, fromCache: false, scopeKey: effectiveScopeKey, notices, cacheGen: startCacheGen, implicitPathRefs }
+  return { projects: unique, truncated, source, fromCache: false, scopeKey: effectiveScopeKey, notices, failedRepos, cacheGen: startCacheGen, implicitPathRefs }
 }
 
 function classifyGitLabError(err: unknown, extraSecrets: readonly string[]): {
@@ -733,7 +748,7 @@ function classifyGitLabError(err: unknown, extraSecrets: readonly string[]): {
     if (err.status === 404) {
       return {
         code: 'failed',
-        message: 'GitLab returned HTTP 404. Check the base URL, project/group path, and token access (if it is a group, use group:<path>).'
+        message: 'GitLab returned HTTP 404. Check the base URL, project or group path, and token access.'
       }
     }
     if (err.status === 429) {
@@ -892,6 +907,7 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
     fetchImpl: options.fetchImpl,
     maxDiscoveryPages: options.maxDiscoveryPages ?? DEFAULT_DISCOVERY_MAX_PAGES,
     cache: options.cache,
+    verifyProjects: true,
     now
   })
 
@@ -908,6 +924,15 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
   let expandedTruncated = resolved.truncated
   let queue: GitLabProjectSummary[] = [...selectedProjects]
   const seenQueueRefs = new Set<string>(queue.map((p) => p.pathWithNamespace.toLowerCase()))
+  const resolvedEntryKinds = new Map<string, GitLabScopeEntry['kind']>()
+  for (const part of effectiveScopeKey.split(',')) {
+    const colon = part.indexOf(':')
+    if (colon > 0) {
+      const k = part.slice(0, colon)
+      const r = part.slice(colon + 1)
+      if (k === 'group' || k === 'project') resolvedEntryKinds.set(r, k)
+    }
+  }
 
   const notices: string[] = [...resolved.notices]
   if (partial) {
@@ -921,7 +946,8 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
   const polledRepos: string[] = []
   const succeededRepos: string[] = []
   const completedScopes: string[] = []
-  const failedFeatures: Array<{ repo: string; kinds: ActivityEvent['kind'][] }> = []
+  const failedFeatures: Array<{ repo: string; kinds: ActivityEvent['kind'][] }> =
+    resolved.failedRepos.map((repo) => ({ repo, kinds: ['mr', 'note'] }))
   const failedProjectNotices: string[] = []
   let accessFailures = 0
   let totalProjectsPolled = 0
@@ -973,11 +999,11 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
             ...grp.projects
           ])
           scopeListUpdated = true
-          const updatedEntries = parsedScope.entries.map((e) =>
-            e.kind === 'project' && e.ref.toLowerCase() === lowerRef
-              ? ({ kind: 'group', ref: e.ref } as GitLabScopeEntry)
-              : e
-          )
+          resolvedEntryKinds.set(lowerRef, 'group')
+          const updatedEntries = parsedScope.entries.map((e) => {
+            const k = resolvedEntryKinds.get(e.ref.toLowerCase()) ?? e.kind
+            return { kind: k, ref: e.ref } as GitLabScopeEntry
+          })
           effectiveScopeKey = buildEffectiveScopeKey(updatedEntries)
           const idxInActive = activeRepos.findIndex((r) => r.toLowerCase() === lowerRef)
           if (idxInActive >= 0) activeRepos.splice(idxInActive, 1)
@@ -1017,7 +1043,7 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
       if (isAccessError(err)) {
         accessFailures += 1
         polledRepos.push(projectRef)
-        const msg = gitLabProjectAccessMessage(projectRef)
+        const msg = gitLabProjectAccessMessage(projectRef, err.status)
         failedProjectNotices.push(msg)
         notices.push(msg)
         failedFeatures.push({ repo: projectRef, kinds: ['mr', 'note'] })

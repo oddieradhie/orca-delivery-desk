@@ -1241,7 +1241,8 @@ describe('providers (synthetic fixtures)', () => {
       fetchImpl: async () => new Response('{"message":"404 Not Found"}', { status: 404 })
     })
     assert.equal(test404.ok, false)
-    assert.match(test404.message, /HTTP 404.*group:<path>/)
+    assert.match(test404.message, /HTTP 404.*project or group path/)
+    assert.equal(test404.message.includes('group:'), false)
     assert.equal(test404.message.includes('{"message"'), false)
   })
 
@@ -1285,7 +1286,7 @@ describe('providers (synthetic fixtures)', () => {
     const nestedFetch: typeof fetch = async (url) => {
       const u = String(url)
       calls.push(u)
-      if (u.includes('/projects/parent%2Fsubgroup/merge_requests')) {
+      if (u.endsWith('/projects/parent%2Fsubgroup')) {
         return new Response('{"message":"404 Project Not Found"}', { status: 404 })
       }
       if (u.includes('/groups/parent%2Fsubgroup/projects')) {
@@ -1299,12 +1300,12 @@ describe('providers (synthetic fixtures)', () => {
     assert.deepEqual([...(r1.activeRepos ?? [])].sort(), ['parent/subgroup/api', 'parent/subgroup/web'])
     assert.deepEqual([...(r1.completedScopes ?? [])].sort(), ['gitlab:parent/subgroup/api:mr', 'gitlab:parent/subgroup/web:mr'])
     assert.equal(r1.baselineComplete, true)
-    assert.equal(calls.filter((u) => u.includes('/projects/parent%2Fsubgroup/merge_requests')).length, 1)
+    assert.equal(calls.filter((u) => u.endsWith('/projects/parent%2Fsubgroup')).length, 1)
 
     // Second poll: MUST use cache and NOT repeat failing project lookup!
     calls.length = 0
     await fetchGitLab({ settings: baseSettings, token: 'gl-tok-grp', cache, fetchImpl: nestedFetch })
-    assert.equal(calls.some((u) => u.includes('/projects/parent%2Fsubgroup/merge_requests')), false, 'second poll must use cached group resolution')
+    assert.equal(calls.some((u) => u.endsWith('/projects/parent%2Fsubgroup')), false, 'second poll must use cached group resolution')
 
     // Explicit group:parent/subgroup shares the EXACT same baseline state!
     assert.equal(cache.isBaselineComplete('https://gitlab.example.invalid', 'gl-tok-grp', 'group:parent/subgroup', r1.activeRepos ?? []), true)
@@ -1312,7 +1313,7 @@ describe('providers (synthetic fixtures)', () => {
     // Token change clears cache -> retries project lookup.
     calls.length = 0
     await fetchGitLab({ settings: baseSettings, token: 'gl-tok-grp-NEW', cache, fetchImpl: nestedFetch })
-    assert.equal(calls.some((u) => u.includes('/projects/parent%2Fsubgroup/merge_requests')), true, 'token change must clear resolution cache')
+    assert.equal(calls.some((u) => u.endsWith('/projects/parent%2Fsubgroup')), true, 'token change must clear resolution cache')
 
     // Cached group returning 404 later re-resolves as project in discoverGitLabProjects!
     const reResolveCache = new GitLabProjectCache()
@@ -1370,5 +1371,106 @@ describe('providers (synthetic fixtures)', () => {
       )
       assert.equal(seen.some((u) => u.includes('/groups/')), false, `${tc.label} must NOT call /groups/`)
     }
+  })
+
+  test('implicit 12-project group rotates identically to group:, preserves multiple implicit groups in key, and omits group: hint on numeric ID and 403', async () => {
+    const baseSettings = {
+      ...DEFAULT_SETTINGS,
+      gitlabEnabled: true,
+      gitlabUrl: 'https://gitlab.example.invalid',
+      gitlabProjects: 'parent/big-grp'
+    }
+    const twelve = Array.from({ length: 12 }, (_, i) => ({
+      id: i + 1,
+      path_with_namespace: `parent/big-grp/p${i}`,
+      name: `p${i}`
+    }))
+    const makeFetch = (): typeof fetch => async (url) => {
+      const u = String(url)
+      if (u.endsWith('/projects/parent%2Fbig-grp')) return new Response('not found', { status: 404 })
+      if (u.includes('/groups/parent%2Fbig-grp/projects')) return new Response(JSON.stringify(twelve), { status: 200 })
+      if (u.includes('/approvals')) return new Response('{}', { status: 200 })
+      if (u.includes('/notes')) return new Response('[]', { status: 200 })
+      return new Response('[]', { status: 200 })
+    }
+
+    const runThree = async (scope: string) => {
+      const c = new GitLabProjectCache()
+      const seq: string[][] = []
+      const notices: Array<string | null | undefined> = []
+      for (let i = 0; i < 3; i += 1) {
+        const res = await fetchGitLab({
+          settings: { ...baseSettings, gitlabProjects: scope },
+          token: 'gl-rot-tok',
+          cache: c,
+          maxProjectsPerCycle: 10,
+          fetchImpl: makeFetch()
+        })
+        seq.push(res.polledRepos ?? [])
+        notices.push(res.notice)
+      }
+      return { seq, notices }
+    }
+
+    const implicit = await runThree('parent/big-grp')
+    const explicit = await runThree('group:parent/big-grp')
+    assert.deepEqual(implicit.seq, explicit.seq, 'implicit and explicit group forms must rotate identically across 3 polls')
+    assert.deepEqual(implicit.seq[1].slice(0, 2), ['parent/big-grp/p10', 'parent/big-grp/p11'])
+    assert.match(implicit.notices[0] ?? '', /Polling 10 of 12 GitLab projects per cycle/)
+
+    // Item 4: Two implicit groups (alpha/grp, beta/grp) both resolve to group: in effective key.
+    const multiCache = new GitLabProjectCache()
+    const multiFetch: typeof fetch = async (url) => {
+      const u = String(url)
+      if (u.endsWith('/projects/alpha%2Fgrp') || u.endsWith('/projects/beta%2Fgrp')) return new Response('not found', { status: 404 })
+      if (u.includes('/groups/alpha%2Fgrp/projects')) return new Response(JSON.stringify([{ id: 1, path_with_namespace: 'alpha/grp/a1', name: 'a1' }]), { status: 200 })
+      if (u.includes('/groups/beta%2Fgrp/projects')) return new Response(JSON.stringify([{ id: 2, path_with_namespace: 'beta/grp/b1', name: 'b1' }]), { status: 200 })
+      if (u.includes('/approvals')) return new Response('{}', { status: 200 })
+      if (u.includes('/notes')) return new Response('[]', { status: 200 })
+      return new Response('[]', { status: 200 })
+    }
+    const multiRes = await fetchGitLab({
+      settings: { ...baseSettings, gitlabProjects: 'alpha/grp, beta/grp' },
+      token: 'gl-multi-tok',
+      cache: multiCache,
+      fetchImpl: multiFetch
+    })
+    assert.equal(multiRes.baselineComplete, true)
+    assert.equal(
+      multiCache.isBaselineComplete('https://gitlab.example.invalid', 'gl-multi-tok', 'group:alpha/grp,group:beta/grp', ['alpha/grp/a1', 'beta/grp/b1']),
+      true,
+      'both implicit groups must use group: in the shared effective key'
+    )
+
+    // Item 6: Numeric ID 404 and path 403 must NOT suggest group:<ref>.
+    await assert.rejects(
+      () => fetchGitLab({
+        settings: { ...baseSettings, gitlabProjects: '42' },
+        token: 'gl-num-404',
+        fetchImpl: async () => new Response('not found', { status: 404 })
+      }),
+      (err: unknown) =>
+        err instanceof Error &&
+        /project ID "42"/i.test(err.message) &&
+        !/group:/i.test(err.message)
+    )
+    await assert.rejects(
+      () => fetchGitLab({
+        settings: { ...baseSettings, gitlabProjects: 'team/private' },
+        token: 'gl-path-403',
+        fetchImpl: async () => new Response('forbidden', { status: 403 })
+      }),
+      (err: unknown) =>
+        err instanceof Error &&
+        /access denied/i.test(err.message) &&
+        !/group:/i.test(err.message)
+    )
+    const err404 = await testGitLabConnection({
+      settings: baseSettings,
+      token: 'gl-test-404',
+      fetchImpl: async () => new Response('not found', { status: 404 })
+    })
+    assert.equal(err404.ok, false)
+    assert.equal(/group:/i.test(err404.message), false)
   })
 })

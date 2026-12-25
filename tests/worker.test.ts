@@ -3446,4 +3446,172 @@ describe('worker integration', () => {
     void prot
     void throwOnRead
   })
+
+  test('updateSettings holds onDidChange across write/rollback (demo switch, refused save, external edit, overlapping saves) and mockWorker enforces manifest setting rules', async () => {
+    const origFetch = globalThis.fetch
+    let glSeq = 1
+    globalThis.fetch = (async (url) => {
+      const u = String(url)
+      if (u.includes('/approvals')) return new Response('{}', { status: 200 })
+      if (u.includes('/notes')) return new Response('[]', { status: 200 })
+      return new Response(JSON.stringify([{ id: glSeq, iid: glSeq, title: `MR ${glSeq}`, state: 'opened', target_branch: 'main', sha: `sha${glSeq}`, author: { name: 'Ben' } }]), { status: 200 })
+    }) as typeof fetch
+
+    const liveSettings: Record<string, unknown> = {
+      demoMode: false,
+      pollIntervalSec: 60,
+      gitlabEnabled: true,
+      gitlabUrl: 'https://gitlab.example.invalid',
+      gitlabProjects: 'good/app'
+    }
+    const listeners: Array<() => void> = []
+    const handlers = new Map<string, (input: unknown, ctx: unknown) => unknown>()
+    const savedStorage: Record<string, unknown> = {}
+    let writeHook: ((key: string, val: unknown) => Promise<void> | void) | null = null
+
+    await workerModule.default({
+      api: { major: 1, minor: 10 },
+      host: {
+        has: () => true,
+        call: async (method: string, params?: unknown) => {
+          const p = (params ?? {}) as Record<string, unknown>
+          if (method === 'secrets.protection') return { status: 'os-keyring' }
+          if (method === 'secrets.get') return { value: p.key === 'gitlab.token' ? 'gl-tok' : null }
+          if (method === 'storage.get') return { value: savedStorage[String(p.key)] ?? null }
+          if (method === 'storage.set') { savedStorage[String(p.key)] = p.value; return { ok: true } }
+          if (method === 'settings.get') return { settings: { ...liveSettings } }
+          if (method === 'settings.set') {
+            if (writeHook) await writeHook(String(p.key), p.value)
+            liveSettings[String(p.key)] = p.value
+            for (const fn of listeners) fn()
+            return { ok: true }
+          }
+          return { ok: true }
+        }
+      },
+      grantedCapabilities: ['storage:own', 'secrets:own', 'settings:own', 'workspace:read', 'agent:launch', 'notifications:show'],
+      log: () => {},
+      commands: { register: () => ({ dispose: () => {} }) },
+      events: { on: () => ({ dispose: () => {} }) },
+      hooks: { on: () => ({ dispose: () => {} }) },
+      panels: {
+        handle: (name: string, fn: (input: unknown, ctx: unknown) => unknown) => { handlers.set(name, fn); return { dispose: () => {} } },
+        post: () => {}
+      },
+      storage: {
+        get: async (k: string) => savedStorage[k] ?? null,
+        set: async (k: string, v: unknown) => { savedStorage[k] = v },
+        delete: async (k: string) => { delete savedStorage[k] },
+        keys: async () => Object.keys(savedStorage),
+        onDidChange: () => ({ dispose: () => {} })
+      },
+      settings: {
+        get: async () => ({ ...liveSettings }),
+        set: async (k: string, v: unknown) => {
+          if (writeHook) await writeHook(k, v)
+          liveSettings[k] = v
+          for (const fn of listeners) fn()
+        },
+        onDidChange: (fn: () => void) => { listeners.push(fn); return { dispose: () => {} } }
+      },
+      secrets: {
+        get: async (k: string) => (k === 'gitlab.token' ? 'gl-tok' : null),
+        set: async () => {},
+        delete: async () => {}
+      }
+    } as unknown as Parameters<typeof workerModule.default>[0])
+
+    try {
+      const req = <T,>(name: string, input?: unknown) =>
+        handlers.get(name)!(input, { panel: { id: 'inbox' }, signal: new AbortController().signal }) as Promise<T>
+
+      // Baseline + live notification in recentNotifications.
+      await req<AppSnapshot>('delivery.pollNow')
+      glSeq = 2
+      const afterLive = await req<AppSnapshot>('delivery.pollNow')
+      assert.equal(afterLive.providers.gitlab.state, 'ok')
+      const savedLastSuccess = afterLive.providers.gitlab.lastSuccessAt
+      assert.ok(savedLastSuccess)
+      assert.ok(afterLive.recentNotifications.length > 0, 'live mode has recentNotifications')
+
+      // 1a. Refused save (new gitlabUrl + 11,000-char gitlabProjects) must NOT reset GitLab health or lastSuccessAt!
+      const longScope = Array.from({ length: 500 }, (_, i) => `group-name/project-service-${i}`).join(', ')
+      assert.ok(longScope.length > 10_000)
+      writeHook = (k, v) => {
+        if (k === 'gitlabProjects' && typeof v === 'string' && v.length > 10_000) {
+          throw new Error('gitlabProjects must be at most 10000 characters')
+        }
+      }
+      const refused = await req<SettingsUpdateResult>('delivery.updateSettings', {
+        gitlabUrl: 'https://gitlab-other.example.invalid',
+        gitlabProjects: longScope
+      })
+      writeHook = null
+      assert.equal(refused.ok, false)
+      assert.equal(refused.snapshot.providers.gitlab.state, 'ok', 'refused save must NOT reset GitLab state')
+      assert.equal(refused.snapshot.providers.gitlab.lastSuccessAt, savedLastSuccess, 'refused save must NOT clear lastSuccessAt')
+      assert.equal(liveSettings.gitlabUrl, 'https://gitlab.example.invalid')
+
+      // 1b. Switching to demoMode must NOT leave live recentNotifications in the demo snapshot!
+      const toDemo = await req<SettingsUpdateResult>('delivery.updateSettings', { demoMode: true })
+      assert.equal(toDemo.ok, true)
+      assert.equal(toDemo.snapshot.mode, 'demo')
+      assert.equal(toDemo.snapshot.recentNotifications.length, 0, 'demo snapshot must NOT inherit live recentNotifications')
+
+      // 1c. Genuine outside change made during updateSettings must still be picked up afterwards!
+      let injectedExternal = false
+      writeHook = (k) => {
+        if (!injectedExternal && k === 'kerjanEnabled') {
+          injectedExternal = true
+          liveSettings.pollIntervalSec = 180
+          for (const fn of listeners) fn()
+        }
+      }
+      await req<SettingsUpdateResult>('delivery.updateSettings', { demoMode: false })
+      writeHook = null
+      await new Promise((r) => setTimeout(r, 20))
+      const afterExt = await req<AppSnapshot>('delivery.getState')
+      assert.equal(afterExt.settings.pollIntervalSec, 180, 'genuine external change during save must be applied afterwards')
+
+      // 1d. Two overlapping updateSettings calls must serialize cleanly without mixing!
+      let releaseFirst!: () => void
+      let firstHeld = false
+      writeHook = async (k) => {
+        if (!firstHeld && k === 'kerjanProject') {
+          firstHeld = true
+          await new Promise<void>((r) => { releaseFirst = r })
+        }
+      }
+      const p1 = req<SettingsUpdateResult>('delivery.updateSettings', { kerjanProject: 'ONE' })
+      await new Promise((r) => setTimeout(r, 10))
+      const p2 = req<SettingsUpdateResult>('delivery.updateSettings', { linearTeams: 'ENG' })
+      await new Promise((r) => setTimeout(r, 10))
+      releaseFirst()
+      const [r1, r2] = await Promise.all([p1, p2])
+      writeHook = null
+      assert.equal(r1.ok, true)
+      assert.equal(r2.ok, true)
+      assert.equal(r2.snapshot.settings.kerjanProject, 'ONE')
+      assert.equal(r2.snapshot.settings.linearTeams, 'ENG')
+    } finally {
+      if (workerModule.deactivate) await workerModule.deactivate()
+      globalThis.fetch = origFetch
+    }
+
+    // Item 5: mockWorker settings.set enforces manifest declared keys, type, enum, and maxLength.
+    let capturedOrca!: Parameters<typeof workerModule.default>[0]
+    const mw = await mountTestWorker({
+      default: (o) => { capturedOrca = o }
+    })
+    try {
+      await assert.rejects(() => capturedOrca.settings.set('undeclaredKey', 'x'), /declares no setting/)
+      await assert.rejects(() => capturedOrca.settings.set('pollIntervalSec', '60' as unknown as number), /must be a integer/)
+      await assert.rejects(() => capturedOrca.settings.set('pollIntervalSec', 45), /must be one of/)
+      await assert.rejects(() => capturedOrca.settings.set('gitlabProjects', 'a'.repeat(10_001)), /at most 10000 characters/)
+      await capturedOrca.settings.set('pollIntervalSec', 180)
+      assert.equal(mw.data().settings.pollIntervalSec, 180)
+    } finally {
+      await mw.deactivate()
+    }
+  })
 })

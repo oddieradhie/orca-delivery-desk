@@ -151,6 +151,9 @@ export default function activate(orca: OrcaWorkerApi): void {
   let activePollKind: 'none' | 'single' | 'full' = 'none'
   let modeEpoch = 0
   let queuedFullPoll: { manual: boolean; epoch: number } | null = null
+  let settingsWriteDepth = 0
+  let externalSettingsChangePending = false
+  let settingsWriteChain: Promise<void> = Promise.resolve()
 
   const logWorkerError = (scope: string, err: unknown): void => {
     try {
@@ -1231,117 +1234,155 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   handlePanel('delivery.updateSettings', async (input): Promise<SettingsUpdateResult> => {
     await ensureReady()
-    const patch = (input ?? {}) as Partial<DeliverySettings>
-    const next = coerceSettings({ ...settings, ...patch })
-    const tightenedHttpPolicy =
-      (settings.allowPrivateHttp && !next.allowPrivateHttp) ||
-      (settings.allowLocalHttp && !next.allowLocalHttp)
+    let resolveTurn!: () => void
+    const prevTurn = settingsWriteChain
+    settingsWriteChain = new Promise<void>((r) => { resolveTurn = r })
+    await prevTurn
+    try {
+      const prevSettings = settings
+      const patch = (input ?? {}) as Partial<DeliverySettings>
+      const next = coerceSettings({ ...prevSettings, ...patch })
+      const tightenedHttpPolicy =
+        (prevSettings.allowPrivateHttp && !next.allowPrivateHttp) ||
+        (prevSettings.allowLocalHttp && !next.allowLocalHttp)
 
-    const urlChecks: Array<{
-      enabled: boolean
-      wasEnabled: boolean
-      url: string
-      prevUrl: string
-      label: string
-      httpsOnly?: boolean
-    }> = [
-      { enabled: next.kerjanEnabled, wasEnabled: settings.kerjanEnabled, url: next.kerjanUrl, prevUrl: settings.kerjanUrl, label: 'Kerjan MCP URL' },
-      { enabled: next.gitlabEnabled, wasEnabled: settings.gitlabEnabled, url: next.gitlabUrl, prevUrl: settings.gitlabUrl, label: 'GitLab URL' },
-      { enabled: next.jenkinsEnabled, wasEnabled: settings.jenkinsEnabled, url: next.jenkinsUrl, prevUrl: settings.jenkinsUrl, label: 'Jenkins URL' },
-      { enabled: next.jiraEnabled, wasEnabled: settings.jiraEnabled, url: next.jiraUrl, prevUrl: settings.jiraUrl, label: 'Jira URL', httpsOnly: true }
-    ]
-    for (const check of urlChecks) {
-      if (check.enabled && check.url) {
-        const res = validateServiceUrl(check.url, {
-          httpsOnly: check.httpsOnly,
-          allowLocalHttp: check.httpsOnly ? false : next.allowLocalHttp,
-          allowPrivateHttp: check.httpsOnly ? false : next.allowPrivateHttp,
-          label: check.label
-        })
-        if (!res.ok) {
-          const unchangedExisting = check.wasEnabled && check.url === check.prevUrl
-          if (tightenedHttpPolicy && !check.httpsOnly && unchangedExisting) {
-            continue
+      const urlChecks: Array<{
+        enabled: boolean
+        wasEnabled: boolean
+        url: string
+        prevUrl: string
+        label: string
+        httpsOnly?: boolean
+      }> = [
+        { enabled: next.kerjanEnabled, wasEnabled: prevSettings.kerjanEnabled, url: next.kerjanUrl, prevUrl: prevSettings.kerjanUrl, label: 'Kerjan MCP URL' },
+        { enabled: next.gitlabEnabled, wasEnabled: prevSettings.gitlabEnabled, url: next.gitlabUrl, prevUrl: prevSettings.gitlabUrl, label: 'GitLab URL' },
+        { enabled: next.jenkinsEnabled, wasEnabled: prevSettings.jenkinsEnabled, url: next.jenkinsUrl, prevUrl: prevSettings.jenkinsUrl, label: 'Jenkins URL' },
+        { enabled: next.jiraEnabled, wasEnabled: prevSettings.jiraEnabled, url: next.jiraUrl, prevUrl: prevSettings.jiraUrl, label: 'Jira URL', httpsOnly: true }
+      ]
+      for (const check of urlChecks) {
+        if (check.enabled && check.url) {
+          const res = validateServiceUrl(check.url, {
+            httpsOnly: check.httpsOnly,
+            allowLocalHttp: check.httpsOnly ? false : next.allowLocalHttp,
+            allowPrivateHttp: check.httpsOnly ? false : next.allowPrivateHttp,
+            label: check.label
+          })
+          if (!res.ok) {
+            const unchangedExisting = check.wasEnabled && check.url === check.prevUrl
+            if (tightenedHttpPolicy && !check.httpsOnly && unchangedExisting) {
+              continue
+            }
+            return { ok: false, message: res.error, snapshot: buildSnapshot() }
           }
-          return { ok: false, message: res.error, snapshot: buildSnapshot() }
-        }
-        if (check.httpsOnly && check.label === 'Jira URL' && !isAtlassianCloudUrl(res.url ?? '')) {
-          return { ok: false, message: JIRA_CLOUD_URL_ERROR, snapshot: buildSnapshot() }
+          if (check.httpsOnly && check.label === 'Jira URL' && !isAtlassianCloudUrl(res.url ?? '')) {
+            return { ok: false, message: JIRA_CLOUD_URL_ERROR, snapshot: buildSnapshot() }
+          }
         }
       }
-    }
 
-    if (next.gitlabEnabled) {
-      const scopeCheck = parseGitLabScope(next.gitlabProjects)
-      if (!scopeCheck.ok) {
-        return { ok: false, message: scopeCheck.error, snapshot: buildSnapshot() }
+      if (next.gitlabEnabled) {
+        const scopeCheck = parseGitLabScope(next.gitlabProjects)
+        if (!scopeCheck.ok) {
+          return { ok: false, message: scopeCheck.error, snapshot: buildSnapshot() }
+        }
       }
-    }
-    if (next.githubEnabled && invalidGitHubRepos(next.githubRepos).length > 0) {
-      return { ok: false, message: 'GitHub repo scope contains an entry that is not in owner/repo format.', snapshot: buildSnapshot() }
-    }
+      if (next.githubEnabled && invalidGitHubRepos(next.githubRepos).length > 0) {
+        return { ok: false, message: 'GitHub repo scope contains an entry that is not in owner/repo format.', snapshot: buildSnapshot() }
+      }
 
-    const prevSettings = settings
-    const writtenKeys: Array<[string, unknown]> = []
-    for (const [key, value] of Object.entries(next)) {
+      const writtenKeys: Array<[string, unknown]> = []
+      let writeError: { key: string; reason: string } | null = null
+      settingsWriteDepth += 1
       try {
-        await orca.settings.set(key, toJsonSafe(value))
-        writtenKeys.push([key, value])
-      } catch (err) {
-        // Roll back previously written keys from this batch on best-effort basis and fail visibly.
-        for (const [prevKey] of writtenKeys.reverse()) {
+        for (const [key, value] of Object.entries(next)) {
           try {
-            await orca.settings.set(
-              prevKey,
-              toJsonSafe((prevSettings as unknown as Record<string, unknown>)[prevKey]) as Parameters<typeof orca.settings.set>[1]
-            )
-          } catch {
-            // Keep original failure message
+            await orca.settings.set(key, toJsonSafe(value))
+            writtenKeys.push([key, value])
+          } catch (err) {
+            writeError = { key, reason: sanitizeErrorMessage(err) }
+            // Roll back previously written keys from this batch while onDidChange is held.
+            for (const [prevKey] of writtenKeys.reverse()) {
+              try {
+                await orca.settings.set(
+                  prevKey,
+                  toJsonSafe((prevSettings as unknown as Record<string, unknown>)[prevKey]) as Parameters<typeof orca.settings.set>[1]
+                )
+              } catch {
+                // Keep original failure message
+              }
+            }
+            break
           }
         }
-        const reason = sanitizeErrorMessage(err)
-        const hint = key === 'gitlabProjects'
+      } finally {
+        settingsWriteDepth -= 1
+      }
+
+      const checkPendingExternalChange = async (baseline: DeliverySettings): Promise<void> => {
+        if (!externalSettingsChangePending) return
+        externalSettingsChangePending = false
+        try {
+          const raw = await orca.settings.get()
+          const hostNow = coerceSettings(raw as Record<string, unknown>)
+          const differs = (Object.keys(DEFAULT_SETTINGS) as Array<keyof DeliverySettings>).some(
+            (k) => hostNow[k] !== baseline[k]
+          )
+          if (differs) {
+            await applyExternalSettings(hostNow)
+          }
+        } catch {
+          // Ignore transient read error
+        }
+      }
+
+      if (writeError) {
+        await checkPendingExternalChange(prevSettings)
+        const hint = writeError.key === 'gitlabProjects'
           ? ' Use group:<path> or leave the scope blank to keep it shorter (Orca limits string settings to 10,000 characters).'
           : ''
         return {
           ok: false,
-          message: `Failed to save setting "${key}": ${reason}.${hint}`,
+          message: `Failed to save setting "${writeError.key}": ${writeError.reason}.${hint}`,
           snapshot: buildSnapshot()
         }
       }
+
+      const changedProviders = changedConnectionProviders(prevSettings, next)
+      const modeChanged = next.demoMode !== prevSettings.demoMode
+      if (modeChanged) {
+        queuedFullPoll = null
+        modeEpoch += 1
+      }
+      settings = next
+      applyConnectionChanges(changedProviders)
+
+      if (modeChanged) {
+        recentNotifications = []
+        if (settings.demoMode) ensureDemoSeeded()
+      }
+
+      const needsHttpsNotice = syncProviderHealth()
+      const hasBindingMismatch = PROVIDER_IDS.some(
+        (p) => makeRunners()[p].isEnabled(settings) && Boolean(getTokenBindingError(p, settings))
+      )
+
+      await persistModeState('live')
+      if (settings.demoMode) await persistModeState('demo')
+      scheduleNextPoll()
+      await broadcastState()
+
+      await checkPendingExternalChange(next)
+
+      const message =
+        hasBindingMismatch
+          ? 'Settings saved. One or more sources changed base URL and require replacing the saved token before polling resumes.'
+          : tightenedHttpPolicy && needsHttpsNotice
+            ? 'Settings saved. Polling paused for enabled sources that no longer meet HTTPS or HTTP policy.'
+            : 'Settings saved.'
+      return { ok: true, message, snapshot: buildSnapshot() }
+    } finally {
+      resolveTurn()
     }
-
-    const changedProviders = changedConnectionProviders(settings, next)
-    const modeChanged = next.demoMode !== settings.demoMode
-    if (modeChanged) {
-      queuedFullPoll = null
-      modeEpoch += 1
-    }
-    settings = next
-    applyConnectionChanges(changedProviders)
-
-    if (modeChanged) {
-      recentNotifications = []
-      if (settings.demoMode) ensureDemoSeeded()
-    }
-
-    const needsHttpsNotice = syncProviderHealth()
-    const hasBindingMismatch = PROVIDER_IDS.some(
-      (p) => makeRunners()[p].isEnabled(settings) && Boolean(getTokenBindingError(p, settings))
-    )
-
-    await persistModeState('live')
-    if (settings.demoMode) await persistModeState('demo')
-    scheduleNextPoll()
-    await broadcastState()
-
-    const message =
-      hasBindingMismatch
-        ? 'Settings saved. One or more sources changed base URL and require replacing the saved token before polling resumes.'
-        : tightenedHttpPolicy && needsHttpsNotice
-          ? 'Settings saved. Polling paused for enabled sources that no longer meet HTTPS or HTTP policy.'
-          : 'Settings saved.'
-    return { ok: true, message, snapshot: buildSnapshot() }
   })
 
   const checkGitLabActionTarget = (input?: GitLabActionInput):
@@ -1722,22 +1763,38 @@ export default function activate(orca: OrcaWorkerApi): void {
     return buildSnapshot()
   })
 
+  const applyExternalSettings = async (next: DeliverySettings): Promise<void> => {
+    const changedProviders = changedConnectionProviders(settings, next)
+    const modeChanged = next.demoMode !== settings.demoMode
+    if (modeChanged) {
+      queuedFullPoll = null
+      modeEpoch += 1
+    }
+    settings = next
+    applyConnectionChanges(changedProviders)
+    if (modeChanged) {
+      recentNotifications = []
+      if (settings.demoMode) ensureDemoSeeded()
+    }
+    syncProviderHealth()
+    scheduleNextPoll()
+    await broadcastState()
+  }
+
   orca.settings.onDidChange(() => {
+    if (settingsWriteDepth > 0) {
+      externalSettingsChangePending = true
+      return
+    }
     void (async () => {
       try {
         const raw = await orca.settings.get()
         const next = coerceSettings(raw as Record<string, unknown>)
-        const changedProviders = changedConnectionProviders(settings, next)
-        if (next.demoMode !== settings.demoMode) {
-          queuedFullPoll = null
-          modeEpoch += 1
+        if (settingsWriteDepth > 0) {
+          externalSettingsChangePending = true
+          return
         }
-        settings = next
-        applyConnectionChanges(changedProviders)
-        if (settings.demoMode) ensureDemoSeeded()
-        syncProviderHealth()
-        scheduleNextPoll()
-        await broadcastState()
+        await applyExternalSettings(next)
       } catch {
         // Ignore transient read error
       }

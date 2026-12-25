@@ -2405,4 +2405,67 @@ window.orca.shell.openExternal = async function (url) {
       await page.close()
     }
   })
+
+  test('Check refreshes Settings drawer in place when keyring protection flips in either direction, preserving draft, typed token, scroll, and focus', async () => {
+    const snap = makeSnapshot({
+      settings: {
+        ...DEFAULT_SETTINGS,
+        demoMode: false,
+        gitlabEnabled: true,
+        gitlabUrl: 'https://gitlab.example.invalid',
+        gitlabProjects: 'team/original'
+      },
+      secretStatus: {
+        protection: 'unavailable',
+        configured: { kerjan: false, gitlab: false, jenkins: false, jira: false, linear: false, github: false }
+      }
+    })
+    const page = await openPage(
+      snap,
+      `
+      window.__prot = 'unavailable';
+      window.__handlers['delivery.getState'] = async function () {
+        const copy = JSON.parse(JSON.stringify(window.__snapshot));
+        copy.secretStatus.protection = window.__prot;
+        return copy;
+      };
+      window.__handlers['delivery.pollProvider'] = async function () {
+        const copy = JSON.parse(JSON.stringify(window.__snapshot));
+        copy.secretStatus.protection = window.__prot;
+        return { ok: true, code: 'ok', message: 'Checked.', snapshot: copy };
+      };
+      `
+    )
+    try {
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="open-settings"]\'))')
+      await click(page, '[data-action="open-settings"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="save-secret"][data-provider="gitlab"]\'))')
+      assert.equal(await page.evaluate<boolean>('document.querySelector(\'[data-action="save-secret"][data-provider="gitlab"]\').disabled'), true)
+
+      // Type a draft scope and token while unavailable, scroll down, then flip protection to os-keyring and run Check.
+      await page.evaluate(`(() => {
+        window.__drawerNode = document.querySelector('.drawer');
+        const tok = document.querySelector('[data-secret-input="gitlab"]');
+        tok.value = 'glpat-keep-me';
+        tok.dispatchEvent(new Event('input', { bubbles: true }));
+        document.querySelector('.drawer').scrollTop = 260;
+        window.__scrollBefore = document.querySelector('.drawer').scrollTop;
+        window.__prot = 'os-keyring';
+      })()`)
+      await click(page, '[data-action="check-provider"][data-provider="kerjan"]')
+      await waitFor(page, 'document.querySelector(\'[data-action="save-secret"][data-provider="gitlab"]\').disabled === false')
+      assert.equal(await page.evaluate<boolean>('document.querySelector(".drawer") === window.__drawerNode'), true)
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-secret-input="gitlab"]\').value'), 'glpat-keep-me')
+      assert.equal(await page.evaluate<boolean>('Math.abs(document.querySelector(".drawer").scrollTop - window.__scrollBefore) <= 1'), true)
+
+      // Flip back to unavailable and run Check again -> Save token disables immediately in place!
+      await page.evaluate('window.__prot = "unavailable"')
+      await click(page, '[data-action="check-provider"][data-provider="kerjan"]')
+      await waitFor(page, 'document.querySelector(\'[data-action="save-secret"][data-provider="gitlab"]\').disabled === true')
+      assert.equal(await page.evaluate<boolean>('document.querySelector(".drawer") === window.__drawerNode'), true)
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-secret-input="gitlab"]\').value'), 'glpat-keep-me')
+    } finally {
+      await page.close()
+    }
+  })
 })

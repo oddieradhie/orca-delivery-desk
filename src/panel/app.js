@@ -1997,9 +1997,13 @@
       delete state.providerCheckFeedback[provider];
       updateProviderHeadActions(provider);
       updateProviderCheckSlot(provider);
+      let protChanged = false;
       try {
         const res = await req('delivery.pollProvider', { provider });
         if (res && res.snapshot) {
+          const prevProt = state.snapshot && state.snapshot.secretStatus && state.snapshot.secretStatus.protection;
+          const nextProt = res.snapshot.secretStatus && res.snapshot.secretStatus.protection;
+          protChanged = Boolean(nextProt && prevProt !== nextProt);
           state.snapshot = res.snapshot;
           render();
         }
@@ -2010,14 +2014,18 @@
       } catch (err) {
         state.providerCheckFeedback[provider] = {
           ok: false,
-          message: 'Failed to check ' + pName + ': ' + ((err && err.message) || err)
+          message: 'Failed to check ' + pName + ': ' + safeErrText(err)
         };
       } finally {
         delete state.checkingProviders[provider];
       }
-      updateProviderHeadActions(provider);
-      updateProviderCheckSlot(provider);
-      updateProviderStatusSlot(provider);
+      if (protChanged && state.drawerKind === 'settings') {
+        showSettingsDrawer();
+      } else {
+        updateProviderHeadActions(provider);
+        updateProviderCheckSlot(provider);
+        updateProviderStatusSlot(provider);
+      }
       return;
     }
 
@@ -2144,10 +2152,17 @@
         toast(state.secretFeedback[provider].message, dirty ? 6000 : 3000);
         showSettingsDrawer();
       } else {
+        const prevProt = state.snapshot && state.snapshot.secretStatus && state.snapshot.secretStatus.protection;
+        const nextProt = res && res.secretStatus && res.secretStatus.protection;
+        const protChanged = Boolean(nextProt && prevProt !== nextProt);
         if (res && res.secretStatus && state.snapshot) state.snapshot.secretStatus = res.secretStatus;
         const errMsg = (res && res.message) || 'Failed to save the token.';
         state.secretFeedback[provider] = { ok: false, kind: 'error', message: errMsg };
-        updateProviderStatusSlot(provider);
+        if (protChanged && state.drawerKind === 'settings') {
+          showSettingsDrawer();
+        } else {
+          updateProviderStatusSlot(provider);
+        }
         toast(errMsg, 6000);
       }
       return;
@@ -2694,6 +2709,9 @@
 
   function applyIncomingSnapshot(snap) {
     if (!snap) return;
+    const prevProt = state.snapshot && state.snapshot.secretStatus && state.snapshot.secretStatus.protection;
+    const nextProt = snap.secretStatus && snap.secretStatus.protection;
+    const protChanged = Boolean(nextProt && prevProt && prevProt !== nextProt);
     state.snapshot = snap;
     const focusedSearch = document.activeElement && document.activeElement.id === 'searchInput';
     const selStart = focusedSearch ? document.activeElement.selectionStart : null;
@@ -2706,8 +2724,12 @@
       }
     }
     if (state.drawerKind === 'settings') {
-      for (const pId of PROVIDER_IDS) {
-        updateProviderStatusSlot(pId);
+      if (protChanged) {
+        showSettingsDrawer();
+      } else {
+        for (const pId of PROVIDER_IDS) {
+          updateProviderStatusSlot(pId);
+        }
       }
     }
   }

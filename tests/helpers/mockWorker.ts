@@ -100,8 +100,19 @@ export async function mountTestWorker(
   const manifestPath = resolve(import.meta.dirname, '..', '..', 'orca-plugin.json')
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
     capabilities?: Array<{ kind: string }>
+    contributes?: {
+      settings?: Array<{
+        key: string
+        type: 'string' | 'boolean' | 'number' | 'integer'
+        enum?: unknown[]
+        minimum?: number
+        maximum?: number
+        maxLength?: number
+      }>
+    }
   }
   const caps = new Set((manifest.capabilities ?? []).map((c) => c.kind))
+  const declaredSettings = new Map((manifest.contributes?.settings ?? []).map((s) => [s.key, s]))
   const store: MockHostState = {
     storage: { ...(options.storage ?? {}) },
     settings: { ...(options.settings ?? {}) },
@@ -163,17 +174,48 @@ export async function mountTestWorker(
       if (method === 'storage.keys') return { keys: Object.keys(store.storage) }
       if (method === 'settings.get') return { settings: { ...store.settings } }
       if (method === 'settings.set') {
+        const key = String(p.key)
+        const spec = declaredSettings.get(key)
+        if (!spec) {
+          refusals.push({ method: 'settings.set', code: 'invalid_input' })
+          throw Object.assign(new Error(`the plugin declares no setting ${key}`), { code: 'invalid_input' })
+        }
         const badJson = findNonJsonPath(p.value)
         if (badJson) {
           refusals.push({ method: 'settings.set', code: 'non_json' })
           throw Object.assign(new Error(`settings.set refused: non-JSON value at ${badJson}`), { code: 'invalid_input' })
         }
-        if (typeof p.value === 'string' && p.value.length > 10_000) {
+        const val = p.value
+        const isNum = typeof val === 'number' && Number.isFinite(val)
+        const typeOk =
+          spec.type === 'string'
+            ? typeof val === 'string'
+            : spec.type === 'boolean'
+              ? typeof val === 'boolean'
+              : isNum && (spec.type === 'number' || Number.isInteger(val))
+        if (!typeOk) {
           refusals.push({ method: 'settings.set', code: 'invalid_input' })
-          throw Object.assign(new Error(`${String(p.key)} must be at most 10000 characters`), { code: 'invalid_input' })
+          throw Object.assign(new Error(`${key} must be a ${spec.type}`), { code: 'invalid_input' })
         }
-        store.settings[String(p.key)] = p.value
-        for (const fn of settingsListeners) fn({ key: String(p.key) })
+        if (spec.enum && !spec.enum.some((allowed) => allowed === val)) {
+          refusals.push({ method: 'settings.set', code: 'invalid_input' })
+          throw Object.assign(new Error(`${key} must be one of ${spec.enum.map((a) => JSON.stringify(a)).join(', ')}`), { code: 'invalid_input' })
+        }
+        if (isNum && spec.minimum !== undefined && (val as number) < spec.minimum) {
+          refusals.push({ method: 'settings.set', code: 'invalid_input' })
+          throw Object.assign(new Error(`${key} must be at least ${spec.minimum}`), { code: 'invalid_input' })
+        }
+        if (isNum && spec.maximum !== undefined && (val as number) > spec.maximum) {
+          refusals.push({ method: 'settings.set', code: 'invalid_input' })
+          throw Object.assign(new Error(`${key} must be at most ${spec.maximum}`), { code: 'invalid_input' })
+        }
+        const maxLen = spec.maxLength ?? 10_000
+        if (typeof val === 'string' && val.length > maxLen) {
+          refusals.push({ method: 'settings.set', code: 'invalid_input' })
+          throw Object.assign(new Error(`${key} must be at most ${maxLen} characters`), { code: 'invalid_input' })
+        }
+        store.settings[key] = val
+        for (const fn of settingsListeners) fn({ key })
         return { ok: true }
       }
       if (method === 'secrets.get') {
