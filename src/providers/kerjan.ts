@@ -1,9 +1,18 @@
 import type { ActivityEvent, BadgeTone, DeliverySettings, ProviderFetchResult, TicketRecord } from '../protocol'
 import { APP_BRAND, APP_VERSION } from '../protocol'
 import { redactSecrets, truncateText, validateExternalLink, validateServiceUrl } from '../core/security'
-import { safeFetchText } from './http'
+import { ProviderHttpError, safeFetchText } from './http'
 
 const MCP_PROTOCOL_VERSION = '2025-03-26'
+export const KERJAN_MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+const LIST_LIMIT_CANDIDATES = ['limit', 'page_size', 'per_page', 'max_results', 'pageSize', 'perPage', 'maxResults'] as const
+
+class KerjanResponseSizeError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'KerjanResponseSizeError'
+  }
+}
 
 export interface KerjanProviderOptions {
   settings: DeliverySettings
@@ -11,6 +20,44 @@ export interface KerjanProviderOptions {
   fetchImpl?: typeof fetch
   timeoutMs?: number
   maxTicketDetails?: number
+  maxResponseBytes?: number
+}
+
+function formatByteLimit(bytes: number): string {
+  if (bytes >= 1024 * 1024) {
+    const mb = bytes / (1024 * 1024)
+    return `${Number.isInteger(mb) ? mb : mb.toFixed(1)} MiB`
+  }
+  return `${bytes} bytes`
+}
+
+function pickLimitArgFromToolsList(toolsListRes: unknown): Record<string, number> | null {
+  if (!toolsListRes || typeof toolsListRes !== 'object') return null
+  const result = ((toolsListRes as RawRecord).result ?? toolsListRes) as RawRecord
+  const tools = Array.isArray(result.tools) ? result.tools : []
+  const listTool = tools.find((t) => t && typeof t === 'object' && (t as RawRecord).name === 'list_tickets') as RawRecord | undefined
+  if (!listTool) return null
+  const schema = listTool.inputSchema as RawRecord | undefined
+  const props = schema && typeof schema === 'object' && schema.properties && typeof schema.properties === 'object'
+    ? (schema.properties as RawRecord)
+    : null
+  if (!props) return null
+  for (const key of LIST_LIMIT_CANDIDATES) {
+    const prop = props[key]
+    if (!prop || typeof prop !== 'object') continue
+    const p = prop as RawRecord
+    const typeVal = p.type
+    const isNumeric =
+      typeVal === 'integer' ||
+      typeVal === 'number' ||
+      (Array.isArray(typeVal) && (typeVal.includes('integer') || typeVal.includes('number')))
+    if (!isNumeric) continue
+    let value = 25
+    if (typeof p.maximum === 'number' && Number.isFinite(p.maximum)) value = Math.min(value, Math.floor(p.maximum))
+    if (typeof p.minimum === 'number' && Number.isFinite(p.minimum)) value = Math.max(value, Math.ceil(p.minimum))
+    if (value >= 1) return { [key]: value }
+  }
+  return null
 }
 
 interface RawRecord {
@@ -192,6 +239,8 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
   }
 
   const extraSecrets = [token]
+  const maxBytes = Math.max(1024, options.maxResponseBytes ?? KERJAN_MAX_RESPONSE_BYTES)
+  const limitLabel = formatByteLimit(maxBytes)
   let sessionId: string | null = null
   let negotiatedVersion: string = MCP_PROTOCOL_VERSION
   let rpcId = 1
@@ -209,23 +258,47 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
 
   const sendRpc = async (method: string, params?: Record<string, unknown>): Promise<unknown> => {
     const id = rpcId++
-    const res = await safeFetchText(urlCheck.url!, {
-      method: 'POST',
-      headers: baseHeaders(),
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id,
-        method,
-        ...(params !== undefined ? { params } : {})
-      }),
-      expectedOrigin: urlCheck.origin!,
-      timeoutMs: options.timeoutMs ?? 12_000,
-      extraSecrets,
-      fetchImpl: options.fetchImpl
-    })
+    const stepLabel =
+      method === 'tools/call' && typeof params?.name === 'string' ? `tools/call (${params.name})` : method
+    let res
+    try {
+      res = await safeFetchText(urlCheck.url!, {
+        method: 'POST',
+        headers: baseHeaders(),
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id,
+          method,
+          ...(params !== undefined ? { params } : {})
+        }),
+        expectedOrigin: urlCheck.origin!,
+        timeoutMs: options.timeoutMs ?? 12_000,
+        maxBytes,
+        extraSecrets,
+        fetchImpl: options.fetchImpl
+      })
+    } catch (err) {
+      if (err instanceof ProviderHttpError && err.message.startsWith('Response size exceeds the safe limit')) {
+        throw new KerjanResponseSizeError(
+          `Kerjan MCP ${stepLabel} response exceeded the safe size limit (${limitLabel}). Narrow the Kerjan project scope to reduce response size.`
+        )
+      }
+      throw err
+    }
     const nextSession = res.headers.get('mcp-session-id')
     if (nextSession) sessionId = nextSession
-    return parseMcpResponseBody(res.text, res.headers.get('content-type'), id)
+    if (res.truncated) {
+      throw new KerjanResponseSizeError(
+        `Kerjan MCP ${stepLabel} response was truncated at the safe size limit (${limitLabel}). Narrow the Kerjan project scope to reduce response size.`
+      )
+    }
+    try {
+      return parseMcpResponseBody(res.text, res.headers.get('content-type'), id)
+    } catch {
+      throw new Error(
+        `Kerjan MCP ${stepLabel} returned invalid or incomplete JSON. Check the Kerjan endpoint or narrow the Kerjan project scope.`
+      )
+    }
   }
 
   const sendNotification = async (method: string): Promise<void> => {
@@ -277,7 +350,21 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
   const project = options.settings.kerjanProject.trim()
   if (project) listArgs.project = project
 
-  const listPayload = await callTool('list_tickets', listArgs)
+  let listPayload: unknown
+  try {
+    listPayload = await callTool('list_tickets', listArgs)
+  } catch (err) {
+    if (!(err instanceof KerjanResponseSizeError)) throw err
+    let limitArg: Record<string, number> | null = null
+    try {
+      const toolsList = await sendRpc('tools/list')
+      limitArg = pickLimitArgFromToolsList(toolsList)
+    } catch {
+      // Server may not support tools/list; keep original clear size-limit error.
+    }
+    if (!limitArg) throw err
+    listPayload = await callTool('list_tickets', { ...listArgs, ...limitArg })
+  }
   const rawList = extractTicketList(listPayload).slice(0, options.maxTicketDetails ?? 20)
 
   const tickets: Omit<TicketRecord, 'follow' | 'correlation'>[] = []

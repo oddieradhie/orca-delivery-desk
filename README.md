@@ -166,7 +166,8 @@ All sources are optional and off by default. Enable only the ones you need. The 
 | Token | stored in Orca secrets (`kerjan.token`) |
 
 - Tools called: `list_tickets` and `get_ticket` (reads comments and status history). There are no write tools.
-- How to get a token: tenant menus vary, so ask your Kerjan administrator for a **read-only** MCP access token scoped to your project, then paste it in Settings and click **Save**.
+- Response size limit: Kerjan MCP responses are capped at **4 MiB** (other providers keep the 2 MiB default). Truncated or oversized `list_tickets` responses are detected before JSON parsing; if `tools/list` advertises a numeric page-size argument on `list_tickets`, Delivery Desk retries once with a smaller page without guessing arguments. Otherwise it reports a clear error asking you to narrow the Kerjan project scope.
+- How to get a token: tenant menus vary, so ask your Kerjan administrator for a **read-only** MCP access token scoped to your project, then paste it in Settings and click **Save token**.
 - The endpoint must be Streamable HTTP over `https://` (or opt-in HTTP options below). JSON and SSE responses are supported.
 
 ### GitLab (GitLab.com or self-managed)

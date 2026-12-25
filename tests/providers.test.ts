@@ -12,7 +12,7 @@ import {
 import { safeFetchText } from '../src/providers/http'
 import { buildJenkinsJobApiUrl, fetchJenkins, validateJenkinsConfig } from '../src/providers/jenkins'
 import { fetchJira, validateJiraConfig } from '../src/providers/jira'
-import { fetchKerjanMcp, parseMcpResponseBody, validateKerjanConfig } from '../src/providers/kerjan'
+import { KERJAN_MAX_RESPONSE_BYTES, fetchKerjanMcp, parseMcpResponseBody, validateKerjanConfig } from '../src/providers/kerjan'
 
 function makeResponse(body: string, init: { status?: number; headers?: Record<string, string> } = {}): Response {
   return new Response(body, {
@@ -712,5 +712,162 @@ describe('providers (synthetic fixtures)', () => {
     assert.equal(err403.code, 'forbidden')
     assert.match(err403.message, /read_api/)
     assert.ok(!err403.message.includes('secret-gl-token-xyz'))
+  })
+
+  test('Kerjan MCP handles valid 2.2 MB JSON and SSE responses with/without Content-Length without changing safeFetchText defaults', async () => {
+    assert.equal(KERJAN_MAX_RESPONSE_BYTES, 4 * 1024 * 1024)
+
+    // Verify default safeFetchText cap for other providers remains 2 MiB.
+    await assert.rejects(
+      () =>
+        safeFetchText('https://gitlab.example.invalid/huge', {
+          expectedOrigin: 'https://gitlab.example.invalid',
+          fetchImpl: async () =>
+            new Response('', { status: 200, headers: { 'Content-Length': String(2 * 1024 * 1024 + 1) } })
+        }),
+      /2097152 bytes/
+    )
+
+    const pad = 'x'.repeat(2_200_000)
+    const makeListEnvelope = (id: unknown) =>
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          structuredContent: {
+            tickets: [{ key: 'DEMO-201', title: 'Big ticket', status: 'Open', repo: 'reporting-service', description: pad }]
+          }
+        }
+      })
+
+    const settings: DeliverySettings = {
+      ...DEFAULT_SETTINGS,
+      kerjanEnabled: true,
+      kerjanUrl: 'https://kerjan.example.invalid/mcp'
+    }
+
+    for (const mode of ['json', 'sse'] as const) {
+      for (const withLength of [false, true]) {
+        const fetchImpl: typeof fetch = async (_url, init) => {
+          const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string; params?: { name?: string } }
+          if (req.method === 'initialize') {
+            return makeResponse(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: '2025-03-26' } }))
+          }
+          if (req.method === 'notifications/initialized') {
+            return new Response('', { status: 202 })
+          }
+          if (req.method === 'tools/call' && req.params?.name === 'list_tickets') {
+            const envelope = makeListEnvelope(req.id)
+            const body = mode === 'sse' ? `event: message\ndata: ${envelope}\n\n` : envelope
+            const headers: Record<string, string> = {
+              'Content-Type': mode === 'sse' ? 'text/event-stream' : 'application/json'
+            }
+            if (withLength) headers['Content-Length'] = String(Buffer.byteLength(body, 'utf8'))
+            return makeStreamResponse(body, { chunkSize: 32_768, headers })
+          }
+          return makeResponse(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: req.id,
+              result: { structuredContent: { key: 'DEMO-201', title: 'Big ticket', status: 'Open', repo: 'reporting-service' } }
+            })
+          )
+        }
+        const res = await fetchKerjanMcp({ settings, token: 'kj-synth-big', fetchImpl })
+        assert.equal(res.tickets.length, 1, `mode=${mode} withLength=${withLength}`)
+        assert.equal(res.tickets[0].key, 'DEMO-201')
+      }
+    }
+  })
+
+  test('Kerjan MCP detects truncated/oversized and invalid JSON responses safely and only retries list_tickets with schema-advertised limit', async () => {
+    const settings: DeliverySettings = {
+      ...DEFAULT_SETTINGS,
+      kerjanEnabled: true,
+      kerjanUrl: 'https://kerjan.example.invalid/mcp',
+      kerjanProject: 'DEMO'
+    }
+    const bigBody = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 2,
+      result: { structuredContent: { tickets: [{ key: 'DEMO-1', title: 'Huge', description: 'y'.repeat(4_300_000) }] } }
+    })
+
+    // Oversized without Content-Length and no limit arg advertised in tools/list -> clear error, no Unterminated string, no guessed args.
+    const seenArgs: Array<Record<string, unknown>> = []
+    const oversizedFetch: typeof fetch = async (_url, init) => {
+      const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string; params?: { name?: string; arguments?: Record<string, unknown> } }
+      if (req.method === 'initialize') return makeResponse(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: '2025-03-26' } }))
+      if (req.method === 'notifications/initialized') return new Response('', { status: 202 })
+      if (req.method === 'tools/list') {
+        return makeResponse(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { tools: [{ name: 'list_tickets', inputSchema: { type: 'object', properties: { project: { type: 'string' } } } }] } }))
+      }
+      if (req.method === 'tools/call' && req.params?.name === 'list_tickets') {
+        seenArgs.push(req.params.arguments ?? {})
+        return makeStreamResponse(bigBody, { chunkSize: 65_536, headers: { 'Content-Type': 'application/json' } })
+      }
+      return makeResponse('{}')
+    }
+    const sizeErr = await fetchKerjanMcp({ settings, token: 'kj-secret-never-leak', fetchImpl: oversizedFetch }).catch((e: unknown) => e) as Error
+    assert.ok(sizeErr instanceof Error)
+    assert.match(sizeErr.message, /list_tickets/)
+    assert.match(sizeErr.message, /truncated/i)
+    assert.match(sizeErr.message, /Narrow the Kerjan project scope/i)
+    assert.ok(!/Unterminated string/i.test(sizeErr.message))
+    assert.ok(!sizeErr.message.includes('kj-secret-never-leak'))
+    assert.ok(!sizeErr.message.includes('yyyyy'))
+    assert.deepEqual(seenArgs, [{ project: 'DEMO' }])
+
+    // Schema-advertised limit retries list_tickets with that exact parameter and succeeds.
+    const retryArgs: Array<Record<string, unknown>> = []
+    const retryFetch: typeof fetch = async (_url, init) => {
+      const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string; params?: { name?: string; arguments?: Record<string, unknown> } }
+      if (req.method === 'initialize') return makeResponse(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: '2025-03-26' } }))
+      if (req.method === 'notifications/initialized') return new Response('', { status: 202 })
+      if (req.method === 'tools/list') {
+        return makeResponse(JSON.stringify({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: {
+            tools: [{
+              name: 'list_tickets',
+              inputSchema: {
+                type: 'object',
+                properties: {
+                  project: { type: 'string' },
+                  page_size: { type: 'integer', minimum: 1, maximum: 20 }
+                }
+              }
+            }]
+          }
+        }))
+      }
+      if (req.method === 'tools/call' && req.params?.name === 'list_tickets') {
+        const args = req.params.arguments ?? {}
+        retryArgs.push(args)
+        if (!('page_size' in args)) {
+          return new Response('', { status: 200, headers: { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(bigBody, 'utf8')) } })
+        }
+        return makeResponse(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { structuredContent: { tickets: [{ key: 'DEMO-9', title: 'Small page', status: 'Open' }] } } }))
+      }
+      return makeResponse(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { structuredContent: { key: 'DEMO-9', title: 'Small page', status: 'Open' } } }))
+    }
+    const retried = await fetchKerjanMcp({ settings, token: 'kj-synth', fetchImpl: retryFetch })
+    assert.deepEqual(retryArgs, [{ project: 'DEMO' }, { project: 'DEMO', page_size: 20 }])
+    assert.deepEqual(retried.tickets.map((t) => t.key), ['DEMO-9'])
+
+    // Corrupt JSON fails cleanly without leaking response body or token.
+    const corruptFetch: typeof fetch = async (_url, init) => {
+      const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string }
+      if (req.method === 'initialize') return makeResponse(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: '2025-03-26' } }))
+      if (req.method === 'notifications/initialized') return new Response('', { status: 202 })
+      return new Response('{"jsonrpc":"2.0","id":2,"result":"LEAK_CORRUPT_BODY_kj-secret-bad', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    const badJsonErr = await fetchKerjanMcp({ settings, token: 'kj-secret-bad', fetchImpl: corruptFetch }).catch((e: unknown) => e) as Error
+    assert.ok(badJsonErr instanceof Error)
+    assert.match(badJsonErr.message, /list_tickets/)
+    assert.match(badJsonErr.message, /invalid or incomplete JSON/i)
+    assert.ok(!badJsonErr.message.includes('LEAK_CORRUPT_BODY'))
+    assert.ok(!badJsonErr.message.includes('kj-secret-bad'))
   })
 })

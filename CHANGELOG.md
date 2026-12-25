@@ -15,6 +15,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Conditional `*` required markers with a visible `* Required` legend and `aria-required` attributes across all six providers in Settings (aligned with actual validators; GitLab project/group scope, Kerjan project scope, and Jenkins username remain optional).
 - Saved-token reuse UX across all six sources: Settings shows **Token saved** and clarifies that leaving the replacement field blank keeps the saved token (no `*` on saved tokens, and saving settings never calls `saveSecret` or `deleteSecret`).
 - Collapsible **How to get a token** guides under **Credentials** for all six sources, verified against official docs (recommending classic unscoped tokens for Jira Cloud since scoped tokens require the unsupported `api.atlassian.com` gateway, and directing Kerjan users to ask their admin without guessing tenant menus).
+- Kerjan MCP response handling raises only Kerjan's bounded response cap to **4 MiB** (other providers stay at 2 MiB), checks `truncated` before JSON parsing, retries `list_tickets` once only when `tools/list` explicitly advertises a numeric page-size argument (never guessing arguments), and returns clear English errors naming the RPC step and advising narrowing project scope without leaking response bodies or tokens.
+- Distinct **Save token** / **Replace token** buttons vs **Save settings**, with per-provider unsaved-draft tracking so stale saved-settings status messages are labeled clearly instead of looking like errors on newly entered drafts.
 
 ### Changed
 - Configurable sources (Jenkins, GitLab, Kerjan) validate URLs consistently with both `allowLocalHttp` and `allowPrivateHttp` at save time, config check, and runtime.
