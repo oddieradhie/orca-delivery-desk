@@ -134,6 +134,7 @@ function hashToken(token: string): string {
 
 export class GitHubRepoCache {
   private readonly ttlMs: number
+  private generation = 0
   private lastTokenFp: string | null = null
   private entries = new Map<string, CachedRepoList>()
   private cursors = new Map<string, number>()
@@ -141,6 +142,10 @@ export class GitHubRepoCache {
 
   constructor(ttlMs = DEFAULT_CACHE_TTL_MS) {
     this.ttlMs = ttlMs
+  }
+
+  currentGeneration(): number {
+    return this.generation
   }
 
   private ensureContext(tokenFp: string): void {
@@ -202,6 +207,7 @@ export class GitHubRepoCache {
   }
 
   clear(): void {
+    this.generation += 1
     this.entries.clear()
     this.cursors.clear()
     this.baselineSeen.clear()
@@ -332,7 +338,7 @@ async function resolveGitHubRepos(options: {
   cache?: GitHubRepoCache
   refresh?: boolean
   now: number
-}): Promise<{ repos: GitHubRepoSummary[]; truncated: boolean; source: 'user_repos' | 'scope'; fromCache: boolean; scopeKey: string }> {
+}): Promise<{ repos: GitHubRepoSummary[]; truncated: boolean; source: 'user_repos' | 'scope'; fromCache: boolean; scopeKey: string; cacheGen?: number }> {
   if (invalidGitHubRepos(options.scopeRaw).length > 0) {
     throw new Error('GitHub repo scope contains an entry that is not in owner/repo format.')
   }
@@ -343,8 +349,14 @@ async function resolveGitHubRepos(options: {
 
   if (!options.refresh && options.cache) {
     const cached = options.cache.get(options.token, scopeKey, options.now)
-    if (cached) return { ...cached, fromCache: true, scopeKey }
+    if (cached) return { ...cached, fromCache: true, scopeKey, cacheGen: options.cache.currentGeneration() }
   }
+  // Capture generation after get()/ensureContext() so a new token switch before fetch is allowed to cache,
+  // while any clear()/token change during the async fetch blocks stale cache writes.
+  if (options.refresh && options.cache) {
+    options.cache.get(options.token, scopeKey, options.now)
+  }
+  const startCacheGen = options.cache?.currentGeneration()
 
   let repos: GitHubRepoSummary[]
   let truncated = false
@@ -392,10 +404,10 @@ async function resolveGitHubRepos(options: {
     repos = dedupRepos(collected)
   }
 
-  if (options.cache) {
+  if (options.cache && options.cache.currentGeneration() === startCacheGen) {
     options.cache.set(options.token, scopeKey, { repos, truncated, source }, options.now)
   }
-  return { repos, truncated, source, fromCache: false, scopeKey }
+  return { repos, truncated, source, fromCache: false, scopeKey, cacheGen: startCacheGen }
 }
 
 export async function testGitHubConnection(options: {
@@ -620,7 +632,7 @@ export async function fetchGitHub(options: GitHubProviderOptions): Promise<Provi
   }
 
   let baselineComplete = true
-  if (options.cache) {
+  if (options.cache && options.cache.currentGeneration() === resolved.cacheGen) {
     options.cache.markBaselinePolled(token, resolved.scopeKey, baselineReadyRepos)
     baselineComplete = options.cache.isBaselineComplete(token, resolved.scopeKey, activeRepos)
   } else if (partial || failedFeatures.length > 0 || completedScopes.length < selectedRepos.length * enabledCount) {

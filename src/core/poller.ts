@@ -38,6 +38,7 @@ export interface PollCycleResult {
   skipped: boolean
   newEvents: ActivityEvent[]
   changed: boolean
+  staleProviders?: ProviderId[]
 }
 
 export function computeBackoffMs(consecutiveErrors: number, retryAfterMs?: number): number {
@@ -65,6 +66,9 @@ function emptyByProvider<T>(): Record<ProviderId, T[]> {
 
 export class PollingCoordinator {
   private inFlight: Promise<PollCycleResult> | null = null
+  private providerGen: Record<ProviderId, number> = {
+    kerjan: 0, gitlab: 0, jenkins: 0, jira: 0, linear: 0, github: 0
+  }
   private lastRawTickets: Record<ProviderId, Omit<TicketRecord, 'follow' | 'correlation'>[]> = emptyByProvider()
   private lastRawEvents: Record<ProviderId, Omit<ActivityEvent, 'unread' | 'isBaseline' | 'correlation'>[]> =
     emptyByProvider()
@@ -73,12 +77,18 @@ export class PollingCoordinator {
     return this.inFlight !== null
   }
 
+  public bumpGeneration(provider: ProviderId): void {
+    this.providerGen[provider] += 1
+  }
+
   public resetCache(): void {
+    for (const p of PROVIDER_IDS) this.providerGen[p] += 1
     this.lastRawTickets = emptyByProvider()
     this.lastRawEvents = emptyByProvider()
   }
 
   public resetProvider(provider: ProviderId): void {
+    this.providerGen[provider] += 1
     this.lastRawTickets[provider] = []
     this.lastRawEvents[provider] = []
   }
@@ -131,6 +141,7 @@ export class PollingCoordinator {
     const baselineBefore = new Set<ProviderId>(state.baselineDone)
     const baselineScopesBefore = new Set<string>(state.baselineScopes ?? [])
     const usesScopedBaseline = new Set<ProviderId>()
+    const staleProviders = new Set<ProviderId>()
     const newlyDiscovered: ActivityEvent[] = []
     let changed = false
 
@@ -170,9 +181,14 @@ export class PollingCoordinator {
 
         health.state = 'polling'
         health.lastAttemptAt = now
+        const startGen = this.providerGen[p]
 
         try {
           const result = await runner.fetch()
+          if (this.providerGen[p] !== startGen) {
+            staleProviders.add(p)
+            return
+          }
           if (Array.isArray(result.completedScopes)) {
             usesScopedBaseline.add(p)
           }
@@ -262,6 +278,10 @@ export class PollingCoordinator {
           health.itemCount = this.lastRawEvents[p].length
           changed = true
         } catch (err) {
+          if (this.providerGen[p] !== startGen) {
+            staleProviders.add(p)
+            return
+          }
           health.consecutiveErrors += 1
           const retryMs = computeBackoffMs(health.consecutiveErrors, extractRetryAfterMs(err))
           health.state = health.consecutiveErrors > 0 ? 'backoff' : 'error'
@@ -298,9 +318,9 @@ export class PollingCoordinator {
       scopedBaselineProviders: usesScopedBaseline
     })
 
-    // Record seen IDs and collect truly new post-baseline events only for targeted providers
+    // Record seen IDs and collect truly new post-baseline events only for targeted, non-stale providers
     for (const p of providers) {
-      if (!targets.has(p)) continue
+      if (!targets.has(p) || staleProviders.has(p)) continue
       const seenSet = new Set(state.seenIds[p])
       for (const ev of correlated.events) {
         if (ev.provider !== p) continue
@@ -324,7 +344,8 @@ export class PollingCoordinator {
     return {
       skipped: false,
       newEvents: newlyDiscovered,
-      changed
+      changed,
+      ...(staleProviders.size > 0 ? { staleProviders: Array.from(staleProviders) } : {})
     }
   }
 }

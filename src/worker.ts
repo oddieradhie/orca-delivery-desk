@@ -773,14 +773,23 @@ export default function activate(orca: OrcaWorkerApi): void {
     return `${APP_BRAND} ${APP_VERSION_LABEL}: checked. ${snap.unreadCount} unread.`
   })
 
-  orca.commands.register('delivery-desk.togglePause', async () => {
-    await ensureReady()
+  const applyPaused = async (paused: boolean): Promise<AppSnapshot> => {
     const state = currentModeState()
-    state.paused = !state.paused
+    state.paused = paused
+    if (state.paused) {
+      queuedFullPoll = null
+      modeEpoch += 1
+    }
     await persistModeState(settings.demoMode ? 'demo' : 'live')
     scheduleNextPoll()
     await broadcastState()
-    return state.paused ? `${APP_BRAND}: polling paused.` : `${APP_BRAND}: polling resumed.`
+    return buildSnapshot()
+  }
+
+  orca.commands.register('delivery-desk.togglePause', async () => {
+    await ensureReady()
+    const snap = await applyPaused(!currentModeState().paused)
+    return snap.paused ? `${APP_BRAND}: polling paused.` : `${APP_BRAND}: polling resumed.`
   })
 
   orca.commands.register('delivery-desk.status', async () => {
@@ -926,16 +935,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('delivery.setPaused', async (input) => {
     await ensureReady()
-    const state = currentModeState()
-    state.paused = Boolean(input?.paused)
-    if (state.paused) {
-      queuedFullPoll = null
-      modeEpoch += 1
-    }
-    await persistModeState(settings.demoMode ? 'demo' : 'live')
-    scheduleNextPoll()
-    await broadcastState()
-    return buildSnapshot()
+    return applyPaused(Boolean(input?.paused))
   })
 
   orca.panels.handle('delivery.setInterval', async (input) => {
@@ -1061,11 +1061,15 @@ export default function activate(orca: OrcaWorkerApi): void {
     settings = next
 
     for (const p of changedProviders) {
+      if (p === 'github') {
+        poller.bumpGeneration('github')
+      } else {
+        poller.resetProvider(p)
+      }
       markProviderNeedsCheck(p)
     }
     if (gitlabCacheInvalidated) {
       gitlabCache.clear()
-      poller.resetProvider('gitlab')
       liveState.providerHealth.gitlab.notice = null
     }
     if (githubCacheInvalidated) {
@@ -1312,15 +1316,14 @@ export default function activate(orca: OrcaWorkerApi): void {
         if (bindingUrl) liveState.secretBindings[provider] = bindingUrl
         else delete liveState.secretBindings[provider]
       }
+      poller.resetProvider(provider)
       if (provider === 'gitlab') {
         gitlabCache.clear()
-        poller.resetProvider('gitlab')
         liveState.baselineScopes = (liveState.baselineScopes ?? []).filter((s) => !s.startsWith('gitlab:'))
         liveState.baselineDone = liveState.baselineDone.filter((p) => p !== 'gitlab')
       }
       if (provider === 'github') {
         githubCache.clear()
-        poller.resetProvider('github')
         liveState.providerHealth.github.itemCount = 0
         liveState.baselineScopes = (liveState.baselineScopes ?? []).filter((s) => !s.startsWith('github:'))
         liveState.events = liveState.events.filter((e) => e.provider !== 'github')
@@ -1360,15 +1363,14 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (liveState.secretBindings) {
         delete liveState.secretBindings[provider]
       }
+      poller.resetProvider(provider)
       if (provider === 'gitlab') {
         gitlabCache.clear()
-        poller.resetProvider('gitlab')
         liveState.baselineScopes = (liveState.baselineScopes ?? []).filter((s) => !s.startsWith('gitlab:'))
         liveState.baselineDone = liveState.baselineDone.filter((p) => p !== 'gitlab')
       }
       if (provider === 'github') {
         githubCache.clear()
-        poller.resetProvider('github')
         liveState.providerHealth.github.itemCount = 0
         liveState.baselineScopes = (liveState.baselineScopes ?? []).filter((s) => !s.startsWith('github:'))
         liveState.events = liveState.events.filter((e) => e.provider !== 'github')
@@ -1524,6 +1526,11 @@ export default function activate(orca: OrcaWorkerApi): void {
         }
         settings = next
         for (const p of changedProviders) {
+          if (p === 'github') {
+            poller.bumpGeneration('github')
+          } else {
+            poller.resetProvider(p)
+          }
           markProviderNeedsCheck(p)
         }
         if (settings.demoMode) ensureDemoSeeded()

@@ -107,6 +107,7 @@ function hashToken(token: string): string {
 
 export class GitLabProjectCache {
   private readonly ttlMs: number
+  private generation = 0
   private lastBaseUrl: string | null = null
   private lastTokenFp: string | null = null
   private entries = new Map<string, CachedProjectList>()
@@ -115,6 +116,10 @@ export class GitLabProjectCache {
 
   constructor(ttlMs = DEFAULT_CACHE_TTL_MS) {
     this.ttlMs = ttlMs
+  }
+
+  currentGeneration(): number {
+    return this.generation
   }
 
   private ensureContext(baseUrl: string, tokenFp: string): void {
@@ -183,6 +188,7 @@ export class GitLabProjectCache {
   }
 
   clear(): void {
+    this.generation += 1
     this.entries.clear()
     this.cursors.clear()
     this.baselineSeen.clear()
@@ -380,7 +386,7 @@ async function resolveProjects(options: {
   cache?: GitLabProjectCache
   refresh?: boolean
   now: number
-}): Promise<{ projects: GitLabProjectSummary[]; truncated: boolean; source: 'membership' | 'scope'; fromCache: boolean; scopeKey: string; notices: string[] }> {
+}): Promise<{ projects: GitLabProjectSummary[]; truncated: boolean; source: 'membership' | 'scope'; fromCache: boolean; scopeKey: string; notices: string[]; cacheGen?: number }> {
   const parsedScope = parseGitLabScope(options.scopeRaw)
   if (!parsedScope.ok) {
     throw new Error(parsedScope.error)
@@ -391,9 +397,21 @@ async function resolveProjects(options: {
   if (!options.refresh && options.cache) {
     const cached = options.cache.get(options.baseUrl, options.token, parsedScope.normalizedKey, options.now)
     if (cached) {
-      return { ...cached, fromCache: true, scopeKey: parsedScope.normalizedKey, notices: cached.notices ?? [] }
+      return {
+        ...cached,
+        fromCache: true,
+        scopeKey: parsedScope.normalizedKey,
+        notices: cached.notices ?? [],
+        cacheGen: options.cache.currentGeneration()
+      }
     }
   }
+  // Capture generation after get()/ensureContext() so switching to a new token/baseUrl before fetch
+  // can cache its own result, while any clear()/change during the async fetch blocks stale writes.
+  if (options.refresh && options.cache) {
+    options.cache.get(options.baseUrl, options.token, parsedScope.normalizedKey, options.now)
+  }
+  const startCacheGen = options.cache?.currentGeneration()
 
   const collected: GitLabProjectSummary[] = []
   const notices: string[] = []
@@ -457,7 +475,7 @@ async function resolveProjects(options: {
   if (unique.length === 0 && notices.length > 0) {
     throw new Error(notices.join(' '))
   }
-  if (options.cache) {
+  if (options.cache && options.cache.currentGeneration() === startCacheGen) {
     options.cache.set(
       options.baseUrl,
       options.token,
@@ -466,7 +484,7 @@ async function resolveProjects(options: {
       options.now
     )
   }
-  return { projects: unique, truncated, source, fromCache: false, scopeKey: parsedScope.normalizedKey, notices }
+  return { projects: unique, truncated, source, fromCache: false, scopeKey: parsedScope.normalizedKey, notices, cacheGen: startCacheGen }
 }
 
 function classifyGitLabError(err: unknown, extraSecrets: readonly string[]): {
@@ -820,7 +838,7 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
   }
 
   let baselineComplete = true
-  if (options.cache) {
+  if (options.cache && options.cache.currentGeneration() === resolved.cacheGen) {
     options.cache.markBaselinePolled(urlCheck.url, token, resolved.scopeKey, succeededRepos)
     baselineComplete = options.cache.isBaselineComplete(urlCheck.url, token, resolved.scopeKey, activeRepos)
   } else if (partial || failedFeatures.length > 0) {

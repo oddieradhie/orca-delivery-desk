@@ -2161,4 +2161,197 @@ describe('worker integration', () => {
       await worker.deactivate()
     }
   })
+
+  test('in-flight GitHub poll result (success or error) is discarded after saveSecret, deleteSecret, or scope change while other providers still apply', async () => {
+    const origFetch = globalThis.fetch
+    const nowIso = new Date().toISOString()
+    const ghGate: { release: (() => void) | null } = { release: null }
+    let holdGh = false
+    let ghMode: 'ok' | 'error' = 'ok'
+
+    globalThis.fetch = (async (url, init) => {
+      const u = String(url)
+      if (u.startsWith('https://api.github.com/')) {
+        if (holdGh) {
+          await new Promise<void>((resolve) => { ghGate.release = resolve })
+          holdGh = false
+        }
+        if (ghMode === 'error') {
+          return new Response('old token boom', { status: 500 })
+        }
+        if (u.includes('/comments')) return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+        return new Response(
+          JSON.stringify([
+            { number: 99, title: 'Old token leaked issue', state: 'open', updated_at: nowIso, html_url: 'https://github.com/example/old/issues/99', user: { login: 'dev' } }
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+      if (u.startsWith('https://kerjan.example.invalid')) {
+        const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string }
+        if (req.method === 'initialize') {
+          return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: '2025-03-26' } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        if (req.method === 'notifications/initialized') return new Response('', { status: 202 })
+        if (req.method === 'tools/list') {
+          return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { tools: [] } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        return new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: req.id,
+            result: { structuredContent: { tickets: [{ key: 'KJ-77', title: 'Healthy Kerjan ticket', status: 'Open', repo: 'svc' }] } }
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }) as typeof fetch
+
+    const worker = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: {
+        githubEnabled: true,
+        githubRepos: 'example/old',
+        githubIssuesEnabled: true,
+        kerjanEnabled: true,
+        kerjanUrl: 'https://kerjan.example.invalid/mcp'
+      },
+      secrets: { 'github.token': 'ghp_old_inflight', 'kerjan.token': 'kj-inflight' }
+    })
+
+    try {
+      // Case 1: saveSecret during held GitHub success -> stale GH discarded, stays ready, Kerjan still applied!
+      holdGh = true
+      ghMode = 'ok'
+      const p1 = worker.request<AppSnapshot>('delivery.pollNow')
+      await new Promise((r) => setTimeout(r, 20))
+      await worker.request<SecretSaveResult>('delivery.saveSecret', { provider: 'github', token: 'ghp_new_inflight' })
+      ghGate.release?.()
+      const s1 = await p1
+      assert.equal(s1.events.some((e) => e.provider === 'github'), false, 'old token GH events must be discarded')
+      assert.equal(s1.tickets.some((t) => t.key.startsWith('GH:')), false, 'old token GH tickets must be discarded')
+      assert.equal(s1.providers.github.state, 'ready', 'GH must remain ready awaiting next check')
+      assert.equal(s1.providers.kerjan.state, 'ok', 'Kerjan in same poll must still apply')
+      assert.equal(s1.tickets.some((t) => t.key === 'KJ-77'), true)
+      const stored1 = worker.data().storage[LIVE_STORAGE_KEY] as { seenIds: Record<string, string[]>; baselineScopes?: string[] }
+      assert.equal(stored1.seenIds.github.length, 0, 'old token seenIds must not return')
+      assert.equal((stored1.baselineScopes ?? []).some((s) => s.startsWith('github:')), false, 'old token baselineScopes must not return')
+
+      // Case 2: saveSecret during held GitHub 500 error -> stale error discarded, stays ready (not backoff)!
+      holdGh = true
+      ghMode = 'error'
+      const p2 = worker.request<AppSnapshot>('delivery.pollNow')
+      await new Promise((r) => setTimeout(r, 20))
+      await worker.request<SecretSaveResult>('delivery.saveSecret', { provider: 'github', token: 'ghp_new_inflight_2' })
+      ghGate.release?.()
+      const s2 = await p2
+      assert.equal(s2.providers.github.state, 'ready', 'stale GH error must not push new token into backoff')
+      assert.equal(s2.providers.github.lastError, null)
+
+      // Case 3: deleteSecret during held GitHub success -> stale GH discarded, stays unconfigured!
+      holdGh = true
+      ghMode = 'ok'
+      const p3 = worker.request<AppSnapshot>('delivery.pollNow')
+      await new Promise((r) => setTimeout(r, 20))
+      await worker.request<SecretSaveResult>('delivery.deleteSecret', { provider: 'github' })
+      ghGate.release?.()
+      const s3 = await p3
+      assert.equal(s3.events.some((e) => e.provider === 'github'), false)
+      assert.equal(s3.providers.github.state, 'unconfigured')
+
+      // Case 4: scope change during held GitHub success -> out-of-scope repo must not return from old fetch!
+      await worker.request<SecretSaveResult>('delivery.saveSecret', { provider: 'github', token: 'ghp_scope_inflight' })
+      holdGh = true
+      ghMode = 'ok'
+      const p4 = worker.request<AppSnapshot>('delivery.pollNow')
+      await new Promise((r) => setTimeout(r, 20))
+      await worker.request<SettingsUpdateResult>('delivery.updateSettings', { githubRepos: 'example/new' })
+      ghGate.release?.()
+      const s4 = await p4
+      assert.equal(s4.events.some((e) => e.repo === 'example/old'), false, 'out-of-scope repo must not return from stale poll')
+      assert.equal(s4.providers.github.state, 'ready')
+    } finally {
+      globalThis.fetch = origFetch
+      await worker.deactivate()
+    }
+  })
+
+  test('delivery-desk.togglePause command clears queuedFullPoll and bumps modeEpoch when pausing', async () => {
+    const origFetch = globalThis.fetch
+    const origSetTimeout = globalThis.setTimeout
+    const timers: Array<{ fn: () => void; ms: number }> = []
+    globalThis.setTimeout = ((fn: (...args: unknown[]) => void, ms?: number, ...rest: unknown[]) => {
+      const delay = Number(ms ?? 0)
+      if (delay >= 30_000) {
+        timers.push({ fn: () => fn(...rest), ms: delay })
+        return { unref() {} } as unknown as ReturnType<typeof setTimeout>
+      }
+      return origSetTimeout(fn, ms, ...rest)
+    }) as typeof setTimeout
+
+    const kerjanGate: { release: (() => void) | null } = { release: null }
+    let holdKerjan = false
+    let gitlabCalls = 0
+
+    globalThis.fetch = (async (url, init) => {
+      const u = String(url)
+      if (u.startsWith('https://kerjan.example.invalid')) {
+        if (holdKerjan) {
+          await new Promise<void>((resolve) => { kerjanGate.release = resolve })
+          holdKerjan = false
+        }
+        const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string }
+        if (req.method === 'initialize') {
+          return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: '2025-03-26' } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        if (req.method === 'notifications/initialized') return new Response('', { status: 202 })
+        if (req.method === 'tools/list') {
+          return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { tools: [] } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { structuredContent: { tickets: [] } } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (u.startsWith('https://gitlab.example.invalid')) {
+        gitlabCalls += 1
+        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }) as typeof fetch
+
+    const worker = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: {
+        pollIntervalSec: 30,
+        kerjanEnabled: true,
+        kerjanUrl: 'https://kerjan.example.invalid/mcp',
+        gitlabEnabled: true,
+        gitlabUrl: 'https://gitlab.example.invalid',
+        gitlabProjects: 'team/api'
+      },
+      secrets: { 'kerjan.token': 'kj-cmd', 'gitlab.token': 'gl-cmd' }
+    })
+
+    try {
+      await worker.request<AppSnapshot>('delivery.pollNow')
+      await worker.request<AppSnapshot>('delivery.setInterval', { intervalSec: 30 })
+      gitlabCalls = 0
+      holdKerjan = true
+      const checkP = worker.request<{ ok: boolean }>('delivery.pollProvider', { provider: 'kerjan' })
+      await new Promise((r) => origSetTimeout(r, 20))
+      timers[timers.length - 1].fn()
+      // Pause then resume via command while Check is still in flight.
+      const pausedMsg = await worker.command<string>('delivery-desk.togglePause')
+      assert.match(pausedMsg, /paused/i)
+      const resumedMsg = await worker.command<string>('delivery-desk.togglePause')
+      assert.match(resumedMsg, /resumed/i)
+      kerjanGate.release?.()
+      await checkP
+      await new Promise((r) => origSetTimeout(r, 60))
+      assert.equal(gitlabCalls, 0, 'stale queued poll must not fire after togglePause pause+resume')
+    } finally {
+      globalThis.setTimeout = origSetTimeout
+      globalThis.fetch = origFetch
+      await worker.deactivate()
+    }
+  })
 })
