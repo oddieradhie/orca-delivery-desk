@@ -1,7 +1,7 @@
 export const APP_ID = 'delivery-desk'
 export const APP_BRAND = 'Delivery Desk'
-export const APP_VERSION = '0.2.1'
-export const APP_VERSION_LABEL = 'v0.2.1'
+export const APP_VERSION = '0.2.2'
+export const APP_VERSION_LABEL = 'v0.2.2'
 
 export type ProviderId = 'kerjan' | 'gitlab' | 'jenkins' | 'jira' | 'linear' | 'github'
 export const PROVIDER_IDS: readonly ProviderId[] = ['kerjan', 'gitlab', 'jenkins', 'jira', 'linear', 'github']
@@ -134,6 +134,7 @@ export interface DeliverySettings {
   pollIntervalSec: PollIntervalSec
   demoMode: boolean
   allowLocalHttp: boolean
+  allowPrivateHttp: boolean
   desktopNotifications: boolean
   fetchBuildLogs: boolean
   kerjanEnabled: boolean
@@ -160,6 +161,7 @@ export const DEFAULT_SETTINGS: DeliverySettings = {
   pollIntervalSec: 60,
   demoMode: false,
   allowLocalHttp: false,
+  allowPrivateHttp: false,
   desktopNotifications: false,
   fetchBuildLogs: false,
   kerjanEnabled: false,

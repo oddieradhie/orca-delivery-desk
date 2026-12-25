@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "delivery-desk",
   "name": "Delivery Desk",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Read-only monitoring inbox for Kerjan tickets, Jira Cloud, Linear, GitHub Issues, GitLab merge requests, and Jenkins builds, with automatic correlation and manual sending to Orca.",
   "author": {
     "name": "oddieradhie"
@@ -47,7 +47,7 @@
         "text": "0",
         "icon": "bell",
         "tone": "neutral",
-        "tooltip": "Delivery Desk v0.2.1: no unread activity",
+        "tooltip": "Delivery Desk v0.2.2: no unread activity",
         "command": "delivery-desk.refresh"
       }
     ],
@@ -89,6 +89,13 @@
         "key": "allowLocalHttp",
         "title": "Allow local HTTP",
         "description": "Allow http:// endpoints for loopback addresses only (localhost / 127.0.0.1 / [::1]) for local testing.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "allowPrivateHttp",
+        "title": "Allow HTTP for private networks",
+        "description": "Allow http:// endpoints for literal RFC1918 IPv4 addresses only (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16). Warning: credentials and traffic are not encrypted over HTTP. Use only on a trusted network or VPN; prefer HTTPS.",
         "type": "boolean",
         "default": false
       },

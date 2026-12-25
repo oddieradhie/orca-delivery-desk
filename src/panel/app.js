@@ -91,6 +91,7 @@
     destinations: null,
     botChatsState: { loading: false, ok: false, chats: [], canCreateNew: false, reason: '', newChatReason: '' },
     settingsDraft: null,
+    settingsError: '',
     secretInputs: { kerjan: '', gitlab: '', jenkins: '', jira: '', linear: '', github: '' },
     lastResult: null,
     sending: false,
@@ -191,12 +192,12 @@
     }
   }
 
-  function toast(text) {
+  function toast(text, durationMs) {
     clearTimeout(state.toastTimer);
     const box = $('toast');
     if (!box) return;
     box.textContent = text;
-    state.toastTimer = setTimeout(() => { box.textContent = ''; }, 3000);
+    state.toastTimer = setTimeout(() => { box.textContent = ''; }, durationMs || 3000);
   }
 
   function notifyEvent(ev) {
@@ -479,7 +480,7 @@
     if (state.loading && !state.snapshot) {
       base.innerHTML =
         '<div class="empty" style="padding-top:90px">' + icon('refresh', 26) +
-        '<p style="margin-top:12px">Loading Delivery Desk v0.2.1…</p></div>';
+        '<p style="margin-top:12px">Loading Delivery Desk v0.2.2…</p></div>';
       return;
     }
     if (state.loadError && !state.snapshot) {
@@ -571,7 +572,7 @@
     el.textContent = sec + ' s';
   }
 
-  function openDrawer(kind, title, bodyHtml, footerHtml) {
+  function openDrawer(kind, title, bodyHtml, footerHtml, bannerHtml) {
     const layer = $('layer');
     if (!layer) return;
     if (!layer.firstChild) state.openerEl = document.activeElement;
@@ -583,7 +584,12 @@
       '<div class="top spread"><h3>' + esc(title) + '</h3>' +
       '<button type="button" class="icon" title="Close" aria-label="Close" data-action="close-layer">' + icon('close', 16) + '</button></div>' +
       '<div class="inside">' + bodyHtml + '</div>' +
-      (footerHtml ? '<div class="bottom">' + footerHtml + '</div>' : '') +
+      (bannerHtml || footerHtml
+        ? '<div class="drawer-footer">' +
+          (bannerHtml ? '<div class="drawer-banner">' + bannerHtml + '</div>' : '') +
+          (footerHtml ? '<div class="bottom">' + footerHtml + '</div>' : '') +
+          '</div>'
+        : '') +
       '</div>';
     const focusable = layer.querySelector('button, input, select, textarea');
     if (focusable) focusable.focus({ preventScroll: true });
@@ -594,6 +600,7 @@
     if (!layer) return;
     layer.innerHTML = '';
     state.drawerKind = null;
+    state.settingsError = '';
     $('base').inert = false;
     if (state.openerEl && typeof state.openerEl.focus === 'function') {
       state.openerEl.focus({ preventScroll: true });
@@ -675,6 +682,8 @@
       '<div class="group"><label class="check"><input type="checkbox" data-setting="fetchBuildLogs"' + (d.fetchBuildLogs ? ' checked' : '') + '> Fetch the tail of failed Jenkins build logs (redacted)</label></div>' +
       '<div class="group"><label class="check"><input type="checkbox" data-setting="desktopNotifications"' + (d.desktopNotifications ? ' checked' : '') + '> Desktop notifications in addition to panel notifications</label></div>' +
       '<div class="group"><label class="check"><input type="checkbox" data-setting="allowLocalHttp"' + (d.allowLocalHttp ? ' checked' : '') + '> Allow local HTTP (localhost only)</label></div>' +
+      '<div class="group"><label class="check"><input type="checkbox" data-setting="allowPrivateHttp"' + (d.allowPrivateHttp ? ' checked' : '') + '> Allow HTTP for private networks (RFC1918 IPv4 only)</label></div>' +
+      '<div class="hint-box warn" role="note"><b>Warning:</b> HTTP does not encrypt credentials or traffic. Use only on a trusted network or VPN, and prefer HTTPS. Allows only literal IPv4 addresses in 10.0.0.0/8, 172.16.0.0/12, or 192.168.0.0/16.</div>' +
       '</div>' +
       '<div class="break"><div class="section">Data sources (optional)</div>' +
       providerBlock('kerjan', 'Kerjan', 'MCP list_tickets & get_ticket',
@@ -712,7 +721,17 @@
       '<button type="button" class="btn" data-action="close-layer">Cancel</button>' +
       '<button type="button" class="btn primary" data-action="save-settings">Save settings</button>';
 
-    openDrawer('settings', 'Settings · ' + snap.versionLabel, body, footer);
+    const banner = state.settingsError
+      ? '<div class="hint-box warn" role="alert" data-settings-error="true">' + esc(state.settingsError) + '</div>'
+      : '';
+
+    const prevDrawer = $('layer') && $('layer').querySelector('.drawer');
+    const prevScroll = prevDrawer ? prevDrawer.scrollTop : 0;
+    openDrawer('settings', 'Settings · ' + snap.versionLabel, body, footer, banner);
+    if (prevScroll > 0) {
+      const nextDrawer = $('layer') && $('layer').querySelector('.drawer');
+      if (nextDrawer) nextDrawer.scrollTop = prevScroll;
+    }
   }
 
   function showHistoryDrawer() {
@@ -1202,6 +1221,7 @@
 
     if (action === 'open-settings') {
       state.settingsDraft = state.snapshot ? Object.assign({}, state.snapshot.settings) : null;
+      state.settingsError = '';
       showSettingsDrawer();
       return;
     }
@@ -1328,14 +1348,17 @@
       const res = await req('delivery.updateSettings', state.settingsDraft);
       state.snapshot = res.snapshot;
       if (!res.ok) {
-        toast(res.message || 'Settings are not valid.');
+        state.settingsError = res.message || 'Settings are not valid.';
+        showSettingsDrawer();
+        toast(state.settingsError, 6000);
         return;
       }
+      state.settingsError = '';
       state.selectedEventId = null;
       state.selectedTicketKey = null;
       closeLayer();
       render();
-      toast(res.message || 'Settings saved.');
+      toast(res.message || 'Settings saved.', /HTTPS/i.test(res.message || '') ? 6000 : 3000);
       return;
     }
 

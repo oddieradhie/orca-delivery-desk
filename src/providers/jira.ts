@@ -64,11 +64,13 @@ export function adfToText(node: unknown, depth = 0): string {
   return n.type && BLOCK_TYPES.has(n.type) ? inner + '\n' : inner
 }
 
+export const JIRA_CLOUD_URL_ERROR = 'The Jira URL must be a Jira Cloud address (*.atlassian.net). Jira Data Center is not supported yet.'
+
 export function validateJiraConfig(settings: DeliverySettings, hasToken: boolean): { ok: boolean; reason?: string } {
-  const urlCheck = validateServiceUrl(settings.jiraUrl, { allowLocalHttp: settings.allowLocalHttp, label: 'Jira URL' })
+  const urlCheck = validateServiceUrl(settings.jiraUrl, { httpsOnly: true, label: 'Jira URL' })
   if (!urlCheck.ok) return { ok: false, reason: urlCheck.error }
   if (!isAtlassianCloudUrl(urlCheck.url ?? '')) {
-    return { ok: false, reason: 'The Jira URL must be a Jira Cloud address (*.atlassian.net). Jira Data Center is not supported yet.' }
+    return { ok: false, reason: JIRA_CLOUD_URL_ERROR }
   }
   if (!EMAIL_PATTERN.test(settings.jiraEmail.trim())) {
     return { ok: false, reason: 'The Jira account email is missing or not valid.' }
@@ -86,7 +88,7 @@ export function parseJiraProjects(raw: string): string[] {
     .slice(0, MAX_PROJECTS)
 }
 
-function isAtlassianCloudUrl(url: string): boolean {
+export function isAtlassianCloudUrl(url: string): boolean {
   try {
     return new URL(url).hostname.endsWith('.atlassian.net')
   } catch {
@@ -108,11 +110,14 @@ function statusTone(category: string | undefined): BadgeTone {
 
 export async function fetchJira(options: JiraProviderOptions): Promise<ProviderFetchResult> {
   const urlCheck = validateServiceUrl(options.settings.jiraUrl, {
-    allowLocalHttp: options.settings.allowLocalHttp,
+    httpsOnly: true,
     label: 'Jira URL'
   })
   if (!urlCheck.ok || !urlCheck.url || !urlCheck.origin) {
     throw new Error(urlCheck.error ?? 'Jira URL is not valid.')
+  }
+  if (!isAtlassianCloudUrl(urlCheck.url)) {
+    throw new Error(JIRA_CLOUD_URL_ERROR)
   }
   const projects = parseJiraProjects(options.settings.jiraProjects)
   if (projects.length === 0) throw new Error('Jira project scope is not set.')

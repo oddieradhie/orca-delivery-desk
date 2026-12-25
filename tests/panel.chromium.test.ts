@@ -131,8 +131,8 @@ function makeSnapshot(overrides: Partial<AppSnapshot> = {}): AppSnapshot {
     updatedAt: now
   }
   return {
-    version: '0.2.1',
-    versionLabel: 'v0.2.1',
+    version: '0.2.2',
+    versionLabel: 'v0.2.2',
     brand: 'Delivery Desk',
     mode: 'live',
     revision: 1,
@@ -1217,5 +1217,66 @@ window.__handlers['delivery.sendToOrca'] = async function (input) {
     )
     assert.equal(call.input.provider, 'github')
     await page.close()
+  })
+
+  test('settings drawer shows allowPrivateHttp warning, persistent error for rejected settings, and saves Jenkins :8080/ URL', async () => {
+    const scenario = `
+window.__handlers['delivery.updateSettings'] = async function (patch) {
+  if (!patch.allowPrivateHttp && patch.jenkinsEnabled && String(patch.jenkinsUrl || '').startsWith('http://')) {
+    return {
+      ok: false,
+      message: 'Jenkins URL must use HTTPS (HTTP is only allowed for loopback addresses with Allow local HTTP, or literal private IPv4 addresses 10.0.0.0/8, 172.16.0.0/12, or 192.168.0.0/16 with Allow HTTP for private networks).',
+      snapshot: window.__snapshot
+    };
+  }
+  window.__snapshot = Object.assign({}, window.__snapshot, { settings: Object.assign({}, window.__snapshot.settings, patch) });
+  return { ok: true, message: 'Settings saved.', snapshot: window.__snapshot };
+};
+`
+    const page = await openPage(makeSnapshot(), scenario)
+    try {
+      await click(page, '[data-action="open-settings"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-setting="allowPrivateHttp"]\'))')
+      assert.equal(await page.evaluate<boolean>('document.querySelector(\'[data-setting="allowLocalHttp"]\').checked'), false)
+      assert.equal(await page.evaluate<boolean>('document.querySelector(\'[data-setting="allowPrivateHttp"]\').checked'), false)
+
+      const drawerText = await page.evaluate<string>('document.getElementById("layer").innerText')
+      assert.match(drawerText, /Allow HTTP for private networks/i)
+      assert.match(drawerText, /does not encrypt credentials or traffic/i)
+      assert.match(drawerText, /trusted network or VPN/i)
+      assert.match(drawerText, /prefer HTTPS/i)
+
+      // Rejected save keeps drawer open and shows persistent inline alert banner.
+      await page.evaluate(`(() => {
+        const cb = document.querySelector('[data-setting="jenkinsEnabled"]');
+        cb.checked = true;
+        cb.dispatchEvent(new Event('change', { bubbles: true }));
+        const url = document.querySelector('[data-setting="jenkinsUrl"]');
+        url.value = 'http://10.0.0.10:8080/';
+        url.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`)
+      await click(page, '[data-action="save-settings"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-settings-error="true"]\'))')
+      const errText = await page.evaluate<string>('document.querySelector(\'[data-settings-error="true"]\').innerText')
+      assert.match(errText, /Jenkins URL must use HTTPS/i)
+      assert.equal(await page.evaluate<boolean>('Boolean(document.querySelector(".drawer"))'), true)
+
+      // Enabling allowPrivateHttp independently and saving Jenkins :8080/ succeeds and closes drawer.
+      await page.evaluate(`(() => {
+        const priv = document.querySelector('[data-setting="allowPrivateHttp"]');
+        priv.checked = true;
+        priv.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`)
+      await click(page, '[data-action="save-settings"]')
+      await waitFor(page, '!document.querySelector(".drawer")')
+      const savedPatch = await page.evaluate<{ allowLocalHttp: boolean; allowPrivateHttp: boolean; jenkinsUrl: string }>(
+        'window.__calls.filter(function (c) { return c.name === "delivery.updateSettings"; }).pop().input'
+      )
+      assert.equal(savedPatch.allowLocalHttp, false)
+      assert.equal(savedPatch.allowPrivateHttp, true)
+      assert.equal(savedPatch.jenkinsUrl, 'http://10.0.0.10:8080/')
+    } finally {
+      await page.close()
+    }
   })
 })

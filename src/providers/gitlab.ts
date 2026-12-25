@@ -59,6 +59,7 @@ export function parseScopeList(raw: string): string[] {
 export function validateGitLabConfig(settings: DeliverySettings, hasToken: boolean): { ok: boolean; reason?: string } {
   const urlCheck = validateServiceUrl(settings.gitlabUrl, {
     allowLocalHttp: settings.allowLocalHttp,
+    allowPrivateHttp: settings.allowPrivateHttp,
     label: 'GitLab URL'
   })
   if (!urlCheck.ok) return { ok: false, reason: urlCheck.error }
@@ -108,6 +109,7 @@ function isUsefulNote(note: GitLabNote): boolean {
 export async function fetchGitLab(options: GitLabProviderOptions): Promise<ProviderFetchResult> {
   const urlCheck = validateServiceUrl(options.settings.gitlabUrl, {
     allowLocalHttp: options.settings.allowLocalHttp,
+    allowPrivateHttp: options.settings.allowPrivateHttp,
     label: 'GitLab URL'
   })
   if (!urlCheck.ok || !urlCheck.url || !urlCheck.origin) {

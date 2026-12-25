@@ -62,12 +62,12 @@ describe('worker integration', () => {
     await second.deactivate()
   })
 
-  test('enforces version v0.2.1, live/demo isolation, and statusBar updates', async () => {
+  test('enforces version v0.2.2, live/demo isolation, and statusBar updates', async () => {
     const worker = await mountTestWorker(workerModule, { secretProtection: 'os-keyring' })
 
     const liveSnap = await worker.request<AppSnapshot>('delivery.getState')
-    assert.equal(liveSnap.version, '0.2.1')
-    assert.equal(liveSnap.versionLabel, 'v0.2.1')
+    assert.equal(liveSnap.version, '0.2.2')
+    assert.equal(liveSnap.versionLabel, 'v0.2.2')
     assert.equal(liveSnap.mode, 'live')
     assert.equal(liveSnap.events.length, 0)
 
@@ -141,7 +141,7 @@ describe('worker integration', () => {
     assert.ok(toggleOut.includes('paused'))
 
     const statusOut = await worker.command<string>('delivery-desk.status')
-    assert.ok(statusOut.includes('v0.2.1'))
+    assert.ok(statusOut.includes('v0.2.2'))
 
     assert.deepEqual(worker.refusals, [])
     await worker.deactivate()
@@ -393,5 +393,120 @@ describe('worker integration', () => {
 
     const differentId: TicketOrcaLink = { ...base, id: 'l5', messageId: 'msg-2', targetConfirmed: true }
     assert.equal(mergeTicketLink([withId1], differentId).length, 2)
+  })
+
+  test('saves and reloads allowPrivateHttp with Jenkins :8080/ URL, rejects invalid URLs, and stops HTTP when disabled', async () => {
+    const first = await mountTestWorker(workerModule, { secretProtection: 'os-keyring' })
+    const initial = await first.request<AppSnapshot>('delivery.getState')
+    assert.equal(initial.settings.allowLocalHttp, false)
+    assert.equal(initial.settings.allowPrivateHttp, false)
+
+    // Default flag off rejects private HTTP without mutating settings.
+    const rejectedOff = await first.request<SettingsUpdateResult>('delivery.updateSettings', {
+      jenkinsEnabled: true,
+      jenkinsUrl: 'http://10.0.0.10:8080/',
+      jenkinsJobs: 'team/api-service'
+    })
+    assert.equal(rejectedOff.ok, false)
+    assert.match(rejectedOff.message ?? '', /HTTPS/i)
+    assert.equal(rejectedOff.snapshot.settings.jenkinsEnabled, false)
+    assert.equal(rejectedOff.snapshot.settings.jenkinsUrl, '')
+
+    // Enabling allowLocalHttp alone still rejects RFC1918 private HTTP.
+    const rejectedLocalOnly = await first.request<SettingsUpdateResult>('delivery.updateSettings', {
+      allowLocalHttp: true,
+      allowPrivateHttp: false,
+      jenkinsEnabled: true,
+      jenkinsUrl: 'http://10.0.0.10:8080/',
+      jenkinsJobs: 'team/api-service'
+    })
+    assert.equal(rejectedLocalOnly.ok, false)
+
+    // Invalid hosts and Jira Cloud over HTTP stay rejected even when allowPrivateHttp is true.
+    for (const badUrl of [
+      'http://jenkins.internal:8080/',
+      'http://169.254.169.254:8080/',
+      'http://012.0.0.1:8080/',
+      'http://user:pass@10.0.0.10:8080/'
+    ]) {
+      const bad = await first.request<SettingsUpdateResult>('delivery.updateSettings', {
+        allowPrivateHttp: true,
+        jenkinsEnabled: true,
+        jenkinsUrl: badUrl,
+        jenkinsJobs: 'team/api-service'
+      })
+      assert.equal(bad.ok, false, `expected rejection for ${badUrl}`)
+    }
+    const badJira = await first.request<SettingsUpdateResult>('delivery.updateSettings', {
+      allowLocalHttp: true,
+      allowPrivateHttp: true,
+      jiraEnabled: true,
+      jiraUrl: 'http://site-name.atlassian.net',
+      jiraEmail: 'reader@example.invalid',
+      jiraProjects: 'SYN'
+    })
+    assert.equal(badJira.ok, false)
+
+    // Valid private HTTP Jenkins with :8080 and trailing slash saves cleanly.
+    await first.request<SecretSaveResult>('delivery.saveSecret', { provider: 'jenkins', token: 'jk-synth-token' })
+    const savedPrivate = await first.request<SettingsUpdateResult>('delivery.updateSettings', {
+      allowLocalHttp: false,
+      allowPrivateHttp: true,
+      jenkinsEnabled: true,
+      jenkinsUrl: 'http://10.0.0.10:8080/',
+      jenkinsJobs: 'team/api-service'
+    })
+    assert.equal(savedPrivate.ok, true)
+    assert.equal(savedPrivate.snapshot.settings.allowPrivateHttp, true)
+    assert.equal(savedPrivate.snapshot.settings.allowLocalHttp, false)
+    assert.equal(savedPrivate.snapshot.settings.jenkinsUrl, 'http://10.0.0.10:8080/')
+    assert.equal(savedPrivate.snapshot.providers.jenkins.state, 'ready')
+
+    const persisted = first.data()
+    await first.deactivate()
+
+    // Reload worker from persisted state: flag and Jenkins URL remain valid.
+    const second = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: persisted.settings,
+      storage: persisted.storage,
+      secrets: persisted.secrets
+    })
+    const reloaded = await second.request<AppSnapshot>('delivery.getState')
+    assert.equal(reloaded.settings.allowPrivateHttp, true)
+    assert.equal(reloaded.settings.jenkinsUrl, 'http://10.0.0.10:8080/')
+    assert.equal(reloaded.providers.jenkins.state, 'ready')
+
+    // Changing allowPrivateHttp back to false with a NEW invalid URL is still rejected.
+    const rejectedChangeWhileTightening = await second.request<SettingsUpdateResult>('delivery.updateSettings', {
+      allowPrivateHttp: false,
+      jenkinsUrl: 'http://192.168.1.50:8080/'
+    })
+    assert.equal(rejectedChangeWhileTightening.ok, false)
+
+    // Tightening allowPrivateHttp back to false on the existing URL succeeds, marks Jenkins incomplete, and stops polling HTTP.
+    const origFetch = globalThis.fetch
+    let fetchCalls = 0
+    globalThis.fetch = (async () => {
+      fetchCalls += 1
+      throw new Error('unexpected HTTP request after allowPrivateHttp disabled')
+    }) as typeof fetch
+    try {
+      const tightened = await second.request<SettingsUpdateResult>('delivery.updateSettings', {
+        allowPrivateHttp: false
+      })
+      assert.equal(tightened.ok, true)
+      assert.equal(tightened.snapshot.settings.allowPrivateHttp, false)
+      assert.equal(tightened.snapshot.providers.jenkins.state, 'unconfigured')
+      assert.match(tightened.snapshot.providers.jenkins.lastError ?? '', /HTTPS/i)
+      assert.match(tightened.message ?? '', /HTTPS/i)
+
+      const polled = await second.request<AppSnapshot>('delivery.pollNow')
+      assert.equal(polled.providers.jenkins.state, 'unconfigured')
+      assert.equal(fetchCalls, 0)
+    } finally {
+      globalThis.fetch = origFetch
+      await second.deactivate()
+    }
   })
 })

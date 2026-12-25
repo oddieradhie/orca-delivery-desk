@@ -545,6 +545,20 @@ html.light #app .btn:hover, html.light #app .search .icon:hover { background: #d
   border-bottom: 1px solid var(--line);
 }
 .drawer .inside { padding: 15px 16px; flex: 1; }
+.drawer .drawer-footer {
+  position: sticky;
+  bottom: 0;
+  background: var(--panel);
+  z-index: 2;
+}
+.drawer .drawer-banner {
+  padding: 10px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+}
+.drawer .drawer-banner .hint-box {
+  margin-top: 0;
+}
 .drawer .bottom {
   display: flex;
   align-items: center;
@@ -553,8 +567,6 @@ html.light #app .btn:hover, html.light #app .search .icon:hover { background: #d
   gap: 8px;
   padding: 12px 16px;
   border-top: 1px solid var(--line);
-  position: sticky;
-  bottom: 0;
   background: var(--panel);
 }
 

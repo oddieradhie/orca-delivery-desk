@@ -20,6 +20,7 @@ interface RawRecord {
 export function validateKerjanConfig(settings: DeliverySettings, hasToken: boolean): { ok: boolean; reason?: string } {
   const urlCheck = validateServiceUrl(settings.kerjanUrl, {
     allowLocalHttp: settings.allowLocalHttp,
+    allowPrivateHttp: settings.allowPrivateHttp,
     label: 'Kerjan MCP URL'
   })
   if (!urlCheck.ok) return { ok: false, reason: urlCheck.error }
@@ -179,6 +180,7 @@ function normalizeTicketUrl(raw: string, baseUrl: string): string | undefined {
 export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<ProviderFetchResult> {
   const urlCheck = validateServiceUrl(options.settings.kerjanUrl, {
     allowLocalHttp: options.settings.allowLocalHttp,
+    allowPrivateHttp: options.settings.allowPrivateHttp,
     label: 'Kerjan MCP URL'
   })
   if (!urlCheck.ok || !urlCheck.url || !urlCheck.origin) {

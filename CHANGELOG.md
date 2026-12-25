@@ -3,6 +3,23 @@
 All notable changes to **Delivery Desk** are recorded in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.2.2] - 2026-12-25
+
+### Added
+- Opt-in **Allow HTTP for private networks** setting (`allowPrivateHttp`, default `false`) in the manifest, protocol/settings, worker, and the panel's **Mode & safety options** section, independent from `allowLocalHttp`.
+- Clearly visible warning in the manifest description and Settings drawer that HTTP does not encrypt credentials or traffic, to use only on a trusted network or VPN, and to prefer HTTPS.
+- Strict `isPrivateIpv4Literal` check in `src/core/security.ts` permitting HTTP only for literal dotted-decimal RFC1918 IPv4 addresses (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`). Rejects hostnames, alternate numeric formats (octal, hex, decimal integer, shortened, leading zeros), userinfo, backslashes in authority, link-local addresses, public IPs, and IPv6.
+- Persistent inline alert banner inside the Settings drawer (above Cancel / Save settings) for rejected settings.
+
+### Changed
+- Configurable sources (Jenkins, GitLab, Kerjan) validate URLs consistently with both `allowLocalHttp` and `allowPrivateHttp` at save time, config check, and runtime.
+- Cloud endpoints (Jira Cloud, Linear, GitHub Issues) remain HTTPS-only regardless of either HTTP option, and Jira Cloud enforces `httpsOnly` and `*.atlassian.net` consistently across save, config, and runtime.
+- Tightening `allowPrivateHttp` or `allowLocalHttp` back to `false` saves cleanly for unchanged existing sources, re-evaluates provider health immediately (including on `orca.settings.onDidChange`), clears any backoff retry, and stops further HTTP requests.
+- The version is **0.2.2** in `orca-plugin.json`, `package.json`, the protocol constant, the panel title, the loading label, the status bar tooltip, `README.md`, and the refreshed demo screenshot.
+
+### Tests
+- Added boundary and flag-independence tests for `allowPrivateHttp` and `allowLocalHttp`, save/reload/tighten worker tests, mocked Jenkins private HTTP request and redirect/cross-origin tests, and Chromium tests covering the warning, rejected settings feedback, and saving a Jenkins URL with `:8080` and trailing slash.
+
 ## [0.2.1] - 2026-12-24
 
 ### Changed

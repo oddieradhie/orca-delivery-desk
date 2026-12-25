@@ -62,9 +62,45 @@ export function sanitizeErrorMessage(err: unknown, extraSecrets: readonly string
   return cleaned.length > 260 ? cleaned.slice(0, 257) + '...' : cleaned
 }
 
+const STRICT_IPV4_DOTTED = /^(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0,2})$/
+
+function extractRawAuthority(raw: string): string | null {
+  const match = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/([^/?#]*)/.exec(raw)
+  return match ? match[1] : null
+}
+
+function extractRawHost(authority: string): string {
+  const atIdx = authority.lastIndexOf('@')
+  const hostPort = atIdx >= 0 ? authority.slice(atIdx + 1) : authority
+  if (hostPort.startsWith('[')) {
+    const end = hostPort.indexOf(']')
+    return end >= 0 ? hostPort.slice(0, end + 1) : hostPort
+  }
+  const colonIdx = hostPort.indexOf(':')
+  return colonIdx >= 0 ? hostPort.slice(0, colonIdx) : hostPort
+}
+
 export function isLoopbackHost(hostname: string): boolean {
   const h = hostname.toLowerCase().replace(/^\[|\]$/g, '')
   return h === 'localhost' || h === '127.0.0.1' || h === '::1'
+}
+
+export function isPrivateIpv4Literal(rawHost: string): boolean {
+  if (!STRICT_IPV4_DOTTED.test(rawHost)) return false
+  const parts = rawHost.split('.').map(Number)
+  if (parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false
+  const [a, b] = parts
+  if (a === 10) return true
+  if (a === 172 && b >= 16 && b <= 31) return true
+  if (a === 192 && b === 168) return true
+  return false
+}
+
+export interface UrlValidationOptions {
+  allowLocalHttp?: boolean
+  allowPrivateHttp?: boolean
+  httpsOnly?: boolean
+  label?: string
 }
 
 export interface UrlValidationResult {
@@ -76,7 +112,7 @@ export interface UrlValidationResult {
 
 export function validateServiceUrl(
   raw: string,
-  options: { allowLocalHttp?: boolean; label?: string } = {}
+  options: UrlValidationOptions = {}
 ): UrlValidationResult {
   const label = options.label ?? 'URL'
   const trimmed = String(raw ?? '').trim()
@@ -89,22 +125,33 @@ export function validateServiceUrl(
   } catch {
     return { ok: false, error: `${label} is not valid.` }
   }
-  if (parsed.username || parsed.password) {
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return { ok: false, error: `The ${label} protocol is not supported. Use HTTPS.` }
+  }
+  const authority = extractRawAuthority(trimmed)
+  if (authority === null || authority.includes('\\')) {
+    return { ok: false, error: `${label} is not valid.` }
+  }
+  if (parsed.username || parsed.password || authority.includes('@')) {
     return { ok: false, error: `${label} must not contain a username or password in the URL.` }
   }
   if (parsed.protocol === 'https:') {
     return { ok: true, url: parsed.toString().replace(/\/+$/, ''), origin: parsed.origin }
   }
-  if (parsed.protocol === 'http:') {
-    if (options.allowLocalHttp && isLoopbackHost(parsed.hostname)) {
-      return { ok: true, url: parsed.toString().replace(/\/+$/, ''), origin: parsed.origin }
-    }
-    return {
-      ok: false,
-      error: `${label} must use HTTPS (HTTP is only allowed for localhost when the local HTTP option is on).`
-    }
+  if (options.httpsOnly) {
+    return { ok: false, error: `${label} must use HTTPS.` }
   }
-  return { ok: false, error: `The ${label} protocol is not supported. Use HTTPS.` }
+  if (options.allowLocalHttp && isLoopbackHost(parsed.hostname)) {
+    return { ok: true, url: parsed.toString().replace(/\/+$/, ''), origin: parsed.origin }
+  }
+  const rawHost = extractRawHost(authority)
+  if (options.allowPrivateHttp && rawHost === parsed.hostname && isPrivateIpv4Literal(rawHost)) {
+    return { ok: true, url: parsed.toString().replace(/\/+$/, ''), origin: parsed.origin }
+  }
+  return {
+    ok: false,
+    error: `${label} must use HTTPS (HTTP is only allowed for loopback addresses with Allow local HTTP, or literal private IPv4 addresses 10.0.0.0/8, 172.16.0.0/12, or 192.168.0.0/16 with Allow HTTP for private networks).`
+  }
 }
 
 export function validateExternalLink(raw: string | undefined | null): string | undefined {

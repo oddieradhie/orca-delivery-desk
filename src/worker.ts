@@ -47,7 +47,7 @@ import {
 } from './core/store'
 import { fetchGitHub, validateGitHubConfig } from './providers/github'
 import { fetchGitLab, validateGitLabConfig } from './providers/gitlab'
-import { fetchJira, validateJiraConfig } from './providers/jira'
+import { JIRA_CLOUD_URL_ERROR, fetchJira, isAtlassianCloudUrl, validateJiraConfig } from './providers/jira'
 import { fetchLinear, validateLinearConfig } from './providers/linear'
 import { fetchJenkins, validateJenkinsConfig } from './providers/jenkins'
 import { fetchKerjanMcp, validateKerjanConfig } from './providers/kerjan'
@@ -73,6 +73,7 @@ function coerceSettings(raw: Record<string, unknown> | null | undefined): Delive
     pollIntervalSec,
     demoMode: Boolean(s.demoMode),
     allowLocalHttp: Boolean(s.allowLocalHttp),
+    allowPrivateHttp: Boolean(s.allowPrivateHttp),
     desktopNotifications: Boolean(s.desktopNotifications),
     fetchBuildLogs: Boolean(s.fetchBuildLogs),
     kerjanEnabled: Boolean(s.kerjanEnabled),
@@ -437,6 +438,33 @@ export default function activate(orca: OrcaWorkerApi): void {
     return buildSnapshot()
   }
 
+  const syncProviderHealth = (runners = makeRunners()): boolean => {
+    let needsHttpsNotice = false
+    for (const p of PROVIDER_IDS) {
+      if (!runners[p].isEnabled(settings)) {
+        liveState.providerHealth[p].state = 'disabled'
+        liveState.providerHealth[p].lastError = null
+        liveState.providerHealth[p].nextRetryAt = null
+      } else {
+        const cfg = runners[p].isConfigured(settings, Boolean(secretCache[p]))
+        if (!cfg.ok) {
+          liveState.providerHealth[p].state = 'unconfigured'
+          liveState.providerHealth[p].lastError = cfg.reason ?? null
+          liveState.providerHealth[p].nextRetryAt = null
+          if (cfg.reason && /HTTPS/i.test(cfg.reason)) needsHttpsNotice = true
+        } else if (
+          liveState.providerHealth[p].state === 'disabled' ||
+          liveState.providerHealth[p].state === 'unconfigured' ||
+          (liveState.providerHealth[p].lastSuccessAt === null && liveState.providerHealth[p].consecutiveErrors === 0)
+        ) {
+          liveState.providerHealth[p].state = liveState.providerHealth[p].lastSuccessAt ? 'ok' : 'ready'
+          liveState.providerHealth[p].lastError = null
+        }
+      }
+    }
+    return needsHttpsNotice
+  }
+
   const loadAll = async (): Promise<void> => {
     try {
       const rawSettings = await orca.settings.get()
@@ -470,21 +498,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       ensureDemoSeeded()
     }
 
-    const runners = makeRunners()
-    for (const p of PROVIDER_IDS) {
-      if (!runners[p].isEnabled(settings)) {
-        liveState.providerHealth[p].state = 'disabled'
-      } else {
-        const cfg = runners[p].isConfigured(settings, Boolean(secretCache[p]))
-        if (!cfg.ok) {
-          liveState.providerHealth[p].state = 'unconfigured'
-          liveState.providerHealth[p].lastError = cfg.reason ?? null
-        } else if (liveState.providerHealth[p].lastSuccessAt === null && liveState.providerHealth[p].consecutiveErrors === 0) {
-          liveState.providerHealth[p].state = 'ready'
-          liveState.providerHealth[p].lastError = null
-        }
-      }
-    }
+    syncProviderHealth()
 
     await broadcastState()
     scheduleNextPoll()
@@ -599,18 +613,40 @@ export default function activate(orca: OrcaWorkerApi): void {
     await ensureReady()
     const patch = (input ?? {}) as Partial<DeliverySettings>
     const next = coerceSettings({ ...settings, ...patch })
+    const tightenedHttpPolicy =
+      (settings.allowPrivateHttp && !next.allowPrivateHttp) ||
+      (settings.allowLocalHttp && !next.allowLocalHttp)
 
-    const urlChecks: Array<{ enabled: boolean; url: string; label: string }> = [
-      { enabled: next.kerjanEnabled, url: next.kerjanUrl, label: 'Kerjan MCP URL' },
-      { enabled: next.gitlabEnabled, url: next.gitlabUrl, label: 'GitLab URL' },
-      { enabled: next.jenkinsEnabled, url: next.jenkinsUrl, label: 'Jenkins URL' },
-      { enabled: next.jiraEnabled, url: next.jiraUrl, label: 'Jira URL' }
+    const urlChecks: Array<{
+      enabled: boolean
+      wasEnabled: boolean
+      url: string
+      prevUrl: string
+      label: string
+      httpsOnly?: boolean
+    }> = [
+      { enabled: next.kerjanEnabled, wasEnabled: settings.kerjanEnabled, url: next.kerjanUrl, prevUrl: settings.kerjanUrl, label: 'Kerjan MCP URL' },
+      { enabled: next.gitlabEnabled, wasEnabled: settings.gitlabEnabled, url: next.gitlabUrl, prevUrl: settings.gitlabUrl, label: 'GitLab URL' },
+      { enabled: next.jenkinsEnabled, wasEnabled: settings.jenkinsEnabled, url: next.jenkinsUrl, prevUrl: settings.jenkinsUrl, label: 'Jenkins URL' },
+      { enabled: next.jiraEnabled, wasEnabled: settings.jiraEnabled, url: next.jiraUrl, prevUrl: settings.jiraUrl, label: 'Jira URL', httpsOnly: true }
     ]
     for (const check of urlChecks) {
       if (check.enabled && check.url) {
-        const res = validateServiceUrl(check.url, { allowLocalHttp: next.allowLocalHttp, label: check.label })
+        const res = validateServiceUrl(check.url, {
+          httpsOnly: check.httpsOnly,
+          allowLocalHttp: check.httpsOnly ? false : next.allowLocalHttp,
+          allowPrivateHttp: check.httpsOnly ? false : next.allowPrivateHttp,
+          label: check.label
+        })
         if (!res.ok) {
+          const unchangedExisting = check.wasEnabled && check.url === check.prevUrl
+          if (tightenedHttpPolicy && !check.httpsOnly && unchangedExisting) {
+            continue
+          }
           return { ok: false, message: res.error, snapshot: buildSnapshot() }
+        }
+        if (check.httpsOnly && check.label === 'Jira URL' && !isAtlassianCloudUrl(res.url ?? '')) {
+          return { ok: false, message: JIRA_CLOUD_URL_ERROR, snapshot: buildSnapshot() }
         }
       }
     }
@@ -631,30 +667,18 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (settings.demoMode) ensureDemoSeeded()
     }
 
-    const runners = makeRunners()
-    for (const p of PROVIDER_IDS) {
-      if (!runners[p].isEnabled(settings)) {
-        liveState.providerHealth[p].state = 'disabled'
-        liveState.providerHealth[p].lastError = null
-        liveState.providerHealth[p].nextRetryAt = null
-      } else {
-        const cfg = runners[p].isConfigured(settings, Boolean(secretCache[p]))
-        if (!cfg.ok) {
-          liveState.providerHealth[p].state = 'unconfigured'
-          liveState.providerHealth[p].lastError = cfg.reason ?? null
-        } else if (liveState.providerHealth[p].state === 'disabled' || liveState.providerHealth[p].state === 'unconfigured') {
-          liveState.providerHealth[p].state = liveState.providerHealth[p].lastSuccessAt ? 'ok' : 'ready'
-          liveState.providerHealth[p].lastError = null
-        }
-      }
-    }
+    const needsHttpsNotice = syncProviderHealth()
 
     await persistModeState('live')
     if (settings.demoMode) await persistModeState('demo')
     scheduleNextPoll()
     await broadcastState()
 
-    return { ok: true, message: 'Settings saved.', snapshot: buildSnapshot() }
+    const message =
+      tightenedHttpPolicy && needsHttpsNotice
+        ? 'Settings saved. Polling paused for enabled sources that no longer meet HTTPS or HTTP policy.'
+        : 'Settings saved.'
+    return { ok: true, message, snapshot: buildSnapshot() }
   })
 
   orca.panels.handle('delivery.saveSecret', async (input): Promise<SecretSaveResult> => {
@@ -842,6 +866,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         const raw = await orca.settings.get()
         settings = coerceSettings(raw as Record<string, unknown>)
         if (settings.demoMode) ensureDemoSeeded()
+        syncProviderHealth()
         scheduleNextPoll()
         await broadcastState()
       } catch {

@@ -1,9 +1,9 @@
-# Delivery Desk v0.2.1
+# Delivery Desk v0.2.2
 
 An Orca plugin that monitors activity from **Jira Cloud**, **Linear**, **GitHub Issues**, **Kerjan (MCP)**, **GitLab** (GitLab.com and self-managed), and **Jenkins** (including multibranch jobs) in one Inbox. Every source is read **read-only**. The plugin correlates activity across sources, then prepares **manual** sending to an Orca Bot or Agent. Nothing is sent automatically.
 
 - Repository: https://github.com/oddieradhie/orca-delivery-desk
-- Version: **0.2.1** (`orca-plugin.json`, `CHANGELOG.md`)
+- Version: **0.2.2** (`orca-plugin.json`, `CHANGELOG.md`)
 - License: [MIT](./LICENSE)
 - Status: initial release. Not yet published to the Orca catalog.
 
@@ -197,9 +197,14 @@ All sources are optional and off by default. Enable only the ones you need. The 
 
 ### Security options
 
-- URLs must use `https://`. HTTP is only allowed for `localhost`, `127.0.0.1`, or `[::1]`, and only when **Allow local HTTP** is enabled.
+- URLs must use `https://` by default.
+- **Allow local HTTP** (off by default) allows `http://` for loopback addresses only (`localhost`, `127.0.0.1`, or `[::1]`) for local testing.
+- **Allow HTTP for private networks** (off by default, independent of Allow local HTTP) allows `http://` only for literal dotted-decimal RFC1918 IPv4 addresses (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) on configurable sources (Jenkins, GitLab, and Kerjan). Hostnames, alternate numeric IP formats (octal, hex, decimal, shortened, leading zeros), userinfo, link-local addresses (`169.254.0.0/16`), public IPs, and IPv6 addresses are rejected.
+  - **Warning:** HTTP does not encrypt credentials or traffic. Use it only on a trusted network or VPN, and prefer HTTPS.
+- Cloud endpoints (Jira Cloud, Linear, and GitHub Issues) always require `https://` regardless of either HTTP option.
 - HTTP redirects (`3xx`) and cross-origin requests are blocked so authentication headers do not leak.
 - A scope can be entered without credentials. A URL must not contain a username or token.
+- Turning either HTTP flag back off immediately marks affected enabled sources as incomplete and stops polling them; no further HTTP requests are sent.
 
 ## Polling and Correlation
 
@@ -270,7 +275,7 @@ The plugin calls the Orca CLI with `execFile`, without a shell. Arguments are se
 | Source shows an error in the footer | Wrong token, wrong URL, or the service is rate limiting | Check the URL and scope. The plugin retries with backoff. |
 | `approval_required` during install | The plugin asks for permission to run code | Review the permissions and fingerprint, then repeat with `--approve` only if they match. |
 | Send blocked with `no_active_sender_terminal` | The worker has no sender identity, or Orca does not support `bot chats new` yet | Use **Copy prompt** and paste into your chat. |
-| URL rejected | HTTP without the loopback option, or the URL contains credentials | Use `https://`. Remove the username and token from the URL. |
+| URL rejected | HTTP without the matching opt-in flag, non-literal or non-RFC1918 address, cloud endpoint over HTTP, or credentials in the URL | Use `https://` (preferred), or for configurable sources on a trusted network enable **Allow HTTP for private networks** with a literal RFC1918 IPv4 address (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`). Remove any username or token from the URL. |
 | Orca CLI not found | The CLI location is not on PATH | Set `ORCA_CLI_COMMAND` to the location of the Orca CLI. |
 | Link shows "target not confirmed" | The Orca receipt does not include a matching chat ID | Check the target chat in Orca. The plugin does not treat it as sent. |
 
@@ -308,7 +313,7 @@ git diff --check                      # whitespace and line endings
 
 ## Repository Layout
 
-- `orca-plugin.json`: manifest v2 (`id: delivery-desk`, `version: 0.2.1`).
+- `orca-plugin.json`: manifest v2 (`id: delivery-desk`, `version: 0.2.2`).
 - `src/protocol.ts`: data contract, version, and request/event types.
 - `src/worker.ts`: worker entry, panel handlers, polling, and status bar.
 - `src/core/`: redaction and security, correlation, polling coordinator, separate storage, demo dataset, and the Orca bridge.

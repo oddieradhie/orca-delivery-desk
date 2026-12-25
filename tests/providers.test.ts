@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import { DEFAULT_SETTINGS, type DeliverySettings } from '../src/protocol'
-import { fetchGitLab } from '../src/providers/gitlab'
+import { validateGitLabConfig, fetchGitLab } from '../src/providers/gitlab'
 import { safeFetchText } from '../src/providers/http'
-import { buildJenkinsJobApiUrl, fetchJenkins } from '../src/providers/jenkins'
-import { fetchKerjanMcp, parseMcpResponseBody } from '../src/providers/kerjan'
+import { buildJenkinsJobApiUrl, fetchJenkins, validateJenkinsConfig } from '../src/providers/jenkins'
+import { fetchJira, validateJiraConfig } from '../src/providers/jira'
+import { fetchKerjanMcp, parseMcpResponseBody, validateKerjanConfig } from '../src/providers/kerjan'
 
 function makeResponse(body: string, init: { status?: number; headers?: Record<string, string> } = {}): Response {
   return new Response(body, {
@@ -165,7 +166,7 @@ describe('providers (synthetic fixtures)', () => {
       ['initialize', 'notifications/initialized', 'tools/call', 'tools/call']
     )
     assert.equal(seen[0].params?.protocolVersion, '2025-03-26')
-    assert.equal((seen[0].params?.clientInfo as { version?: string } | undefined)?.version, '0.2.1')
+    assert.equal((seen[0].params?.clientInfo as { version?: string } | undefined)?.version, '0.2.2')
     assert.equal(seen[1].hasId, false)
     assert.equal(seen[2].headers.get('Mcp-Session-Id'), 'sess-1')
     assert.equal(seen[2].headers.get('MCP-Protocol-Version'), '2025-06-18')
@@ -415,5 +416,145 @@ describe('providers (synthetic fixtures)', () => {
         }),
       /cross-origin/i
     )
+  })
+
+  test('Jenkins supports private RFC1918 HTTP with :8080 and trailing slash only when allowPrivateHttp is enabled', async () => {
+    const seenUrls: string[] = []
+    const fetchImpl: typeof fetch = async (url) => {
+      const u = String(url)
+      seenUrls.push(u)
+      if (u.endsWith('/consoleText')) {
+        return new Response('step 1 ok\nBuild failed', { status: 200, headers: { 'Content-Type': 'text/plain' } })
+      }
+      return makeResponse(
+        JSON.stringify({
+          _class: 'hudson.model.FreeStyleProject',
+          name: 'api-service',
+          fullName: 'team/api-service',
+          url: 'http://10.0.0.10:8080/job/team/job/api-service/',
+          lastBuild: {
+            number: 12,
+            result: 'FAILURE',
+            building: false,
+            timestamp: 1734680000000,
+            url: 'http://10.0.0.10:8080/job/team/job/api-service/12/',
+            actions: [{ lastBuiltRevision: { SHA1: 'abc1234def56' } }]
+          }
+        })
+      )
+    }
+
+    const baseJenkins: DeliverySettings = {
+      ...DEFAULT_SETTINGS,
+      jenkinsEnabled: true,
+      jenkinsUrl: 'http://10.0.0.10:8080/',
+      jenkinsJobs: 'team/api-service',
+      jenkinsUsername: 'ci-reader',
+      fetchBuildLogs: true
+    }
+
+    // Blocked when only allowLocalHttp is enabled; fetch is never called.
+    assert.equal(validateJenkinsConfig({ ...baseJenkins, allowLocalHttp: true, allowPrivateHttp: false }, true).ok, false)
+    await assert.rejects(
+      () => fetchJenkins({ settings: { ...baseJenkins, allowLocalHttp: true, allowPrivateHttp: false }, token: 'tok', fetchImpl }),
+      /HTTPS/i
+    )
+    assert.equal(seenUrls.length, 0)
+
+    // Allowed when only allowPrivateHttp is enabled; no double slash after :8080.
+    assert.equal(validateJenkinsConfig({ ...baseJenkins, allowLocalHttp: false, allowPrivateHttp: true }, true).ok, true)
+    const res = await fetchJenkins({
+      settings: { ...baseJenkins, allowLocalHttp: false, allowPrivateHttp: true },
+      token: 'tok-private-synth',
+      fetchImpl
+    })
+    assert.equal(res.events.length, 1)
+    assert.equal(res.events[0].buildNumber, 12)
+    assert.ok(seenUrls[0].startsWith('http://10.0.0.10:8080/job/team/job/api-service/api/json?tree='))
+    assert.ok(!seenUrls[0].includes('8080//job/'))
+    assert.equal(seenUrls[1], 'http://10.0.0.10:8080/job/team/job/api-service/12/consoleText')
+
+    // Redirects and cross-origin build URLs remain blocked on private HTTP.
+    await assert.rejects(
+      () =>
+        fetchJenkins({
+          settings: { ...baseJenkins, allowPrivateHttp: true },
+          token: 'tok-private-synth',
+          fetchImpl: async () => new Response('', { status: 302, headers: { Location: 'http://10.0.0.11:8080/' } })
+        }),
+      /redirect/i
+    )
+    const crossOriginBuildFetch: typeof fetch = async (url) => {
+      const u = String(url)
+      if (u.includes('10.0.0.99')) {
+        throw new Error('should not fetch cross-origin consoleText')
+      }
+      return makeResponse(
+        JSON.stringify({
+          _class: 'hudson.model.FreeStyleProject',
+          name: 'api-service',
+          fullName: 'team/api-service',
+          url: 'http://10.0.0.10:8080/job/team/job/api-service/',
+          lastBuild: {
+            number: 13,
+            result: 'FAILURE',
+            building: false,
+            timestamp: 1734680000000,
+            url: 'http://10.0.0.99:8080/job/team/job/api-service/13/'
+          }
+        })
+      )
+    }
+    const crossRes = await fetchJenkins({
+      settings: { ...baseJenkins, allowPrivateHttp: true },
+      token: 'tok-private-synth',
+      fetchImpl: crossOriginBuildFetch
+    })
+    assert.equal(crossRes.events.length, 1)
+    assert.equal(crossRes.events[0].logSnippet, undefined)
+  })
+
+  test('configurable sources respect allowPrivateHttp consistently while Jira Cloud stays HTTPS-only', async () => {
+    const gitlabPrivate: DeliverySettings = {
+      ...DEFAULT_SETTINGS,
+      gitlabEnabled: true,
+      gitlabUrl: 'http://192.168.10.20/',
+      gitlabProjects: 'group/api'
+    }
+    assert.equal(validateGitLabConfig(gitlabPrivate, true).ok, false)
+    assert.equal(validateGitLabConfig({ ...gitlabPrivate, allowPrivateHttp: true }, true).ok, true)
+    await assert.rejects(() => fetchGitLab({ settings: gitlabPrivate, token: 'gl-tok', fetchImpl: async () => makeResponse('[]') }), /HTTPS/i)
+    const glRes = await fetchGitLab({
+      settings: { ...gitlabPrivate, allowPrivateHttp: true },
+      token: 'gl-tok',
+      fetchImpl: async () => makeResponse('[]')
+    })
+    assert.deepEqual(glRes.events, [])
+
+    const kerjanPrivate: DeliverySettings = {
+      ...DEFAULT_SETTINGS,
+      kerjanEnabled: true,
+      kerjanUrl: 'http://172.16.5.4:8080/mcp'
+    }
+    assert.equal(validateKerjanConfig(kerjanPrivate, true).ok, false)
+    assert.equal(validateKerjanConfig({ ...kerjanPrivate, allowPrivateHttp: true }, true).ok, true)
+    await assert.rejects(() => fetchKerjanMcp({ settings: kerjanPrivate, token: 'kj-tok', fetchImpl: async () => makeResponse('{}') }), /HTTPS/i)
+
+    // Cloud endpoints remain HTTPS-only even when both HTTP flags are enabled.
+    const jiraHttp: DeliverySettings = {
+      ...DEFAULT_SETTINGS,
+      allowLocalHttp: true,
+      allowPrivateHttp: true,
+      jiraEnabled: true,
+      jiraUrl: 'http://site-name.atlassian.net',
+      jiraEmail: 'reader@example.invalid',
+      jiraProjects: 'SYN'
+    }
+    assert.equal(validateJiraConfig(jiraHttp, true).ok, false)
+    await assert.rejects(() => fetchJira({ settings: jiraHttp, token: 'jira-tok', fetchImpl: async () => makeResponse('{}') }), /HTTPS/i)
+
+    const jiraNonCloud: DeliverySettings = { ...jiraHttp, jiraUrl: 'https://10.0.0.5:8080' }
+    assert.equal(validateJiraConfig(jiraNonCloud, true).ok, false)
+    await assert.rejects(() => fetchJira({ settings: jiraNonCloud, token: 'jira-tok', fetchImpl: async () => makeResponse('{}') }), /atlassian\.net/i)
   })
 })

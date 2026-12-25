@@ -61,6 +61,7 @@ const BUILD_TREE =
 export function validateJenkinsConfig(settings: DeliverySettings, hasToken: boolean): { ok: boolean; reason?: string } {
   const urlCheck = validateServiceUrl(settings.jenkinsUrl, {
     allowLocalHttp: settings.allowLocalHttp,
+    allowPrivateHttp: settings.allowPrivateHttp,
     label: 'Jenkins URL'
   })
   if (!urlCheck.ok) return { ok: false, reason: urlCheck.error }
@@ -160,6 +161,7 @@ function deriveRepoAndBranch(fullName: string, explicitBranch?: string): { repo:
 export async function fetchJenkins(options: JenkinsProviderOptions): Promise<ProviderFetchResult> {
   const urlCheck = validateServiceUrl(options.settings.jenkinsUrl, {
     allowLocalHttp: options.settings.allowLocalHttp,
+    allowPrivateHttp: options.settings.allowPrivateHttp,
     label: 'Jenkins URL'
   })
   if (!urlCheck.ok || !urlCheck.url || !urlCheck.origin) {
