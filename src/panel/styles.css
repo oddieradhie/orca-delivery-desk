@@ -729,6 +729,33 @@ html.light #app .switch button.on { background: #e1e5fc; color: #2f3894; }
 .token-docs-link {
   margin-top: 6px;
 }
+.settings-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  align-items: center;
+  margin-top: 10px;
+}
+.beta-badge {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: 0.02em;
+  color: #f3c97c;
+  background: rgba(243, 201, 124, 0.16);
+  border: 1px solid rgba(243, 201, 124, 0.38);
+}
+html.light #app .beta-badge {
+  color: #8a5300;
+  background: #fff3d6;
+  border-color: #e4be73;
+}
 .gitlab-actions {
   display: flex;
   flex-wrap: wrap;

@@ -726,10 +726,11 @@
     return esc(text) + (isRequired ? ' <span class="req-mark" aria-hidden="true">*</span><span class="sr-only"> (required)</span>' : '');
   }
 
-  function tokenDocsHtml(pId) {
-    const docsBtn = (label, url) =>
-      '<button type="button" class="textbtn" data-action="open-external" data-url="' + esc(url) + '">' + icon('external', 12) + esc(label) + '</button>';
+  function docsBtn(label, url) {
+    return '<button type="button" class="textbtn" data-action="open-external" data-url="' + esc(url) + '">' + icon('external', 12) + esc(label) + '</button>';
+  }
 
+  function tokenDocsHtml(pId) {
     let steps = '';
     if (pId === 'gitlab') {
       steps =
@@ -1063,10 +1064,12 @@
       const tokenRequired = isEnabled && !hasSecret;
       const isDirty = hasUnsavedProviderChanges(pId, d, snap.settings);
       const tokenBtnLabel = hasSecret ? 'Replace token' : 'Save token';
+      const isBeta = pId === 'jira' || pId === 'linear';
+      const titleHtml = '<b>' + esc(title) + '</b>' + (isBeta ? ' <span class="beta-badge" data-beta-badge="' + pId + '">Beta</span>' : '');
       return (
         '<div class="provider-card" data-provider-card="' + pId + '">' +
         '<div class="spread provider-card-head">' +
-        '<div class="line grow">' + mark(pId) + '<div class="grow"><b>' + esc(title) + '</b><div class="tiny">' + esc(desc) + '</div></div></div>' +
+        '<div class="line grow">' + mark(pId) + '<div class="grow">' + titleHtml + '<div class="tiny">' + esc(desc) + '</div></div></div>' +
         '<div class="line provider-head-actions" data-provider-head-actions="' + pId + '">' + renderProviderHeadActions(pId, h) + '</div>' +
         '</div>' +
         '<div data-provider-check-slot="' + pId + '">' + renderProviderCheckSlot(pId) + '</div>' +
@@ -1158,7 +1161,11 @@
         '</div>'
       ) +
       '</div>' +
-      '<p class="note break">All connections are read-only. No credentials are stored in regular configuration files or sent to logs. Sending to Orca is always manual after you review the message.</p>';
+      '<p class="note break">All connections are read-only. No credentials are stored in regular configuration files or sent to logs. Sending to Orca is always manual after you review the message.</p>' +
+      '<div class="settings-links" data-settings-links="true">' +
+      docsBtn('Report an issue', 'https://github.com/oddieradhie/orca-delivery-desk/issues') +
+      docsBtn('Contribute on GitHub', 'https://github.com/oddieradhie/orca-delivery-desk') +
+      '</div>';
 
     const footer =
       '<button type="button" class="btn" data-action="close-layer">Cancel</button>' +

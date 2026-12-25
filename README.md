@@ -165,7 +165,7 @@ Turn on **Synthetic demo mode** in the plugin settings to see the panel with sam
 
 ## Configuring Each Source
 
-All sources are optional and off by default. Enable only the ones you need. The examples below use the synthetic `.invalid` domain and sample values. Replace them with your own.
+All sources are optional and off by default. Enable only the ones you need. The examples below use the synthetic `.invalid` domain and sample values. Replace them with your own. **Jira** and **Linear** are currently **Beta** because they have only been tested with simulated data so far — report findings at <https://github.com/oddieradhie/orca-delivery-desk/issues>.
 
 ### Kerjan (MCP)
 
@@ -352,6 +352,10 @@ git diff --check                      # whitespace and line endings
 - `src/panel/`: HTML, CSS, and JS interface.
 - `tests/`: synthetic fixture tests.
 - `docs/screenshots/`: screenshot of the demo panel.
+
+## Contributing
+
+See [CONTRIBUTING.md](./CONTRIBUTING.md) for how to report issues, run tests and plugin checks locally, and submit pull requests against `main` (real-account testing for Jira and Linear is especially welcome).
 
 ## License
 

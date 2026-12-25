@@ -2147,4 +2147,56 @@ window.__handlers['delivery.listBotChats'] = async function () {
       await page.close()
     }
   })
+
+  test('Settings shows Report an issue and Contribute on GitHub links via openExternal, Beta badges only on Jira and Linear, and no overflow at 320/340 px', async () => {
+    const page = await openPage(makeSnapshot(), `
+window.__openedUrls = [];
+window.orca.shell.openExternal = async function (url) {
+  window.__openedUrls.push(url);
+  return { opened: true };
+};
+`)
+    try {
+      await click(page, '[data-action="open-settings"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-settings-links="true"]\'))')
+
+      // Exactly Jira and Linear carry Beta badges.
+      const betaProviders = await page.evaluate<string[]>(
+        'Array.from(document.querySelectorAll("[data-beta-badge]")).map(function (el) { return el.getAttribute("data-beta-badge"); })'
+      )
+      assert.deepEqual(betaProviders.sort(), ['jira', 'linear'])
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-beta-badge="jira"]\').innerText.trim()'), 'Beta')
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-beta-badge="linear"]\').innerText.trim()'), 'Beta')
+
+      // Both bottom links exist outside provider cards, with exact URLs and openExternal wiring.
+      const links = await page.evaluate<Array<{ text: string; url: string; insideCard: boolean }>>(
+        `Array.from(document.querySelectorAll('[data-settings-links="true"] button[data-action="open-external"]')).map(function (b) {
+          return { text: b.innerText.trim(), url: b.getAttribute('data-url'), insideCard: Boolean(b.closest('.provider-card')) };
+        })`
+      )
+      assert.deepEqual(links, [
+        { text: 'Report an issue', url: 'https://github.com/oddieradhie/orca-delivery-desk/issues', insideCard: false },
+        { text: 'Contribute on GitHub', url: 'https://github.com/oddieradhie/orca-delivery-desk', insideCard: false }
+      ])
+
+      await click(page, '[data-settings-links="true"] [data-url="https://github.com/oddieradhie/orca-delivery-desk/issues"]')
+      await click(page, '[data-settings-links="true"] [data-url="https://github.com/oddieradhie/orca-delivery-desk"]')
+      await waitFor(page, 'window.__openedUrls.length === 2')
+      assert.deepEqual(await page.evaluate<string[]>('window.__openedUrls'), [
+        'https://github.com/oddieradhie/orca-delivery-desk/issues',
+        'https://github.com/oddieradhie/orca-delivery-desk'
+      ])
+
+      // Zero horizontal overflow at both 320 px and 340 px.
+      for (const width of [320, 340]) {
+        await page.cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false })
+        const overflow = await page.evaluate<boolean>(
+          'document.querySelector(".drawer").scrollWidth > document.querySelector(".drawer").clientWidth + 1'
+        )
+        assert.equal(overflow, false, `Settings drawer must not overflow at ${width}px`)
+      }
+    } finally {
+      await page.close()
+    }
+  })
 })
