@@ -304,16 +304,32 @@ html.light #app .unread { background: #4f5bd5; }
   height: 29px;
   flex: none;
   border-radius: 8px;
-  background: #34304e;
-  color: #bea9ff;
+  background: #302a52;
+  color: #cbb8ff;
   margin-top: 1px;
 }
-.git { background: #412c29; }
-.ci { background: #283748; color: #96c4fd; }
-html.light #app .mark { background: #e8e4fb; color: #5b43b8; }
-html.light #app .git { background: #fdeae5; }
-html.light #app .ci { background: #e2effd; color: #1f5ea6; }
-.mark .k { font-size: 17px; line-height: 1; font-weight: 800; letter-spacing: -1.5px; }
+.prov-kerjan { --prov-bg: #302a52; --prov-fg: #cbb8ff; }
+.prov-gitlab { --prov-bg: #422b1f; --prov-fg: #ffb078; }
+.prov-jenkins { --prov-bg: #1f3447; --prov-fg: #85cbff; }
+.prov-jira { --prov-bg: #1b363a; --prov-fg: #6ce3e3; }
+.prov-linear { --prov-bg: #293052; --prov-fg: #b3c2ff; }
+.prov-github { --prov-bg: #1f382b; --prov-fg: #7ce3ab; }
+html.light #app .prov-kerjan { --prov-bg: #eeeaff; --prov-fg: #563ab0; }
+html.light #app .prov-gitlab { --prov-bg: #fff0e5; --prov-fg: #b8450f; }
+html.light #app .prov-jenkins { --prov-bg: #e5f3ff; --prov-fg: #0e5a9e; }
+html.light #app .prov-jira { --prov-bg: #e2f7f7; --prov-fg: #0a686e; }
+html.light #app .prov-linear { --prov-bg: #e8ecff; --prov-fg: #3444b0; }
+html.light #app .prov-github { --prov-bg: #e5f7ed; --prov-fg: #146b3f; }
+.mark[class*="prov-"] { background: var(--prov-bg); color: var(--prov-fg); }
+.prov-mini {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--prov-fg);
+  flex: none;
+}
+.prov-foot-item { gap: 4px; }
+html.light #app .mark { background: #eeeaff; color: #563ab0; }
 
 .tag {
   font-weight: 500;
@@ -508,6 +524,7 @@ html.light #app .btn:hover, html.light #app .search .icon:hover { background: #d
 .foot .line { gap: 6px; }
 .foot .dot { width: 5px; height: 5px; }
 .foot .providers { gap: 13px; flex-wrap: wrap; }
+.foot > .line:last-child { white-space: nowrap; flex: none; }
 .empty { padding: 36px 18px; text-align: center; color: var(--mut); }
 .empty-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 14px; }
 .note { font-size: 12px; line-height: 1.5; color: var(--mut); }

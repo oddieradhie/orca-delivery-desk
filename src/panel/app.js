@@ -3,7 +3,6 @@
 
   const PROVIDER_IDS = ['kerjan', 'gitlab', 'jenkins', 'jira', 'linear', 'github'];
   const PROVIDER_NAMES = { kerjan: 'Kerjan', gitlab: 'GitLab', jenkins: 'Jenkins', jira: 'Jira', linear: 'Linear', github: 'GitHub Issues' };
-  const MARK_LETTERS = { kerjan: 'K', jira: 'J', linear: 'L', github: 'GH' };
   const TRACKER_PREFIXES = [['JIRA:', 'jira'], ['LINEAR:', 'linear'], ['GH:', 'github']];
   const SEND_REQUEST_TIMEOUT_MS = 25_000;
 
@@ -40,11 +39,39 @@
     '<path d="M2 8 15 1l13 7-13 7Z" fill="#c3c9ff"/>' +
     '<path d="m8.5 4.5 13 7" stroke="#666cb5" stroke-width="2"/></svg>';
 
-  const GITLAB_SVG =
-    '<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">' +
-    '<path fill="#fc6d26" d="M12 22 2 15Q.5 14 1 12L4.1 2.5q.5-1 1.1 0L8 9h8l2.8-6.5q.6-1 1.1 0L23 12q.5 2-1 3z"/>' +
-    '<path fill="#e24329" d="M8 9h8l-4 13zM1 12l3-9 4 6zm22 0-3-9-4 6z"/>' +
-    '<path fill="#fca326" d="m1 12 11 10-10-7zm22 0L12 22l10-7z"/></svg>';
+  const PROVIDER_ICONS = {
+    // Perforated ticket
+    kerjan:
+      '<path d="M4 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2.2a2.3 2.3 0 0 0 0 5.6V17a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-2.2a2.3 2.3 0 0 0 0-5.6Z"/>' +
+      '<path d="M14.5 5.5v1.6M14.5 10.6v2.8M14.5 16.9v1.6"/>',
+    // Merge request
+    gitlab:
+      '<circle cx="7" cy="6.5" r="2.1"/>' +
+      '<circle cx="7" cy="17.5" r="2.1"/>' +
+      '<circle cx="17" cy="14.5" r="2.1"/>' +
+      '<path d="M7 8.6v6.8M17 12.4V9.8a2.5 2.5 0 0 0-2.5-2.5h-2.8"/>' +
+      '<path d="M13.3 5.7 11.4 7.3l1.9 1.6"/>',
+    // Pipeline stages
+    jenkins:
+      '<rect x="3.5" y="9" width="4.5" height="6" rx="1.2"/>' +
+      '<rect x="9.75" y="9" width="4.5" height="6" rx="1.2"/>' +
+      '<rect x="16" y="9" width="4.5" height="6" rx="1.2"/>' +
+      '<path d="M8 12h1.75M14.25 12H16"/>',
+    // Kanban columns
+    jira:
+      '<rect x="3.5" y="4.5" width="4.4" height="11" rx="1.1"/>' +
+      '<rect x="9.8" y="4.5" width="4.4" height="15" rx="1.1"/>' +
+      '<rect x="16.1" y="4.5" width="4.4" height="8" rx="1.1"/>',
+    // Progress ring
+    linear:
+      '<circle cx="12" cy="12" r="8" stroke-opacity="0.35"/>' +
+      '<path d="M12 4a8 8 0 1 1-7.2 11.5"/>' +
+      '<path d="M12 12 16.5 7.5"/>',
+    // Issue circle with center dot
+    github:
+      '<circle cx="12" cy="12" r="8"/>' +
+      '<circle cx="12" cy="12" r="2" fill="currentColor" stroke="none"/>'
+  };
 
   // Stored link key for sends without a ticket. Kept as-is so existing links still match.
   const NO_TICKET_KEY = 'UMUM';
@@ -152,14 +179,22 @@
     );
   }
 
+  function providerIconSvg(provider, size) {
+    const w = size || 16;
+    const p = PROVIDER_ICONS[provider] ? provider : 'kerjan';
+    return (
+      '<svg aria-hidden="true" width="' + w + '" height="' + w +
+      '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" ' +
+      'stroke-linecap="round" stroke-linejoin="round">' + PROVIDER_ICONS[p] + '</svg>'
+    );
+  }
+
   function mark(provider) {
-    if (provider === 'gitlab') {
-      return '<span class="mark git" aria-label="GitLab">' + GITLAB_SVG + '</span>';
-    }
-    if (provider === 'jenkins') {
-      return '<span class="mark ci" aria-label="Jenkins">' + icon('ci', 16) + '</span>';
-    }
-    return '<span class="mark" aria-label="' + esc(PROVIDER_NAMES[provider] || 'Kerjan') + '"><span class="k">' + esc(MARK_LETTERS[provider] || 'K') + '</span></span>';
+    const p = PROVIDER_ICONS[provider] ? provider : 'kerjan';
+    return (
+      '<span class="mark prov-' + esc(p) + '" data-provider-mark="' + esc(p) + '" aria-label="' +
+      esc(PROVIDER_NAMES[p] || 'Kerjan') + '">' + providerIconSvg(p, 16) + '</span>'
+    );
   }
 
   function trackerOfKey(key) {
@@ -537,7 +572,13 @@
       const h = snap.providers[p];
       const m = HEALTH_META[h.state] || HEALTH_META.disabled;
       const tip = PROVIDER_NAMES[p] + ': ' + m.label + (h.lastError ? ' — ' + h.lastError : (h.notice ? ' — ' + h.notice : ''));
-      return '<span class="line" title="' + esc(tip) + '"><span class="dot ' + m.dot + '"></span>' + esc(PROVIDER_NAMES[p]) + '</span>';
+      return (
+        '<span class="line prov-foot-item" data-footer-provider="' + esc(p) + '" title="' + esc(tip) + '">' +
+        '<span class="dot ' + m.dot + '" aria-hidden="true"></span>' +
+        '<span class="prov-mini prov-' + esc(p) + '" aria-hidden="true">' + providerIconSvg(p, 12) + '</span>' +
+        '<span>' + esc(PROVIDER_NAMES[p]) + '</span>' +
+        '</span>'
+      );
     }).join('');
 
     base.innerHTML =

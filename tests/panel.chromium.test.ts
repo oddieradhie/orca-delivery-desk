@@ -1713,4 +1713,86 @@ window.__handlers['delivery.deleteSecret'] = async function (input) {
       await page.close()
     }
   })
+
+  test('renders all six generic SVG icons consistently across Inbox, filters, Settings, and footer at 320/412/820 px in dark and light themes', async () => {
+    const now = 1_700_000_000_000
+    const ev = (id: string, provider: 'kerjan' | 'gitlab' | 'jenkins' | 'jira' | 'linear' | 'github', key: string) => ({
+      id,
+      provider,
+      ticketKey: key,
+      kind: 'comment' as const,
+      title: `Activity ${provider}`,
+      author: 'Sarah',
+      subtitle: `${provider} · synthetic`,
+      body: `Sample ${provider}`,
+      repo: 'example/synthetic-service',
+      timestamp: now,
+      unread: true,
+      correlation: { status: 'cocok' as const, reason: 'Matched by key.', matchedBy: ['key' as const] }
+    })
+    const snap = makeSnapshot({
+      events: [
+        ev('e1', 'kerjan', 'DEMO-1'),
+        ev('e2', 'gitlab', 'DEMO-2'),
+        ev('e3', 'jenkins', 'DEMO-3'),
+        ev('e4', 'jira', 'JIRA:SYN-1'),
+        ev('e5', 'linear', 'LINEAR:ENG-1'),
+        ev('e6', 'github', 'GH:example/synthetic-service#1')
+      ],
+      unreadCount: 6
+    })
+    const page = await openPage(snap)
+    try {
+      for (const theme of ['dark', 'light'] as const) {
+        await page.evaluate(`(() => {
+          document.documentElement.classList.remove('dark', 'light');
+          document.documentElement.classList.add('${theme}');
+        })()`)
+        for (const width of [320, 412, 820]) {
+          await page.cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false })
+          await sleep(30)
+          const check = await page.evaluate<{
+            overflow: boolean
+            inboxMarks: string[]
+            footerItems: number
+            footerDots: number
+            footerSvgs: number
+            hasBrandLogo: boolean
+          }>(`(() => {
+            const app = document.getElementById('app');
+            const inboxMarks = Array.from(document.querySelectorAll('#items [data-provider-mark]')).map(el => el.getAttribute('data-provider-mark'));
+            return {
+              overflow: app.scrollWidth > app.clientWidth + 1,
+              inboxMarks,
+              footerItems: document.querySelectorAll('.foot [data-footer-provider]').length,
+              footerDots: document.querySelectorAll('.foot .dot').length,
+              footerSvgs: document.querySelectorAll('.foot .prov-mini svg').length,
+              hasBrandLogo: app.innerHTML.includes('#fc6d26')
+            };
+          })()`)
+          assert.equal(check.overflow, false, `overflow at ${width}px ${theme}`)
+          assert.deepEqual(check.inboxMarks.sort(), ['github', 'gitlab', 'jenkins', 'jira', 'kerjan', 'linear'])
+          assert.equal(check.footerItems, 6)
+          assert.equal(check.footerDots, 6)
+          assert.equal(check.footerSvgs, 6)
+          assert.equal(check.hasBrandLogo, false)
+        }
+      }
+
+      // Filter drawer and Settings drawer show all six generic provider icons with accessible labels.
+      await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: 412, height: 900, deviceScaleFactor: 1, mobile: false })
+      await click(page, '[data-action="open-filters"]')
+      await waitFor(page, 'document.querySelectorAll("#layer [data-provider-mark]").length === 6')
+      await click(page, '[data-action="close-layer"]')
+
+      await click(page, '[data-action="open-settings"]')
+      await waitFor(page, 'document.querySelectorAll("#layer .provider-card [data-provider-mark]").length === 6')
+      const settingOverflow = await page.evaluate<boolean>(
+        'document.querySelector(".drawer").scrollWidth > document.querySelector(".drawer").clientWidth + 1'
+      )
+      assert.equal(settingOverflow, false)
+    } finally {
+      await page.close()
+    }
+  })
 })

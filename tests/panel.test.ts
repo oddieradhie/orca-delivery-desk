@@ -54,6 +54,12 @@ describe('panel UI & manifest consistency', () => {
     assert.ok(js.includes('delivery.notify'))
     assert.ok(js.includes('Mismatch'))
     assert.ok(js.includes('Demo'))
+    // Six original generic inline SVG icons, no brand logo paths.
+    for (const p of ['kerjan', 'gitlab', 'jenkins', 'jira', 'linear', 'github']) {
+      assert.ok(js.includes(`${p}:`), `missing generic icon definition for ${p}`)
+    }
+    assert.ok(!js.includes('#fc6d26'), 'brand logo color must not remain')
+    assert.ok(!js.includes('MARK_LETTERS'), 'letter placeholders must be replaced with SVG icons')
   })
 
   test('no real credentials, private keys, or non-synthetic HTTP URLs appear in source/fixtures', () => {
