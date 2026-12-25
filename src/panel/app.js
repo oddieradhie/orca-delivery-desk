@@ -75,6 +75,30 @@
     'Custom instruction': ''
   };
 
+  const PROVIDER_SETTING_KEYS = {
+    kerjan: ['kerjanEnabled', 'kerjanUrl', 'kerjanProject'],
+    gitlab: ['gitlabEnabled', 'gitlabUrl', 'gitlabProjects', 'allowLocalHttp', 'allowPrivateHttp'],
+    jenkins: ['jenkinsEnabled', 'jenkinsUrl', 'jenkinsJobs', 'jenkinsUsername', 'allowLocalHttp', 'allowPrivateHttp'],
+    jira: ['jiraEnabled', 'jiraUrl', 'jiraEmail', 'jiraProjects'],
+    linear: ['linearEnabled', 'linearTeams'],
+    github: ['githubEnabled', 'githubRepos']
+  };
+
+  function hasUnsavedProviderChanges(pId, draft, saved) {
+    if (!draft || !saved) return false;
+    const keys = PROVIDER_SETTING_KEYS[pId] || [];
+    for (const k of keys) {
+      const a = draft[k];
+      const b = saved[k];
+      if (typeof a === 'boolean' || typeof b === 'boolean') {
+        if (Boolean(a) !== Boolean(b)) return true;
+      } else if (String(a == null ? '' : a).trim() !== String(b == null ? '' : b).trim()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   const state = {
     snapshot: null,
     tab: 0,
@@ -92,6 +116,7 @@
     botChatsState: { loading: false, ok: false, chats: [], canCreateNew: false, reason: '', newChatReason: '' },
     settingsDraft: null,
     settingsError: '',
+    secretFeedback: {},
     gitlabTest: { loading: false, ok: null, message: '' },
     gitlabDiscovery: { loading: false, ok: null, message: '', projects: [], selected: {}, truncated: false, source: '' },
     gitlabTestReqId: 0,
@@ -605,6 +630,7 @@
     layer.innerHTML = '';
     state.drawerKind = null;
     state.settingsError = '';
+    state.secretFeedback = {};
     state.gitlabTestReqId += 1;
     state.gitlabDiscoverReqId += 1;
     state.gitlabTest.loading = false;
@@ -641,7 +667,7 @@
         '<ol>' +
         '<li>In GitLab (GitLab.com or self-managed), open your profile → <b>Edit profile</b> → <b>Access Tokens</b> (or <b>Preferences</b> → <b>Access tokens</b>).</li>' +
         '<li>Click <b>Add new token</b>, set an expiration date, and select only the <b>read_api</b> scope.</li>' +
-        '<li>Create the token, copy it right away, paste it above, and click <b>Save</b>.</li>' +
+        '<li>Create the token, copy it right away, paste it above, and click <b>Save token</b>.</li>' +
         '</ol>' +
         '<div class="tiny">Access limit: read-only API access to groups and projects visible to that account. Do not grant write scopes.</div>' +
         '<div class="token-docs-link">' + docsBtn('GitLab token docs', 'https://docs.gitlab.com/user/profile/personal_access_tokens/') + '</div>';
@@ -650,7 +676,7 @@
         '<ol>' +
         '<li>Sign in to Jenkins, click your username in the top-right corner, and open <b>Security</b> (<code>/me/security</code>).</li>' +
         '<li>Under <b>API Token</b>, click <b>Add new Token</b>, give it a label, and click <b>Generate</b>.</li>' +
-        '<li>Copy the token right away (Jenkins shows it once), enter your Jenkins username above for Basic auth, paste the token, and click <b>Save</b>.</li>' +
+        '<li>Copy the token right away (Jenkins shows it once), enter your Jenkins username above for Basic auth, paste the token, and click <b>Save token</b>.</li>' +
         '</ol>' +
         '<div class="tiny">Access limit: use an account with <b>Overall/Read</b> and <b>Job/Read</b> only (no build or configure rights).</div>' +
         '<div class="token-docs-link">' + docsBtn('Jenkins API token docs', 'https://www.jenkins.io/doc/book/system-administration/authenticating-scripted-clients/') + '</div>';
@@ -660,7 +686,7 @@
         '<li>In GitHub, open <b>Settings</b> → <b>Developer settings</b> → <b>Personal access tokens</b> → <b>Fine-grained tokens</b>.</li>' +
         '<li>Click <b>Generate new token</b>, choose <b>Only select repositories</b>, and pick the repos you monitor.</li>' +
         '<li>Under <b>Repository permissions</b>, set <b>Issues</b> to <b>Read-only</b> (<b>Metadata: Read-only</b> is included automatically).</li>' +
-        '<li>Generate, copy the token, paste it above, and click <b>Save</b>.</li>' +
+        '<li>Generate, copy the token, paste it above, and click <b>Save token</b>.</li>' +
         '</ol>' +
         '<div class="tiny">Access limit: github.com only; no Contents, Pull requests, or write scopes needed. Org repos may require admin approval.</div>' +
         '<div class="token-docs-link">' + docsBtn('GitHub token docs', 'https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens') + '</div>';
@@ -669,7 +695,7 @@
         '<ol>' +
         '<li>Open your Atlassian account → <b>Security</b> → <b>API tokens</b> (link below).</li>' +
         '<li>Create a <b>classic (unscoped) API token</b> with a label and copy it right away.</li>' +
-        '<li>Enter the matching reader account email above, paste the token, and click <b>Save</b>.</li>' +
+        '<li>Enter the matching reader account email above, paste the token, and click <b>Save token</b>.</li>' +
         '</ol>' +
         '<div class="tiny">Access limit: Jira Cloud only (<code>*.atlassian.net</code>). Use a dedicated account with <b>Browse projects</b> only on selected projects. Scoped API tokens require Atlassian\'s <code>api.atlassian.com</code> gateway, which Delivery Desk does not support yet.</div>' +
         '<div class="token-docs-link">' + docsBtn('Atlassian API tokens', 'https://id.atlassian.com/manage-profile/security/api-tokens') + '</div>';
@@ -678,7 +704,7 @@
         '<ol>' +
         '<li>In Linear, open <b>Settings</b> → <b>Account</b> → <b>Security &amp; Access</b>.</li>' +
         '<li>Under <b>Personal API keys</b>, create a key with <b>Read</b> permission only and limit it to the teams you monitor if available.</li>' +
-        '<li>Copy the key right away (shown once), paste it above, and click <b>Save</b>.</li>' +
+        '<li>Copy the key right away (shown once), paste it above, and click <b>Save token</b>.</li>' +
         '</ol>' +
         '<div class="tiny">Access limit: Linear Cloud only (<code>api.linear.app</code>). Admins may need to allow Member API keys in workspace settings.</div>' +
         '<div class="token-docs-link">' + docsBtn('Linear API docs', 'https://linear.app/docs/api-and-webhooks') + '</div>';
@@ -687,7 +713,7 @@
         '<p class="tiny">Menu steps vary by Kerjan tenant, so Delivery Desk does not guess them.</p>' +
         '<ol>' +
         '<li>Ask your Kerjan administrator for a <b>read-only</b> MCP access token scoped to your project.</li>' +
-        '<li>Paste the token into the field above and click <b>Save</b>.</li>' +
+        '<li>Paste the token into the field above and click <b>Save token</b>.</li>' +
         '</ol>' +
         '<div class="tiny">Access limit: Delivery Desk calls only read-only tools (<code>list_tickets</code> and <code>get_ticket</code>).</div>';
     }
@@ -768,6 +794,48 @@
     openDrawer('filters', 'Filter activity', body, '');
   }
 
+  function renderProviderStatusSlot(pId, h, isDirty) {
+    const fb = state.secretFeedback[pId] || null;
+    let html = '';
+    if (fb && !fb.ok) {
+      html += '<div class="provider-err" role="alert" data-secret-feedback="' + esc(pId) + '">' + esc(fb.message) + '</div>';
+    } else if (fb && fb.ok) {
+      if (isDirty) {
+        html += '<div class="hint-box tiny" role="status" data-secret-feedback="' + esc(pId) + '">Token saved. Click Save settings to apply your changes.</div>';
+      } else {
+        html += '<div class="provider-notice" role="status" data-secret-feedback="' + esc(pId) + '">' + esc(fb.message) + '</div>';
+      }
+    }
+    if (h && h.notice) {
+      html += '<div class="provider-notice">' + esc(h.notice) + '</div>';
+    }
+    if (h && h.lastError) {
+      if (isDirty && h.state === 'unconfigured') {
+        html +=
+          '<div class="provider-saved-status" data-saved-status="' + esc(pId) + '">' +
+          '<b>Saved settings status:</b> ' + esc(h.lastError) + ' Click <b>Save settings</b> to apply your changes.' +
+          '</div>';
+      } else if (isDirty) {
+        html +=
+          '<div class="provider-err" data-provider-error="' + esc(pId) + '" data-saved-status="' + esc(pId) + '">' +
+          '<b>Saved settings error:</b> ' + esc(h.lastError) + ' Unsaved draft changes have not been applied yet.' +
+          '</div>';
+      } else {
+        html += '<div class="provider-err" data-provider-error="' + esc(pId) + '">' + esc(h.lastError) + '</div>';
+      }
+    }
+    return html;
+  }
+
+  function updateProviderStatusSlot(pId) {
+    if (state.drawerKind !== 'settings' || !state.snapshot || !state.settingsDraft) return;
+    const slot = document.querySelector('[data-provider-status-slot="' + pId + '"]');
+    if (!slot) return;
+    const h = state.snapshot.providers[pId];
+    const isDirty = hasUnsavedProviderChanges(pId, state.settingsDraft, state.snapshot.settings);
+    slot.innerHTML = renderProviderStatusSlot(pId, h, isDirty);
+  }
+
   function showSettingsDrawer() {
     const snap = state.snapshot;
     if (!snap) return;
@@ -785,6 +853,8 @@
       const isEnabled = Boolean(d[enabledKey]);
       const hasSecret = sec.configured[pId];
       const tokenRequired = isEnabled && !hasSecret;
+      const isDirty = hasUnsavedProviderChanges(pId, d, snap.settings);
+      const tokenBtnLabel = hasSecret ? 'Replace token' : 'Save token';
       return (
         '<div class="provider-card" data-provider-card="' + pId + '">' +
         '<div class="spread">' +
@@ -799,19 +869,18 @@
           ? (hasSecret
               ? '<b>Token saved</b> (saved encrypted in the OS keyring). Leave this field blank to keep it — no reentry needed.'
               : (isEnabled
-                  ? 'Required to poll. No token saved yet — enter a token and click Save.'
+                  ? 'Required to poll. No token saved yet — enter a token and click Save token.'
                   : 'Status: no token saved yet.'))
           : 'Warning: the OS keyring is not available; token storage is turned off.') +
         '</div>' +
         '<div class="secret-row">' +
         '<input type="password" autocomplete="off" placeholder="' + (hasSecret ? 'Leave blank to keep saved token…' : 'Enter token…') + '" data-secret-input="' + pId + '"' + (tokenRequired ? ' aria-required="true"' : '') + ' value="' + esc(state.secretInputs[pId]) + '"' + (keyringOk ? '' : ' disabled') + '>' +
-        '<button type="button" class="btn" data-action="save-secret" data-provider="' + pId + '"' + (keyringOk ? '' : ' disabled') + '>Save</button>' +
+        '<button type="button" class="btn" data-action="save-secret" data-provider="' + pId + '" aria-label="' + esc(tokenBtnLabel + ' for ' + title) + '"' + (keyringOk ? '' : ' disabled') + '>' + tokenBtnLabel + '</button>' +
         (hasSecret ? '<button type="button" class="btn danger" title="Remove token" aria-label="Remove token ' + esc(title) + '" data-action="delete-secret" data-provider="' + pId + '">' + icon('trash', 14) + '</button>' : '') +
         '</div>' +
         tokenDocsHtml(pId) +
         '</div>' +
-        (h.notice ? '<div class="provider-notice">' + esc(h.notice) + '</div>' : '') +
-        (h.lastError ? '<div class="provider-err">' + esc(h.lastError) + '</div>' : '') +
+        '<div data-provider-status-slot="' + pId + '">' + renderProviderStatusSlot(pId, h, isDirty) + '</div>' +
         '</div>'
       );
     };
@@ -1380,6 +1449,7 @@
     if (action === 'open-settings') {
       state.settingsDraft = state.snapshot ? Object.assign({}, state.snapshot.settings) : null;
       state.settingsError = '';
+      state.secretFeedback = {};
       resetGitLabChecks(true);
       showSettingsDrawer();
       return;
@@ -1513,6 +1583,7 @@
         return;
       }
       state.settingsError = '';
+      state.secretFeedback = {};
       state.selectedEventId = null;
       state.selectedTicketKey = null;
       closeLayer();
@@ -1525,14 +1596,34 @@
       const provider = el.getAttribute('data-provider');
       const token = (state.secretInputs[provider] || '').trim();
       if (!token) {
+        state.secretFeedback[provider] = { ok: false, message: 'Enter a token first.' };
+        showSettingsDrawer();
         toast('Enter a token first.');
         return;
       }
       const res = await req('delivery.saveSecret', { provider, token });
-      state.secretInputs[provider] = '';
-      if (res.secretStatus && state.snapshot) state.snapshot.secretStatus = res.secretStatus;
-      if (provider === 'gitlab') resetGitLabChecks(true);
-      toast(res.message);
+      if (res && res.ok) {
+        state.secretInputs[provider] = '';
+        if (res.secretStatus && state.snapshot) {
+          state.snapshot.secretStatus = res.secretStatus;
+        } else if (state.snapshot && state.snapshot.secretStatus && state.snapshot.secretStatus.configured) {
+          state.snapshot.secretStatus.configured[provider] = true;
+        }
+        const dirty = state.snapshot && hasUnsavedProviderChanges(provider, state.settingsDraft, state.snapshot.settings);
+        state.secretFeedback[provider] = {
+          ok: true,
+          message: dirty
+            ? 'Token saved. Click Save settings to apply your changes.'
+            : ((res && res.message) || 'Token saved.')
+        };
+        if (provider === 'gitlab') resetGitLabChecks(true);
+        toast(state.secretFeedback[provider].message, dirty ? 6000 : 3000);
+      } else {
+        if (res && res.secretStatus && state.snapshot) state.snapshot.secretStatus = res.secretStatus;
+        const errMsg = (res && res.message) || 'Failed to save the token.';
+        state.secretFeedback[provider] = { ok: false, message: errMsg };
+        toast(errMsg, 6000);
+      }
       showSettingsDrawer();
       return;
     }
@@ -1540,9 +1631,17 @@
     if (action === 'delete-secret') {
       const provider = el.getAttribute('data-provider');
       const res = await req('delivery.deleteSecret', { provider });
-      if (res.secretStatus && state.snapshot) state.snapshot.secretStatus = res.secretStatus;
+      if (res && res.secretStatus && state.snapshot) {
+        state.snapshot.secretStatus = res.secretStatus;
+      } else if (res && res.ok && state.snapshot && state.snapshot.secretStatus && state.snapshot.secretStatus.configured) {
+        state.snapshot.secretStatus.configured[provider] = false;
+      }
+      state.secretFeedback[provider] = {
+        ok: Boolean(res && res.ok),
+        message: (res && res.message) || (res && res.ok ? 'Token removed.' : 'Failed to remove the token.')
+      };
       if (provider === 'gitlab') resetGitLabChecks(true);
-      toast(res.message);
+      toast(state.secretFeedback[provider].message);
       showSettingsDrawer();
       return;
     }
@@ -1801,6 +1900,11 @@
         if (settingKey === 'gitlabUrl') {
           resetGitLabChecks(true);
         }
+        for (const pId of PROVIDER_IDS) {
+          if ((PROVIDER_SETTING_KEYS[pId] || []).includes(settingKey)) {
+            updateProviderStatusSlot(pId);
+          }
+        }
         return;
       }
       const secretProv = el.getAttribute && el.getAttribute('data-secret-input');
@@ -1938,6 +2042,11 @@
       if (inp) {
         inp.focus();
         if (selStart !== null) inp.setSelectionRange(selStart, selStart);
+      }
+    }
+    if (state.drawerKind === 'settings') {
+      for (const pId of PROVIDER_IDS) {
+        updateProviderStatusSlot(pId);
       }
     }
   }

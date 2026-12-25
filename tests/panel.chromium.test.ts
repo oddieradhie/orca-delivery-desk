@@ -1461,4 +1461,187 @@ window.__handlers['delivery.discoverGitLabProjects'] = function (input) {
       await page.close()
     }
   })
+
+  test('Save token distinguishes from Save settings, preserves drafts, labels stale saved-settings errors after refresh, and keeps real failures visible', async () => {
+    const scenario = `
+window.__failNextSecret = false;
+window.__handlers['delivery.saveSecret'] = async function (input) {
+  if (window.__failNextSecret) {
+    window.__failNextSecret = false;
+    return { ok: false, code: 'secrets_unavailable', message: 'OS keyring unavailable for test.' };
+  }
+  const configured = Object.assign({}, window.__snapshot.secretStatus.configured, { [input.provider]: true });
+  window.__snapshot = Object.assign({}, window.__snapshot, {
+    secretStatus: { protection: 'os-keyring', configured: configured }
+  });
+  return {
+    ok: true,
+    message: 'Token saved in Orca secrets.',
+    secretStatus: window.__snapshot.secretStatus
+  };
+};
+window.__handlers['delivery.updateSettings'] = async function (patch) {
+  const nextSettings = Object.assign({}, window.__snapshot.settings, patch);
+  const nextProviders = Object.assign({}, window.__snapshot.providers);
+  if (nextSettings.jenkinsEnabled && nextSettings.jenkinsJobs) {
+    nextProviders.jenkins = Object.assign({}, nextProviders.jenkins, { state: 'ready', lastError: null });
+  }
+  if (nextSettings.gitlabEnabled) {
+    nextProviders.gitlab = Object.assign({}, nextProviders.gitlab, { state: 'ready', lastError: null });
+  }
+  window.__snapshot = Object.assign({}, window.__snapshot, { settings: nextSettings, providers: nextProviders });
+  return { ok: true, message: 'Settings saved.', snapshot: window.__snapshot };
+};
+`
+    const baseSnap = makeSnapshot()
+    const snap = makeSnapshot({
+      settings: {
+        ...DEFAULT_SETTINGS,
+        gitlabEnabled: true,
+        gitlabUrl: 'https://gitlab.example.invalid',
+        gitlabProjects: '',
+        jenkinsEnabled: true,
+        jenkinsUrl: 'https://jenkins.example.invalid',
+        jenkinsJobs: ''
+      },
+      providers: {
+        ...baseSnap.providers,
+        gitlab: {
+          ...baseSnap.providers.gitlab,
+          state: 'unconfigured',
+          lastError: 'GitLab project scope is not set.'
+        },
+        jenkins: {
+          ...baseSnap.providers.jenkins,
+          state: 'unconfigured',
+          lastError: 'Jenkins job scope is not set.'
+        }
+      },
+      secretStatus: {
+        protection: 'os-keyring',
+        configured: { kerjan: false, gitlab: false, jenkins: false, jira: false, linear: false, github: false }
+      }
+    })
+    const page = await openPage(snap, scenario)
+    try {
+      await click(page, '[data-action="open-settings"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="save-secret"][data-provider="gitlab"]\'))')
+
+      // Button says Save token (distinct from Save settings).
+      assert.equal(
+        await page.evaluate<string>('document.querySelector(\'[data-action="save-secret"][data-provider="gitlab"]\').innerText.trim()'),
+        'Save token'
+      )
+      assert.equal(
+        await page.evaluate<string>('document.querySelector(\'[data-action="save-secret"][data-provider="jenkins"]\').innerText.trim()'),
+        'Save token'
+      )
+      assert.equal(
+        await page.evaluate<string>('document.querySelector(\'[data-action="save-settings"]\').innerText.trim()'),
+        'Save settings'
+      )
+
+      // Fill GitLab scope & Jenkins job scope drafts and save GitLab token.
+      await page.evaluate(`(() => {
+        const gl = document.querySelector('[data-setting="gitlabProjects"]');
+        gl.value = 'team/api-project';
+        gl.dispatchEvent(new Event('input', { bubbles: true }));
+        const glTok = document.querySelector('[data-secret-input="gitlab"]');
+        glTok.value = 'gl-synth-ux-tok';
+        glTok.dispatchEvent(new Event('input', { bubbles: true }));
+        const jk = document.querySelector('[data-setting="jenkinsJobs"]');
+        jk.value = 'team/api-service';
+        jk.dispatchEvent(new Event('input', { bubbles: true }));
+        const jkTok = document.querySelector('[data-secret-input="jenkins"]');
+        jkTok.value = 'jk-synth-ux-tok';
+        jkTok.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`)
+
+      await click(page, '[data-action="save-secret"][data-provider="gitlab"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-secret-feedback="gitlab"]\'))')
+
+      // Never auto-saves settings; draft preserved; button flips to Replace token.
+      const updateCallsAfterToken = await page.evaluate<number>(
+        'window.__calls.filter(function (c) { return c.name === "delivery.updateSettings"; }).length'
+      )
+      assert.equal(updateCallsAfterToken, 0)
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-setting="gitlabProjects"]\').value'), 'team/api-project')
+      assert.equal(
+        await page.evaluate<string>('document.querySelector(\'[data-action="save-secret"][data-provider="gitlab"]\').innerText.trim()'),
+        'Replace token'
+      )
+      assert.match(
+        await page.evaluate<string>('document.querySelector(\'[data-secret-feedback="gitlab"]\').innerText'),
+        /Token saved\. Click Save settings to apply your changes\./
+      )
+      // Stale saved error is labeled as Saved settings status (not .provider-err).
+      assert.equal(await page.evaluate<boolean>('Boolean(document.querySelector(\'[data-provider-error="gitlab"]\'))'), false)
+      assert.match(
+        await page.evaluate<string>('document.querySelector(\'[data-saved-status="gitlab"]\').innerText'),
+        /Saved settings status:/
+      )
+
+      // Required-scope source (Jenkins): Save token shows same clear notice & labels stale job scope error.
+      await click(page, '[data-action="save-secret"][data-provider="jenkins"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-secret-feedback="jenkins"]\'))')
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-setting="jenkinsJobs"]\').value'), 'team/api-service')
+      assert.equal(await page.evaluate<boolean>('Boolean(document.querySelector(\'[data-provider-error="jenkins"]\'))'), false)
+      assert.match(
+        await page.evaluate<string>('document.querySelector(\'[data-saved-status="jenkins"]\').innerText'),
+        /Saved settings status:.*Jenkins job scope is not set/
+      )
+
+      // Incoming delivery.changed refresh keeps drafts intact and keeps stale errors labeled as saved-settings status.
+      await emitSnapshot(page, makeSnapshot({
+        ...snap,
+        revision: 2,
+        secretStatus: {
+          protection: 'os-keyring',
+          configured: { kerjan: false, gitlab: true, jenkins: true, jira: false, linear: false, github: false }
+        }
+      }))
+      await sleep(80)
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-setting="gitlabProjects"]\').value'), 'team/api-project')
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-setting="jenkinsJobs"]\').value'), 'team/api-service')
+      assert.equal(await page.evaluate<boolean>('Boolean(document.querySelector(\'[data-provider-error="jenkins"]\'))'), false)
+      assert.match(
+        await page.evaluate<string>('document.querySelector(\'[data-saved-status="jenkins"]\').innerText'),
+        /Saved settings status:/
+      )
+
+      // Real token save failure is NEVER hidden.
+      await page.evaluate(`(() => {
+        window.__failNextSecret = true;
+        const inp = document.querySelector('[data-secret-input="jira"]');
+        inp.value = 'jira-synth-fail';
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`)
+      await click(page, '[data-action="save-secret"][data-provider="jira"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-secret-feedback="jira"].provider-err\'))')
+      assert.match(
+        await page.evaluate<string>('document.querySelector(\'[data-secret-feedback="jira"]\').innerText'),
+        /OS keyring unavailable/
+      )
+
+      // Click Save settings, reopen Settings: saved scopes appear cleanly with Token saved & Replace token.
+      await click(page, '[data-action="save-settings"]')
+      await waitFor(page, '!document.querySelector(".drawer")')
+      await click(page, '[data-action="open-settings"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-setting="gitlabProjects"]\'))')
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-setting="gitlabProjects"]\').value'), 'team/api-project')
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-setting="jenkinsJobs"]\').value'), 'team/api-service')
+      assert.match(await page.evaluate<string>('document.querySelector(\'[data-token-status="gitlab"]\').innerText'), /Token saved/i)
+      assert.equal(
+        await page.evaluate<string>('document.querySelector(\'[data-action="save-secret"][data-provider="gitlab"]\').innerText.trim()'),
+        'Replace token'
+      )
+      assert.equal(
+        await page.evaluate<string>('document.querySelector(\'[data-action="save-secret"][data-provider="jenkins"]\').innerText.trim()'),
+        'Replace token'
+      )
+      assert.equal(await page.evaluate<boolean>('Boolean(document.querySelector(\'[data-saved-status="jenkins"]\'))'), false)
+    } finally {
+      await page.close()
+    }
+  })
 })

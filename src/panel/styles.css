@@ -629,6 +629,17 @@ html.light #app .switch button.on { background: #e1e5fc; color: #2f3894; }
   color: var(--mut);
   overflow-wrap: anywhere;
 }
+.provider-saved-status {
+  margin-top: 7px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--soft);
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--mut);
+  overflow-wrap: anywhere;
+}
 .req-mark {
   color: var(--bad);
   font-weight: 700;
