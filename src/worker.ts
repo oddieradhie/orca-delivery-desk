@@ -520,17 +520,32 @@ export default function activate(orca: OrcaWorkerApi): void {
         isEnabled: (s) => s.gitlabEnabled,
         isConfigured: guardConfigured('gitlab', validateGitLabConfig),
         fetch: guardFetch('gitlab', () => {
-          const known = new Set<string>()
+          const eventReposByLower = new Map<string, string>()
+          const knownByLower = new Map<string, string>()
           for (const ev of liveState.events) {
-            if (ev.provider === 'gitlab' && ev.repo) known.add(ev.repo)
+            if (ev.provider === 'gitlab' && ev.repo) {
+              const lower = ev.repo.toLowerCase()
+              if (!eventReposByLower.has(lower)) eventReposByLower.set(lower, ev.repo)
+              if (!knownByLower.has(lower)) knownByLower.set(lower, ev.repo)
+            }
           }
           for (const s of liveState.baselineScopes ?? []) {
             if (s.startsWith('gitlab:')) {
               const lastColon = s.lastIndexOf(':')
-              if (lastColon > 'gitlab:'.length) known.add(s.slice('gitlab:'.length, lastColon))
+              if (lastColon > 'gitlab:'.length) {
+                const repo = s.slice('gitlab:'.length, lastColon)
+                const lower = repo.toLowerCase()
+                if (!knownByLower.has(lower)) knownByLower.set(lower, repo)
+              }
             }
           }
-          return fetchGitLab({ settings, token: secretCache.gitlab, cache: gitlabCache, knownRepos: Array.from(known) })
+          return fetchGitLab({
+            settings,
+            token: secretCache.gitlab,
+            cache: gitlabCache,
+            knownRepos: Array.from(knownByLower.values()),
+            knownEventRepos: Array.from(eventReposByLower.values())
+          })
         })
       },
       jenkins: {

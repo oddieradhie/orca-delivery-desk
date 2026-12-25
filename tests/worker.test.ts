@@ -3826,4 +3826,195 @@ describe('worker integration', () => {
       globalThis.fetch = origFetch
     }
   })
+
+  test('v0.2.2 mixed-case Team/App and uppercase group member keep casing, 0 notifications, and read state across upgrade and outage recovery', async () => {
+    const origFetch = globalThis.fetch
+    let apiPath = 'Team/App'
+    let grpApiPath = 'Parent/Grp/Svc'
+    let grpFail = false
+    const now = Date.now()
+    const mrTs = new Date(now - 3_600_000).toISOString()
+
+    globalThis.fetch = (async (url) => {
+      const u = String(url)
+      if (u.endsWith('/projects/Team%2FApp')) {
+        return new Response(JSON.stringify({ id: 1, path_with_namespace: apiPath, name: 'App' }), { status: 200 })
+      }
+      if (u.endsWith('/projects/Parent%2FGrp')) return new Response('not found', { status: 404 })
+      if (u.includes('/groups/Parent%2FGrp/projects')) {
+        if (grpFail) return new Response('forbidden', { status: 403 })
+        return new Response(JSON.stringify([{ id: 2, path_with_namespace: grpApiPath, name: 'Svc' }]), { status: 200 })
+      }
+      if (u.includes('/approvals')) return new Response('{}', { status: 200 })
+      if (u.includes('/notes')) return new Response('[]', { status: 200 })
+      return new Response(JSON.stringify([{ id: 1, iid: 1, title: 'Old MR', state: 'opened', target_branch: 'main', sha: 'aaa111', updated_at: mrTs, author: { name: 'Ben' } }]), { status: 200 })
+    }) as typeof fetch
+
+    const seeded = createEmptyModeState()
+    seeded.baselineDone = ['gitlab']
+    seeded.baselineScopes = ['gitlab:team/app:mr', 'gitlab:parent/grp/svc:mr']
+    seeded.seenIds.gitlab = ['gitlab:mr:Team/App:1:opened:aaa111', 'gitlab:mr:Parent/Grp/Svc:1:opened:aaa111']
+    seeded.events = [
+      {
+        id: 'gitlab:mr:Team/App:1:opened:aaa111',
+        provider: 'gitlab',
+        ticketKey: null,
+        kind: 'mr',
+        title: 'MR !1 · Open',
+        author: 'Ben',
+        subtitle: 'Team/App → main',
+        body: 'Old MR',
+        repo: 'Team/App',
+        branch: 'main',
+        sha: 'aaa111',
+        mrIid: 1,
+        stateLabel: 'Open',
+        stateTone: 'blue',
+        timestamp: now - 3_600_000,
+        unread: false,
+        isBaseline: true,
+        correlation: { status: 'belum_terhubung', reason: 'Unlinked', matchedBy: [] }
+      },
+      {
+        id: 'gitlab:mr:Parent/Grp/Svc:1:opened:aaa111',
+        provider: 'gitlab',
+        ticketKey: null,
+        kind: 'mr',
+        title: 'MR !1 · Open',
+        author: 'Ben',
+        subtitle: 'Parent/Grp/Svc → main',
+        body: 'Old MR',
+        repo: 'Parent/Grp/Svc',
+        branch: 'main',
+        sha: 'aaa111',
+        mrIid: 1,
+        stateLabel: 'Open',
+        stateTone: 'blue',
+        timestamp: now - 3_600_000,
+        unread: false,
+        isBaseline: true,
+        correlation: { status: 'belum_terhubung', reason: 'Unlinked', matchedBy: [] }
+      }
+    ]
+
+    const w = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      storage: { [LIVE_STORAGE_KEY]: seeded },
+      settings: {
+        demoMode: false,
+        gitlabEnabled: true,
+        gitlabUrl: 'https://gitlab.example.invalid',
+        gitlabProjects: 'Team/App, Parent/Grp'
+      },
+      secrets: { 'gitlab.token': 'gl-case-worker' }
+    })
+    try {
+      // Poll 1: API returns mixed casing Team/App and Parent/Grp/Svc.
+      await w.request('delivery.pollProvider', { provider: 'gitlab' })
+      // Poll 2: API returns lowercase team/app and parent/grp/svc.
+      apiPath = 'team/app'
+      grpApiPath = 'parent/grp/svc'
+      const saved = w.data()
+      await w.deactivate()
+
+      const w2 = await mountTestWorker(workerModule, {
+        secretProtection: 'os-keyring',
+        storage: saved.storage,
+        settings: saved.settings,
+        secrets: saved.secrets
+      })
+      try {
+        await w2.request('delivery.pollProvider', { provider: 'gitlab' })
+        // Simulate failed group outage then recovery returning lowercase parent/grp/svc.
+        grpFail = true
+        const saved2 = w2.data()
+        await w2.deactivate()
+
+        const w3 = await mountTestWorker(workerModule, {
+          secretProtection: 'os-keyring',
+          storage: saved2.storage,
+          settings: saved2.settings,
+          secrets: saved2.secrets
+        })
+        try {
+          await w3.request('delivery.pollProvider', { provider: 'gitlab' })
+          grpFail = false
+          await w3.request('delivery.pollProvider', { provider: 'gitlab' })
+          const snap = await w3.request<AppSnapshot>('delivery.getState')
+          assert.equal(snap.unreadCount, 0, 'old mixed-case MRs must remain read with 0 notifications')
+          assert.equal(w3.posts.filter((p) => p.event === 'delivery.notify').length, 0)
+          assert.equal(snap.events.some((e) => e.repo === 'Team/App' && !e.unread), true)
+          assert.equal(snap.events.some((e) => e.repo === 'Parent/Grp/Svc' && !e.unread), true)
+          assert.equal(snap.events.some((e) => e.repo === 'team/app' || e.repo === 'parent/grp/svc'), false)
+        } finally {
+          await w3.deactivate()
+        }
+      } finally {
+        await w2.deactivate().catch(() => undefined)
+      }
+    } finally {
+      await w.deactivate().catch(() => undefined)
+      globalThis.fetch = origFetch
+    }
+  })
+
+  test('implicit GitLab group answering 404 for both project and group after restart retains member events and unread count until scope removal', async () => {
+    const origFetch = globalThis.fetch
+    let bad = 0
+    let extra = false
+    const T = new Date(Date.now() - 36e5).toISOString()
+
+    globalThis.fetch = (async (url) => {
+      const p = decodeURIComponent(new URL(String(url)).pathname.replace('/api/v4', ''))
+      const J = (o: unknown, s = 200) => new Response(JSON.stringify(o), { status: s, headers: { 'content-type': 'application/json' } })
+      if (p === '/groups/it/grp/projects') return bad ? J({}, bad) : J([{ id: 7, path_with_namespace: 'it/grp/a', name: 'a' }])
+      if (/^\/projects\/it\/grp$/.test(p)) return J({}, 404)
+      if (p === '/projects/it/ok') return J({ id: 8, path_with_namespace: 'it/ok' })
+      if (/merge_requests$/.test(p)) {
+        if (bad && /(\/7|grp\/a)\//.test(p)) return J({}, bad)
+        const m = [{ iid: 1, title: 'ABC-1 x', state: 'opened', updated_at: T, author: { name: 'd' } }]
+        if (extra) m.push({ iid: 2, title: 'ABC-2 y', state: 'opened', updated_at: new Date().toISOString(), author: { name: 'd' } })
+        return J(m)
+      }
+      return J([])
+    }) as typeof fetch
+
+    let h = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: { demoMode: false, gitlabEnabled: true, gitlabUrl: 'https://g.example.invalid', gitlabProjects: 'it/grp, it/ok' },
+      secrets: { 'gitlab.token': 't' }
+    })
+    const restart = async () => {
+      const d = JSON.parse(JSON.stringify(h.data()))
+      await h.deactivate()
+      h = await mountTestWorker(workerModule, { secretProtection: 'os-keyring', ...d })
+    }
+    try {
+      await h.request('delivery.pollProvider', { provider: 'gitlab' })
+      extra = true
+      await h.request('delivery.pollProvider', { provider: 'gitlab' })
+      const before = await h.request<AppSnapshot>('delivery.getState')
+      assert.equal(before.unreadCount, 2)
+
+      // Restart with implicit group it/grp returning 404 for both project and group.
+      await restart()
+      bad = 404
+      await h.request('delivery.pollProvider', { provider: 'gitlab' })
+      const during404 = await h.request<AppSnapshot>('delivery.getState')
+      assert.equal(during404.unreadCount, 2, 'implicit group 404 after restart must keep member unread count')
+      assert.equal(during404.events.some((e) => e.repo === 'it/grp/a' && e.unread), true)
+      assert.match(during404.providers.gitlab.notice ?? '', /No GitLab project or group "it\/grp"/)
+
+      // Removing it/grp from scope drops its member events cleanly.
+      bad = 0
+      await h.request('delivery.updateSettings', { gitlabProjects: 'it/ok' })
+      await h.request('delivery.pollProvider', { provider: 'gitlab' })
+      const afterRemove = await h.request<AppSnapshot>('delivery.getState')
+      assert.equal(afterRemove.events.some((e) => e.repo === 'it/grp/a'), false)
+      assert.equal(afterRemove.unreadCount, 1)
+    } finally {
+      await h.deactivate()
+      globalThis.fetch = origFetch
+    }
+  })
 })

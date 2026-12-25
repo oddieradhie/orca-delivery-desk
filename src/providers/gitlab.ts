@@ -33,6 +33,7 @@ export interface GitLabProviderOptions {
   maxDiscoveryPages?: number
   cache?: GitLabProjectCache
   knownRepos?: readonly string[]
+  knownEventRepos?: readonly string[]
   now?: number
 }
 
@@ -81,6 +82,9 @@ interface GitLabApprovals {
   approved?: boolean
   approved_by?: Array<{ user?: { name?: string; username?: string } }>
 }
+
+const GITLAB_UNAUTHORIZED_MESSAGE =
+  'GitLab rejected the token (HTTP 401). Check that the token is valid and not expired.'
 
 function gitLabProjectAccessMessage(ref: string, status?: number): string {
   const isNumeric = /^\d+$/.test(ref)
@@ -538,6 +542,7 @@ async function resolveProjects(options: {
   refresh?: boolean
   verifyProjects?: boolean
   knownRepos?: readonly string[]
+  knownEventRepos?: readonly string[]
   now: number
 }): Promise<{ projects: GitLabProjectSummary[]; truncated: boolean; source: 'membership' | 'scope'; fromCache: boolean; scopeKey: string; notices: string[]; failedRepos: string[]; cacheGen?: number; implicitPathRefs: Set<string> }> {
   const parsedScope = parseGitLabScope(options.scopeRaw)
@@ -580,17 +585,35 @@ async function resolveProjects(options: {
   const retainedRepos: string[] = []
   const effectiveEntries: GitLabScopeEntry[] = []
   let truncated = false
+  const eventKnownByLower = new Map<string, string>()
+  for (const r of options.knownEventRepos ?? []) {
+    if (!r) continue
+    const lower = r.toLowerCase()
+    if (!eventKnownByLower.has(lower)) eventKnownByLower.set(lower, r)
+  }
   const knownByLower = new Map<string, string>()
   for (const r of options.knownRepos ?? []) {
-    if (r) knownByLower.set(r.toLowerCase(), r)
+    if (!r) continue
+    const lower = r.toLowerCase()
+    if (!knownByLower.has(lower)) knownByLower.set(lower, r)
+  }
+  for (const [lower, orig] of eventKnownByLower.entries()) {
+    knownByLower.set(lower, orig)
   }
   const preserveKnownCase = (p: GitLabProjectSummary): GitLabProjectSummary => {
-    const existing = knownByLower.get(p.pathWithNamespace.toLowerCase())
-    return existing && existing !== p.pathWithNamespace ? { ...p, pathWithNamespace: existing } : p
+    const lower = p.pathWithNamespace.toLowerCase()
+    const existing = eventKnownByLower.get(lower) ?? knownByLower.get(lower)
+    if (!existing || existing === p.pathWithNamespace) return p
+    // Never replace a mixed-case path with a lowercased baselineScopes entry.
+    if (!eventKnownByLower.has(lower) && existing === lower && p.pathWithNamespace !== lower) return p
+    return { ...p, pathWithNamespace: existing }
   }
-  const recordFailedGroup = (groupRef: string, errStatus?: number) => {
-    notices.push(gitLabGroupAccessMessage(groupRef, errStatus))
-    const prefix = `${groupRef.toLowerCase()}/`
+  const preferredDirectCase = (entryRef: string): string => {
+    const lower = entryRef.toLowerCase()
+    return eventKnownByLower.get(lower) ?? entryRef
+  }
+  const retainKnownMembers = (prefixRef: string) => {
+    const prefix = `${prefixRef.toLowerCase()}/`
     for (const [lower, orig] of knownByLower.entries()) {
       if (lower.startsWith(prefix)) {
         failedRepos.push(orig)
@@ -598,27 +621,42 @@ async function resolveProjects(options: {
       }
     }
   }
+  const recordFailedGroup = (groupRef: string, errStatus?: number) => {
+    notices.push(gitLabGroupAccessMessage(groupRef, errStatus))
+    retainKnownMembers(groupRef)
+  }
   const recordFailedProject = (entryRef: string, errStatus?: number) => {
     notices.push(gitLabProjectAccessMessage(entryRef, errStatus))
     const existing = knownByLower.get(entryRef.toLowerCase()) ?? entryRef
     failedRepos.push(existing)
     retainedRepos.push(existing)
+    if (errStatus === 404 && !/^\d+$/.test(entryRef)) {
+      retainKnownMembers(entryRef)
+    }
   }
 
   if (parsedScope.entries.length === 0) {
     // Blank scope: authenticated membership projects only (never entire public instance).
-    const res = await fetchPaginatedProjects(
-      (page) =>
-        `${options.baseUrl}/api/v4/projects?membership=true&simple=true&archived=false&order_by=last_activity_at&sort=desc&per_page=${GITLAB_PER_PAGE}&page=${page}`,
-      {
-        headers: options.headers,
-        origin: options.origin,
-        timeoutMs: options.timeoutMs,
-        extraSecrets,
-        fetchImpl: options.fetchImpl,
-        maxPages: options.maxDiscoveryPages
+    let res: { projects: GitLabProjectSummary[]; truncated: boolean }
+    try {
+      res = await fetchPaginatedProjects(
+        (page) =>
+          `${options.baseUrl}/api/v4/projects?membership=true&simple=true&archived=false&order_by=last_activity_at&sort=desc&per_page=${GITLAB_PER_PAGE}&page=${page}`,
+        {
+          headers: options.headers,
+          origin: options.origin,
+          timeoutMs: options.timeoutMs,
+          extraSecrets,
+          fetchImpl: options.fetchImpl,
+          maxPages: options.maxDiscoveryPages
+        }
+      )
+    } catch (err) {
+      if (err instanceof ProviderHttpError && err.status === 401) {
+        throw new ProviderHttpError(GITLAB_UNAUTHORIZED_MESSAGE, 401)
       }
-    )
+      throw err
+    }
     collected.push(...res.projects.map(preserveKnownCase))
     truncated = truncated || res.truncated
   } else {
@@ -663,7 +701,7 @@ async function resolveProjects(options: {
           }
         } catch (err) {
           if (err instanceof ProviderHttpError && err.status === 401) {
-            throw new Error(gitLabGroupAccessMessage(entry.ref, 401))
+            throw new ProviderHttpError(gitLabGroupAccessMessage(entry.ref, 401), 401)
           }
           if (isAccessError(err)) {
             recordFailedGroup(entry.ref, err.status)
@@ -708,7 +746,7 @@ async function resolveProjects(options: {
                 timeoutMs: options.timeoutMs,
                 extraSecrets,
                 fetchImpl: options.fetchImpl,
-                preferredCase: knownByLower.get(lowerRef) ?? entry.ref
+                preferredCase: preferredDirectCase(entry.ref)
               })
               if (options.cache && options.cache.currentGeneration() === startCacheGen) {
                 options.cache.setResolvedEntryType(options.baseUrl, options.token, entry.ref, 'project')
@@ -722,7 +760,7 @@ async function resolveProjects(options: {
               effectiveEntries.push(entry)
             } catch (projErr) {
               if (projErr instanceof ProviderHttpError && projErr.status === 401) {
-                throw new Error(gitLabProjectAccessMessage(entry.ref, 401))
+                throw new ProviderHttpError(gitLabProjectAccessMessage(entry.ref, 401), 401)
               }
               if (isNotFoundError(projErr)) {
                 recordFailedProject(entry.ref, projErr.status)
@@ -735,7 +773,7 @@ async function resolveProjects(options: {
               throw projErr
             }
           } else if (err instanceof ProviderHttpError && err.status === 401) {
-            throw new Error(gitLabGroupAccessMessage(entry.ref, 401))
+            throw new ProviderHttpError(gitLabGroupAccessMessage(entry.ref, 401), 401)
           } else if (isAccessError(err)) {
             recordFailedGroup(entry.ref, err.status)
             effectiveEntries.push({ kind: 'group', ref: entry.ref })
@@ -753,7 +791,7 @@ async function resolveProjects(options: {
             timeoutMs: options.timeoutMs,
             extraSecrets,
             fetchImpl: options.fetchImpl,
-            preferredCase: knownByLower.get(lowerRef) ?? entry.ref
+            preferredCase: preferredDirectCase(entry.ref)
           })
           if (options.cache && options.cache.currentGeneration() === startCacheGen) {
             options.cache.setResolvedEntryType(options.baseUrl, options.token, entry.ref, 'project')
@@ -791,7 +829,7 @@ async function resolveProjects(options: {
               effectiveEntries.push({ kind: 'group', ref: entry.ref })
             } catch (grpErr) {
               if (grpErr instanceof ProviderHttpError && grpErr.status === 401) {
-                throw new Error(gitLabGroupAccessMessage(entry.ref, 401))
+                throw new ProviderHttpError(gitLabGroupAccessMessage(entry.ref, 401), 401)
               }
               if (isNotFoundError(grpErr)) {
                 recordFailedProject(entry.ref, grpErr.status)
@@ -804,7 +842,7 @@ async function resolveProjects(options: {
               throw grpErr
             }
           } else if (projErr instanceof ProviderHttpError && projErr.status === 401) {
-            throw new Error(gitLabProjectAccessMessage(entry.ref, 401))
+            throw new ProviderHttpError(gitLabProjectAccessMessage(entry.ref, 401), 401)
           } else if (isAccessError(projErr)) {
             recordFailedProject(entry.ref, projErr.status)
             continue
@@ -815,7 +853,7 @@ async function resolveProjects(options: {
       } else {
         // Explicit project path or numeric project ID: preserve directly without extra lookup.
         const isNumeric = /^\d+$/.test(entry.ref)
-        const preserved = knownByLower.get(lowerRef) ?? entry.ref
+        const preserved = preferredDirectCase(entry.ref)
         collected.push({
           id: isNumeric ? Number(entry.ref) : -1,
           pathWithNamespace: preserved,
@@ -860,7 +898,7 @@ function classifyGitLabError(err: unknown, extraSecrets: readonly string[]): {
     if (err.status === 401) {
       return {
         code: 'unauthorized',
-        message: 'GitLab rejected the token (HTTP 401). Check that the token is valid and not expired.'
+        message: GITLAB_UNAUTHORIZED_MESSAGE
       }
     }
     if (err.status === 403) {
@@ -1033,6 +1071,7 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
     cache: options.cache,
     verifyProjects: true,
     knownRepos: options.knownRepos,
+    knownEventRepos: options.knownEventRepos,
     now
   })
 
@@ -1144,6 +1183,9 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
           }
           continue
         } catch (grpErr) {
+          if (grpErr instanceof ProviderHttpError && grpErr.status === 401) {
+            throw new ProviderHttpError(gitLabGroupAccessMessage(projectRef, 401), 401)
+          }
           if (isNotFoundError(grpErr)) {
             accessFailures += 1
             polledRepos.push(projectRef)
@@ -1151,6 +1193,13 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
             failedProjectNotices.push(msg)
             notices.push(msg)
             failedFeatures.push({ repo: projectRef, kinds: ['mr', 'note'] })
+            const prefix = `${lowerRef}/`
+            for (const kr of options.knownRepos ?? []) {
+              if (kr && kr.toLowerCase().startsWith(prefix)) {
+                if (!activeRepos.some((r) => r.toLowerCase() === kr.toLowerCase())) activeRepos.push(kr)
+                failedFeatures.push({ repo: kr, kinds: ['mr', 'note'] })
+              }
+            }
             continue
           }
           if (isAccessError(grpErr)) {
@@ -1166,7 +1215,7 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
         }
       }
       if (err instanceof ProviderHttpError && err.status === 401) {
-        throw new Error(gitLabProjectAccessMessage(projectRef, 401))
+        throw new ProviderHttpError(gitLabProjectAccessMessage(projectRef, 401), 401)
       }
       if (isAccessError(err)) {
         accessFailures += 1

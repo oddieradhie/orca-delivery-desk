@@ -1551,5 +1551,61 @@ describe('providers (synthetic fixtures)', () => {
       }),
       (err: unknown) => err instanceof Error && /rejected the token \(HTTP 401\)/.test(err.message)
     )
+
+    // Blank-scope 401 uses rejected-token message (not raw body) and keeps code "unauthorized" in Discover.
+    await assert.rejects(
+      () => fetchGitLab({
+        settings: { ...baseSettings, gitlabProjects: '' },
+        token: 'gl-blank-401',
+        fetchImpl: async () => new Response('{"message":"401 Unauthorized RAW_BODY"}', { status: 401 })
+      }),
+      (err: unknown) =>
+        err instanceof Error &&
+        /GitLab rejected the token \(HTTP 401\)/.test(err.message) &&
+        !err.message.includes('RAW_BODY')
+    )
+    const disc401 = await discoverGitLabProjects({
+      settings: { ...baseSettings, gitlabProjects: '' },
+      token: 'gl-blank-401',
+      fetchImpl: async () => new Response('{"message":"401 Unauthorized RAW_BODY"}', { status: 401 })
+    })
+    assert.equal(disc401.ok, false)
+    assert.equal(disc401.code, 'unauthorized')
+    assert.match(disc401.message, /GitLab rejected the token \(HTTP 401\)/)
+    assert.equal(disc401.message.includes('RAW_BODY'), false)
+
+    // Explicit group 401 in Discover keeps code "unauthorized".
+    const grpDisc401 = await discoverGitLabProjects({
+      settings: { ...baseSettings, gitlabProjects: 'group:private-grp' },
+      token: 'gl-grp-401',
+      fetchImpl: async () => new Response('{"message":"401 Unauthorized GRP_RAW"}', { status: 401 })
+    })
+    assert.equal(grpDisc401.ok, false)
+    assert.equal(grpDisc401.code, 'unauthorized')
+    assert.match(grpDisc401.message, /rejected the token \(HTTP 401\)/)
+    assert.equal(grpDisc401.message.includes('GRP_RAW'), false)
+
+    // Group 401 inside fetchGitLab MR fallback uses rejected-token message (not raw body).
+    const fallbackCache = new GitLabProjectCache()
+    fallbackCache.setScopeEntry('https://gitlab.example.invalid', 'gl-fb-401', 'project:parent/fb', {
+      projects: [{ id: -1, pathWithNamespace: 'parent/fb', name: 'parent/fb' }],
+      truncated: false,
+      effectiveKind: 'project'
+    })
+    await assert.rejects(
+      () => fetchGitLab({
+        settings: { ...baseSettings, gitlabProjects: 'parent/fb' },
+        token: 'gl-fb-401',
+        cache: fallbackCache,
+        fetchImpl: async (url) => {
+          if (String(url).includes('/merge_requests')) return new Response('not found', { status: 404 })
+          return new Response('{"message":"401 Unauthorized FB_RAW"}', { status: 401 })
+        }
+      }),
+      (err: unknown) =>
+        err instanceof Error &&
+        /rejected the token \(HTTP 401\)/.test(err.message) &&
+        !err.message.includes('FB_RAW')
+    )
   })
 })
