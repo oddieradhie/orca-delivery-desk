@@ -4,7 +4,7 @@
   "id": "delivery-desk",
   "name": "Delivery Desk",
   "version": "0.2.2",
-  "description": "Read-only monitoring inbox for Kerjan tickets, Jira Cloud, Linear, GitHub Issues, GitLab merge requests, and Jenkins builds, with automatic correlation and manual sending to Orca.",
+  "description": "Read-only monitoring inbox for Kerjan tickets, Jira Cloud, Linear, GitHub, GitLab merge requests, and Jenkins builds, with automatic correlation and manual sending to Orca.",
   "author": {
     "name": "oddieradhie"
   },
@@ -236,18 +236,39 @@
       },
       {
         "key": "githubEnabled",
-        "title": "Enable GitHub Issues",
-        "description": "Enable read-only polling of GitHub issues (pull requests are ignored).",
+        "title": "Enable GitHub",
+        "description": "Enable read-only polling of GitHub repositories (Issues, Pull requests, and Actions are toggled independently).",
         "type": "boolean",
         "default": false
       },
       {
         "key": "githubRepos",
-        "title": "GitHub repo scope",
-        "description": "Repos in owner/repo format, comma-separated (5 at most). Required.",
+        "title": "GitHub repo scope (optional)",
+        "description": "Optional repos in owner/repo format, comma-separated. Leave blank to discover repositories allowed by your token via GET /user/repos.",
         "type": "string",
         "default": "",
         "placeholder": "example/synthetic-service"
+      },
+      {
+        "key": "githubIssuesEnabled",
+        "title": "GitHub: Issues and comments",
+        "description": "Read issues and issue comments (pull requests are never duplicated as issues). Requires Issues: Read-only.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "githubPullsEnabled",
+        "title": "GitHub: Pull requests and reviews",
+        "description": "Read pull requests and review statuses/comments (no write operations). Requires Pull requests: Read-only.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "githubActionsEnabled",
+        "title": "GitHub: GitHub Actions",
+        "description": "Read workflow run status and conclusions (no log downloads). Requires Actions: Read-only.",
+        "type": "boolean",
+        "default": false
       }
     ]
   }

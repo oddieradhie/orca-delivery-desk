@@ -868,4 +868,72 @@ describe('worker integration', () => {
     assert.equal(state.events.some((e) => e.repo === 'team/a'), false)
     assert.ok(state.events.some((e) => e.id === 'mr-3'))
   })
+
+  test('GitHub test/discover isolate demo mode, clear cache on scope/token changes, and reuse saved token across feature toggles', async () => {
+    const worker = await mountTestWorker(workerModule, { secretProtection: 'os-keyring' })
+    await worker.request<SecretSaveResult>('delivery.saveSecret', { provider: 'github', token: 'gh-synth-worker' })
+    const saved = await worker.request<SettingsUpdateResult>('delivery.updateSettings', {
+      githubEnabled: true,
+      githubRepos: '',
+      githubIssuesEnabled: true,
+      githubPullsEnabled: true,
+      githubActionsEnabled: true
+    })
+    assert.equal(saved.ok, true)
+    assert.equal(saved.snapshot.providers.github.state, 'ready')
+
+    const origFetch = globalThis.fetch
+    const called: string[] = []
+    globalThis.fetch = (async (url) => {
+      called.push(String(url))
+      if (String(url).endsWith('/user')) {
+        return new Response(JSON.stringify({ login: 'synth-gh' }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response(
+        JSON.stringify([{ id: 11, name: 'svc', full_name: 'example/svc', private: true }]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    }) as typeof fetch
+
+    try {
+      const conn = await worker.request<{ ok: boolean; username?: string }>('delivery.testGitHub')
+      assert.equal(conn.ok, true)
+      assert.equal(conn.username, 'synth-gh')
+
+      const disc1 = await worker.request<{ ok: boolean; fromCache?: boolean; repos: Array<{ fullName: string }> }>(
+        'delivery.discoverGitHubRepos',
+        { githubRepos: '' }
+      )
+      assert.equal(disc1.ok, true)
+      assert.equal(disc1.fromCache, false)
+      assert.deepEqual(disc1.repos.map((r) => r.fullName), ['example/svc'])
+
+      const discCached = await worker.request<{ ok: boolean; fromCache?: boolean }>('delivery.discoverGitHubRepos', { githubRepos: '' })
+      assert.equal(discCached.fromCache, true)
+
+      const setsBefore = worker.callsOf('secrets.set').length
+      const deletesBefore = worker.callsOf('secrets.delete').length
+      const toggled = await worker.request<SettingsUpdateResult>('delivery.updateSettings', {
+        githubRepos: 'example/svc',
+        githubActionsEnabled: false
+      })
+      assert.equal(toggled.ok, true)
+      assert.equal(worker.callsOf('secrets.set').length, setsBefore)
+      assert.equal(worker.callsOf('secrets.delete').length, deletesBefore)
+      assert.equal(toggled.snapshot.secretStatus.configured.github, true)
+
+      // Demo mode never contacts real GitHub API.
+      const callsBeforeDemo = called.length
+      await worker.request<SettingsUpdateResult>('delivery.updateSettings', { demoMode: true })
+      const demoTest = await worker.request<{ ok: boolean; demo?: boolean }>('delivery.testGitHub')
+      assert.equal(demoTest.demo, true)
+      const demoDisc = await worker.request<{ ok: boolean; demo?: boolean; repos: unknown[] }>('delivery.discoverGitHubRepos', {})
+      assert.equal(demoDisc.demo, true)
+      assert.ok(demoDisc.repos.length > 0)
+      assert.equal(called.length, callsBeforeDemo)
+    } finally {
+      globalThis.fetch = origFetch
+      await worker.deactivate()
+    }
+  })
 })

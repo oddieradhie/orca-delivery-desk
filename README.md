@@ -1,6 +1,6 @@
 # Delivery Desk v0.2.2
 
-An Orca plugin that monitors activity from **Jira Cloud**, **Linear**, **GitHub Issues**, **Kerjan (MCP)**, **GitLab** (GitLab.com and self-managed), and **Jenkins** (including multibranch jobs) in one Inbox. Every source is read **read-only**. The plugin correlates activity across sources, then prepares **manual** sending to an Orca Bot or Agent. Nothing is sent automatically.
+An Orca plugin that monitors activity from **Jira Cloud**, **Linear**, **GitHub**, **Kerjan (MCP)**, **GitLab** (GitLab.com and self-managed), and **Jenkins** (including multibranch jobs) in one Inbox. Every source is read **read-only**. The plugin correlates activity across sources, then prepares **manual** sending to an Orca Bot or Agent. Nothing is sent automatically.
 
 - Repository: https://github.com/oddieradhie/orca-delivery-desk
 - Version: **0.2.2** (`orca-plugin.json`, `CHANGELOG.md`)
@@ -50,7 +50,7 @@ All sources are **optional**, off by default, and read-only (polling). There are
 |---|---|---|---|
 | **Jira Cloud** | New in v0.2.0 | Issues per project, status, comments | 10 projects, 25 issues per page, 2 pages |
 | **Linear** | New in v0.2.0 | Issues per team, status, comments | 5 teams, 25 issues per page, 2 pages |
-| **GitHub Issues** | New in v0.2.0 | Issues per repo, comments | 5 repos, 30 items per page, 2 pages for issues and 2 pages for comments |
+| **GitHub** | Expanded in v0.2.2 | Optional repo discovery (`GET /user/repos`), Issues & comments (default on), Pull requests & reviews (default off), GitHub Actions workflow runs (default off) | 5 repos per rotating cycle, up to 500 discovered |
 | Kerjan (MCP) | Existing | `list_tickets`, `get_ticket` | see the Kerjan section |
 | GitLab | Existing | Merge requests, notes | see the GitLab section |
 | Jenkins | Existing | Builds and multibranch | see the Jenkins section |
@@ -105,25 +105,36 @@ General rules for the three new trackers:
 
 **Support limits**: Linear cloud only (`api.linear.app`). The 5 most recent comments are fetched per issue. The URL cannot be changed. When Linear returns a rate limit, polling waits according to `Retry-After` (60 seconds as a fallback). Error messages are truncated to 180 characters.
 
-### GitHub Issues
+### GitHub
 
 **Prerequisites**
-- The GitHub repo to monitor and a **fine-grained personal access token**.
+- A GitHub.com account and a **fine-grained personal access token** (GitHub Enterprise Server is not supported).
 
-**Minimum access**
-- A fine-grained token with access only to the **selected repos**.
-- The **Issues: Read-only** permission (the metadata read permission is included automatically).
-- No write permission is needed, and no Contents or Pull requests permission is needed.
+**Minimum access (read-only per feature)**
+- **Metadata: Read-only** (included automatically): used for **Discover repositories** and blank-scope polling via `GET /user/repos`.
+- **Issues: Read-only**: required only when **Issues and comments** is enabled (default on).
+- **Pull requests: Read-only**: required only when **Pull requests and reviews** is enabled (default off).
+- **Actions: Read-only**: required only when **GitHub Actions** is enabled (default off; no workflow logs are downloaded).
+- No write permissions and no Contents scope are needed. Organization repos may require admin approval.
+
+**Official REST API documentation**
+- Repositories: `https://docs.github.com/en/rest/repos/repos`
+- Pull requests: `https://docs.github.com/en/rest/pulls/pulls`
+- Pull request reviews: `https://docs.github.com/en/rest/pulls/reviews`
+- Actions workflow runs: `https://docs.github.com/en/rest/actions/workflow-runs`
 
 **Example configuration (synthetic)**
 
 | Setting | Example value |
 |---|---|
-| Enable GitHub Issues | on |
-| Repo scope | `example/synthetic-service` (`owner/repo` format, 5 at most, comma-separated) |
-| Token | store in Orca secrets, not in settings |
+| Enable GitHub | on |
+| Repo scope (optional) | `example/synthetic-service` (`owner/repo`, comma-separated; leave blank to discover repos accessible to the token) |
+| Issues and comments | on (default) |
+| Pull requests and reviews | off (default; opt-in) |
+| GitHub Actions | off (default; opt-in) |
+| Token | store in Orca secrets (`github.token`), not in settings |
 
-**Support limits**: github.com only. GitHub Enterprise Server is not supported. Repos must be valid `owner/repo` values, and one invalid entry fails the whole scope before any request is sent. Pull requests and their comments are ignored. Comments are only fetched for issues that appear on the 2 issue pages in that cycle. The rate limit is read from `x-ratelimit-reset` when the quota runs out.
+**Support limits**: github.com only (`api.github.com`). One invalid `owner/repo` entry fails the whole scope before any request is sent. Pull requests are never duplicated as issues and do not create fictitious `GH:` issue tickets. Discovery follows pagination up to 500 repositories and surfaces an explicit notice if capped. Large repo sets poll in rotating batches of 5 per cycle, keeping baseline incomplete until every repo in the set has been polled once. If one feature lacks permission (HTTP 403/404), Delivery Desk shows a specific guidance notice and continues polling every other allowed feature. Rate limits respect `x-ratelimit-reset` and `Retry-After`. Changing scope or feature toggles reuses the saved token without reentry.
 
 ## Reviewing Permissions and the Fingerprint
 
@@ -218,7 +229,7 @@ All sources are optional and off by default. Enable only the ones you need. The 
 - **Allow local HTTP** (off by default) allows `http://` for loopback addresses only (`localhost`, `127.0.0.1`, or `[::1]`) for local testing.
 - **Allow HTTP for private networks** (off by default, independent of Allow local HTTP) allows `http://` only for literal dotted-decimal RFC1918 IPv4 addresses (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) on configurable sources (Jenkins, GitLab, and Kerjan). Hostnames, alternate numeric IP formats (octal, hex, decimal, shortened, leading zeros), userinfo, link-local addresses (`169.254.0.0/16`), public IPs, and IPv6 addresses are rejected.
   - **Warning:** HTTP does not encrypt credentials or traffic. Use it only on a trusted network or VPN, and prefer HTTPS.
-- Cloud endpoints (Jira Cloud, Linear, and GitHub Issues) always require `https://` regardless of either HTTP option.
+- Cloud endpoints (Jira Cloud, Linear, and GitHub) always require `https://` regardless of either HTTP option.
 - HTTP redirects (`3xx`) and cross-origin requests are blocked so authentication headers do not leak.
 - A scope can be entered without credentials. A URL must not contain a username or token.
 - Turning either HTTP flag back off immediately marks affected enabled sources as incomplete and stops polling them; no further HTTP requests are sent.
@@ -238,7 +249,7 @@ All sources are optional and off by default. Enable only the ones you need. The 
 
 ## Inbox, Tickets, Follow, and Related Chats
 
-- **Inbox**: the latest activity list, with search and the filters `All`, `Unread`, `Following`, `Kerjan`, `GitLab`, `Jenkins`, `Jira`, `Linear`, and `GitHub Issues`. Activity stays unread until you open it.
+- **Inbox**: the latest activity list, with search and the filters `All`, `Unread`, `Following`, `Kerjan`, `GitLab`, `Jenkins`, `Jira`, `Linear`, and `GitHub`. Activity stays unread until you open it.
 - **Tickets**: the ticket list with related activity and its history.
 - **Follow**: a button on a ticket to follow its changes. Activity from followed tickets is marked under the `Following` filter.
 - **Related chat**: chat or workspace links already connected to a ticket. A link is created only after Orca confirms the send, and it is shown with proof of the message ID. The **Select target** button here opens the send flow for the same ticket.
@@ -334,7 +345,7 @@ git diff --check                      # whitespace and line endings
 - `src/protocol.ts`: data contract, version, and request/event types.
 - `src/worker.ts`: worker entry, panel handlers, polling, and status bar.
 - `src/core/`: redaction and security, correlation, polling coordinator, separate storage, demo dataset, and the Orca bridge.
-- `src/providers/`: safe HTTP helper and read-only clients for Jira, Linear, GitHub Issues, Kerjan, GitLab, and Jenkins.
+- `src/providers/`: safe HTTP helper and read-only clients for Jira, Linear, GitHub, Kerjan, GitLab, and Jenkins.
 - `src/panel/`: HTML, CSS, and JS interface.
 - `tests/`: synthetic fixture tests.
 - `docs/screenshots/`: screenshot of the demo panel.

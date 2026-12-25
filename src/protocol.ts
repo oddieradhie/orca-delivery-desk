@@ -24,7 +24,7 @@ export const PROVIDER_NAMES: Record<ProviderId, string> = {
   jenkins: 'Jenkins',
   jira: 'Jira',
   linear: 'Linear',
-  github: 'GitHub Issues'
+  github: 'GitHub'
 }
 
 export const SECRET_KEYS: Record<ProviderId, string> = {
@@ -156,6 +156,9 @@ export interface DeliverySettings {
   linearTeams: string
   githubEnabled: boolean
   githubRepos: string
+  githubIssuesEnabled: boolean
+  githubPullsEnabled: boolean
+  githubActionsEnabled: boolean
 }
 
 export const DEFAULT_SETTINGS: DeliverySettings = {
@@ -182,7 +185,10 @@ export const DEFAULT_SETTINGS: DeliverySettings = {
   linearEnabled: false,
   linearTeams: '',
   githubEnabled: false,
-  githubRepos: ''
+  githubRepos: '',
+  githubIssuesEnabled: true,
+  githubPullsEnabled: false,
+  githubActionsEnabled: false
 }
 
 export interface SecretStatus {
@@ -259,6 +265,38 @@ export interface GitLabDiscoverResult {
   code?: 'missing_token' | 'url_changed' | 'invalid_url' | 'invalid_scope' | 'unauthorized' | 'forbidden' | 'rate_limited' | 'failed'
   source?: 'membership' | 'scope'
   projects: GitLabProjectSummary[]
+  truncated: boolean
+  fromCache?: boolean
+  message: string
+}
+
+export interface GitHubRepoSummary {
+  id: number
+  fullName: string
+  name: string
+  private?: boolean
+  webUrl?: string
+}
+
+export interface GitHubDiscoverInput {
+  githubRepos?: string
+  refresh?: boolean
+}
+
+export interface GitHubTestResult {
+  ok: boolean
+  demo?: boolean
+  code?: 'missing_token' | 'unauthorized' | 'forbidden' | 'rate_limited' | 'failed'
+  username?: string
+  message: string
+}
+
+export interface GitHubDiscoverResult {
+  ok: boolean
+  demo?: boolean
+  code?: 'missing_token' | 'invalid_scope' | 'unauthorized' | 'forbidden' | 'rate_limited' | 'failed'
+  source?: 'user_repos' | 'scope'
+  repos: GitHubRepoSummary[]
   truncated: boolean
   fromCache?: boolean
   message: string
@@ -384,6 +422,8 @@ declare module 'orca' {
     'delivery.updateSettings': { input: Partial<DeliverySettings>; output: SettingsUpdateResult }
     'delivery.testGitLab': { input: GitLabActionInput | undefined; output: GitLabTestResult }
     'delivery.discoverGitLabProjects': { input: GitLabActionInput | undefined; output: GitLabDiscoverResult }
+    'delivery.testGitHub': { input?: undefined; output: GitHubTestResult }
+    'delivery.discoverGitHubRepos': { input: GitHubDiscoverInput | undefined; output: GitHubDiscoverResult }
     'delivery.saveSecret': { input: SecretSaveInput; output: SecretSaveResult }
     'delivery.deleteSecret': { input: { provider: ProviderId }; output: SecretSaveResult }
     'delivery.listDestinations': { input?: undefined; output: OrcaDestinations }

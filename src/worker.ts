@@ -4,6 +4,8 @@ import type {
   ActivityEvent,
   AppSnapshot,
   DeliverySettings,
+  GitHubDiscoverResult,
+  GitHubTestResult,
   GitLabActionInput,
   GitLabDiscoverResult,
   GitLabTestResult,
@@ -48,7 +50,7 @@ import {
   trimForPersistence,
   type PersistedModeState
 } from './core/store'
-import { fetchGitHub, validateGitHubConfig } from './providers/github'
+import { GitHubRepoCache, discoverGitHubRepos, fetchGitHub, invalidGitHubRepos, testGitHubConnection, validateGitHubConfig } from './providers/github'
 import { GitLabProjectCache, discoverGitLabProjects, fetchGitLab, parseGitLabScope, testGitLabConnection, validateGitLabConfig } from './providers/gitlab'
 import { JIRA_CLOUD_URL_ERROR, fetchJira, isAtlassianCloudUrl, validateJiraConfig } from './providers/jira'
 import { fetchLinear, validateLinearConfig } from './providers/linear'
@@ -96,7 +98,10 @@ function coerceSettings(raw: Record<string, unknown> | null | undefined): Delive
     linearEnabled: Boolean(s.linearEnabled),
     linearTeams: typeof s.linearTeams === 'string' ? s.linearTeams.trim() : DEFAULT_SETTINGS.linearTeams,
     githubEnabled: Boolean(s.githubEnabled),
-    githubRepos: typeof s.githubRepos === 'string' ? s.githubRepos.trim() : DEFAULT_SETTINGS.githubRepos
+    githubRepos: typeof s.githubRepos === 'string' ? s.githubRepos.trim() : DEFAULT_SETTINGS.githubRepos,
+    githubIssuesEnabled: s.githubIssuesEnabled === undefined ? DEFAULT_SETTINGS.githubIssuesEnabled : Boolean(s.githubIssuesEnabled),
+    githubPullsEnabled: Boolean(s.githubPullsEnabled),
+    githubActionsEnabled: Boolean(s.githubActionsEnabled)
   }
 }
 
@@ -151,6 +156,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   const poller = new PollingCoordinator()
   const bridge = new OrcaBridge({ host: orca.host })
   const gitlabCache = new GitLabProjectCache()
+  const githubCache = new GitHubRepoCache()
   const secretCache = Object.fromEntries(PROVIDER_IDS.map((p) => [p, null])) as Record<ProviderId, string | null>
 
   // M4: Prevent duplicate sends from double-clicks / retries within worker
@@ -404,7 +410,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         id: 'github',
         isEnabled: (s) => s.githubEnabled,
         isConfigured: (s, hasSecret) => validateGitHubConfig(s, hasSecret),
-        fetch: () => fetchGitHub({ settings, token: secretCache.github })
+        fetch: () => fetchGitHub({ settings, token: secretCache.github, cache: githubCache })
       }
     }
   }
@@ -748,12 +754,16 @@ export default function activate(orca: OrcaWorkerApi): void {
         return { ok: false, message: scopeCheck.error, snapshot: buildSnapshot() }
       }
     }
+    if (next.githubEnabled && invalidGitHubRepos(next.githubRepos).length > 0) {
+      return { ok: false, message: 'GitHub repo scope contains an entry that is not in owner/repo format.', snapshot: buildSnapshot() }
+    }
 
     const gitlabCacheInvalidated =
       next.gitlabUrl !== settings.gitlabUrl ||
       next.gitlabProjects !== settings.gitlabProjects ||
       next.allowLocalHttp !== settings.allowLocalHttp ||
       next.allowPrivateHttp !== settings.allowPrivateHttp
+    const githubCacheInvalidated = next.githubRepos !== settings.githubRepos
 
     const modeChanged = next.demoMode !== settings.demoMode
     settings = next
@@ -762,6 +772,11 @@ export default function activate(orca: OrcaWorkerApi): void {
       gitlabCache.clear()
       poller.resetProvider('gitlab')
       liveState.providerHealth.gitlab.notice = null
+    }
+    if (githubCacheInvalidated) {
+      githubCache.clear()
+      poller.resetProvider('github')
+      liveState.providerHealth.github.notice = null
     }
 
     for (const [key, value] of Object.entries(next)) {
@@ -892,6 +907,47 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
   })
 
+  orca.panels.handle('delivery.testGitHub', async (): Promise<GitHubTestResult> => {
+    await ensureReady()
+    if (settings.demoMode) {
+      return {
+        ok: true,
+        demo: true,
+        username: 'demo-user',
+        message: 'Demo mode: connection check is simulated locally. No real GitHub API was contacted.'
+      }
+    }
+    return testGitHubConnection({ token: secretCache.github })
+  })
+
+  orca.panels.handle('delivery.discoverGitHubRepos', async (input): Promise<GitHubDiscoverResult> => {
+    await ensureReady()
+    if (settings.demoMode) {
+      return {
+        ok: true,
+        demo: true,
+        source: input?.githubRepos?.trim() ? 'scope' : 'user_repos',
+        repos: [
+          { id: 201, fullName: 'example/synthetic-service', name: 'synthetic-service', private: false },
+          { id: 202, fullName: 'example/reporting-service', name: 'reporting-service', private: true },
+          { id: 203, fullName: 'example/web-app', name: 'web-app', private: true }
+        ],
+        truncated: false,
+        message: 'Demo mode: showing 3 synthetic repositories. No real GitHub API was contacted.'
+      }
+    }
+    const targetSettings: DeliverySettings = {
+      ...settings,
+      githubRepos: typeof input?.githubRepos === 'string' ? input.githubRepos.trim() : settings.githubRepos
+    }
+    return discoverGitHubRepos({
+      settings: targetSettings,
+      token: secretCache.github,
+      cache: githubCache,
+      refresh: Boolean(input?.refresh)
+    })
+  })
+
   orca.panels.handle('delivery.saveSecret', async (input): Promise<SecretSaveResult> => {
     await ensureReady()
     const provider = input?.provider
@@ -959,6 +1015,11 @@ export default function activate(orca: OrcaWorkerApi): void {
         poller.resetProvider('gitlab')
         liveState.providerHealth.gitlab.notice = null
       }
+      if (provider === 'github') {
+        githubCache.clear()
+        poller.resetProvider('github')
+        liveState.providerHealth.github.notice = null
+      }
       syncProviderHealth()
       await persistModeState('live')
       await broadcastState()
@@ -993,6 +1054,11 @@ export default function activate(orca: OrcaWorkerApi): void {
         gitlabCache.clear()
         poller.resetProvider('gitlab')
         liveState.providerHealth.gitlab.notice = null
+      }
+      if (provider === 'github') {
+        githubCache.clear()
+        poller.resetProvider('github')
+        liveState.providerHealth.github.notice = null
       }
       if (makeRunners()[provider].isEnabled(settings)) {
         liveState.providerHealth[provider].state = 'unconfigured'
@@ -1128,6 +1194,11 @@ export default function activate(orca: OrcaWorkerApi): void {
           gitlabCache.clear()
           poller.resetProvider('gitlab')
           liveState.providerHealth.gitlab.notice = null
+        }
+        if (next.githubRepos !== settings.githubRepos) {
+          githubCache.clear()
+          poller.resetProvider('github')
+          liveState.providerHealth.github.notice = null
         }
         settings = next
         if (settings.demoMode) ensureDemoSeeded()

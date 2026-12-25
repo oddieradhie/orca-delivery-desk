@@ -2,7 +2,7 @@
   "name": "orca-delivery-desk",
   "version": "0.2.2",
   "private": true,
-  "description": "Delivery Desk Orca plugin v0.2.2 for read-only monitoring of Jira Cloud, Linear, GitHub Issues, Kerjan MCP, GitLab, and Jenkins.",
+  "description": "Delivery Desk Orca plugin v0.2.2 for read-only monitoring of Jira Cloud, Linear, GitHub, Kerjan MCP, GitLab, and Jenkins.",
   "repository": {
     "type": "git",
     "url": "https://github.com/oddieradhie/orca-delivery-desk"

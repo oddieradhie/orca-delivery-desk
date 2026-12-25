@@ -5,7 +5,7 @@ import { DEFAULT_SETTINGS, type DeliverySettings } from '../src/protocol'
 import { ProviderHttpError, parseRateLimitResetMs } from '../src/providers/http'
 import { adfToText, fetchJira, parseJiraProjects, validateJiraConfig } from '../src/providers/jira'
 import { fetchLinear, validateLinearConfig } from '../src/providers/linear'
-import { fetchGitHub, parseGitHubRepos, validateGitHubConfig } from '../src/providers/github'
+import { GitHubRepoCache, discoverGitHubRepos, fetchGitHub, parseGitHubRepos, testGitHubConnection, validateGitHubConfig } from '../src/providers/github'
 import { fetchGitLab } from '../src/providers/gitlab'
 import { fetchJenkins } from '../src/providers/jenkins'
 import { correlateData } from '../src/core/correlate'
@@ -35,11 +35,26 @@ describe('tracker configuration validators', () => {
     assert.equal(validateJiraConfig({ ...good, jiraProjects: '' }, true).ok, false)
   })
 
-  test('Linear and GitHub reject empty scopes', () => {
+  test('Linear and GitHub validate scopes and require at least one enabled GitHub feature', () => {
     assert.equal(validateLinearConfig(base({ linearTeams: 'ENG' }), true).ok, true)
     assert.equal(validateLinearConfig(base({ linearTeams: '' }), true).ok, false)
     assert.equal(validateGitHubConfig(base({ githubRepos: 'example/synthetic-service' }), true).ok, true)
+    assert.equal(validateGitHubConfig(base({ githubRepos: '' }), true).ok, true)
     assert.equal(validateGitHubConfig(base({ githubRepos: 'bukan-repo' }), true).ok, false)
+    assert.equal(
+      validateGitHubConfig(
+        base({ githubRepos: '', githubIssuesEnabled: false, githubPullsEnabled: false, githubActionsEnabled: false }),
+        true
+      ).ok,
+      false
+    )
+    assert.equal(
+      validateGitHubConfig(
+        base({ githubRepos: '', githubIssuesEnabled: false, githubPullsEnabled: true, githubActionsEnabled: false }),
+        true
+      ).ok,
+      true
+    )
   })
 
   test('scope parsers normalise case, drop empties and enforce per-tracker caps', () => {
@@ -498,5 +513,165 @@ describe('Linear HTTP and body handling', () => {
       jsonResponse({ data: { issues: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } } })) as typeof fetch
     const result = await call(fetchImpl)
     assert.deepEqual(result, { tickets: [], events: [] })
+  })
+})
+
+describe('GitHub discovery, PRs, reviews, Actions, and permission isolation', () => {
+  test('discovers /user/repos with Link pagination, dedup, TTL cache, truncation notice, and rotation baseline', async () => {
+    const urls: string[] = []
+    const cache = new GitHubRepoCache(60_000)
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const u = String(input)
+      urls.push(u)
+      if (u.includes('/user/repos')) {
+        const page = Number(new URL(u).searchParams.get('page') ?? '1')
+        if (page === 1) {
+          return new Response(
+            JSON.stringify([
+              { id: 1, name: 'one', full_name: 'example/one', private: true },
+              { id: 2, name: 'two', full_name: 'example/two', private: false }
+            ]),
+            {
+              status: 200,
+              headers: {
+                'Content-Type': 'application/json',
+                Link: '<https://api.github.com/user/repos?per_page=100&sort=pushed&direction=desc&page=2>; rel="next"'
+              }
+            }
+          )
+        }
+        return new Response(
+          JSON.stringify([
+            { id: 2, name: 'two', full_name: 'example/two', private: false },
+            { id: 3, name: 'three', full_name: 'example/three', private: true }
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }) as typeof fetch
+
+    const settings = base({ githubEnabled: true, githubRepos: '', githubIssuesEnabled: true })
+    const disc1 = await discoverGitHubRepos({ settings, token: 'gh-synth-1', fetchImpl, cache, now: 1_000 })
+    assert.equal(disc1.ok, true)
+    assert.equal(disc1.source, 'user_repos')
+    assert.equal(disc1.fromCache, false)
+    assert.deepEqual(disc1.repos.map((r) => r.fullName), ['example/one', 'example/two', 'example/three'])
+
+    const beforeCache = urls.length
+    const discCached = await discoverGitHubRepos({ settings, token: 'gh-synth-1', fetchImpl, cache, now: 5_000 })
+    assert.equal(discCached.fromCache, true)
+    assert.equal(urls.length, beforeCache)
+
+    // Token change invalidates cache.
+    const discNewTok = await discoverGitHubRepos({ settings, token: 'gh-synth-2', fetchImpl, cache, now: 5_000 })
+    assert.equal(discNewTok.fromCache, false)
+
+    // Rotation covers all 3 repos across 2 cycles before baselineComplete turns true.
+    const r1 = await fetchGitHub({ settings, token: 'gh-synth-2', fetchImpl, cache, maxReposPerCycle: 2, now: 6_000 })
+    assert.equal(r1.partial, true)
+    assert.deepEqual(r1.polledRepos, ['example/one', 'example/two'])
+    assert.deepEqual(r1.activeRepos, ['example/one', 'example/two', 'example/three'])
+    assert.equal(r1.baselineComplete, false)
+    assert.match(r1.notice ?? '', /2 of 3/)
+
+    const r2 = await fetchGitHub({ settings, token: 'gh-synth-2', fetchImpl, cache, maxReposPerCycle: 2, now: 7_000 })
+    assert.deepEqual(r2.polledRepos, ['example/three', 'example/one'])
+    assert.equal(r2.baselineComplete, true)
+
+    // Explicit truncation notice when page cap reached.
+    const truncFetch = (async () =>
+      new Response(JSON.stringify([{ id: 10, name: 'x', full_name: 'example/x' }]), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          Link: '<https://api.github.com/user/repos?page=2>; rel="next"'
+        }
+      })) as typeof fetch
+    const trunc = await discoverGitHubRepos({ settings, token: 'gh-synth-3', fetchImpl: truncFetch, maxDiscoveryPages: 1 })
+    assert.equal(trunc.truncated, true)
+    assert.match(trunc.message, /page limit/i)
+
+    // testGitHubConnection never leaks token.
+    const okConn = await testGitHubConnection({
+      token: 'gh-secret-never-leak',
+      fetchImpl: async () => new Response(JSON.stringify({ login: 'synth-user' }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    })
+    assert.equal(okConn.ok, true)
+    assert.equal(okConn.username, 'synth-user')
+    assert.ok(!okConn.message.includes('gh-secret-never-leak'))
+  })
+
+  test('fetches PRs, reviews, and Actions runs without creating fictitious issue tickets, and isolates per-feature 403 permissions', async () => {
+    const nowIso = new Date().toISOString()
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const u = String(input)
+      if (u.includes('/logs')) throw new Error('must never download workflow logs')
+      if (u.includes('/issues')) {
+        return new Response('Forbidden', { status: 403, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (u.includes('/pulls/24/reviews')) {
+        return jsonResponse([
+          { id: 501, state: 'APPROVED', body: 'Looks good', html_url: 'https://github.example.invalid/r/501', submitted_at: nowIso, user: { login: 'rev' } },
+          { id: 502, state: 'PENDING', body: 'Draft ignored', submitted_at: nowIso }
+        ])
+      }
+      if (u.includes('/pulls?')) {
+        return jsonResponse([
+          {
+            number: 24,
+            title: 'DEMO-101 streaming upload',
+            state: 'open',
+            draft: false,
+            html_url: 'https://github.example.invalid/example/synthetic-service/pull/24',
+            updated_at: nowIso,
+            user: { login: 'dev' },
+            head: { ref: 'feat/DEMO-101', sha: 'abcdef123456' },
+            base: { ref: 'main' }
+          }
+        ])
+      }
+      if (u.includes('/actions/runs')) {
+        return jsonResponse({
+          workflow_runs: [
+            {
+              id: 700,
+              name: 'CI',
+              display_title: 'DEMO-101 check',
+              run_number: 55,
+              status: 'completed',
+              conclusion: 'failure',
+              head_branch: 'feat/DEMO-101',
+              head_sha: 'abcdef123456',
+              html_url: 'https://github.example.invalid/example/synthetic-service/actions/runs/700',
+              updated_at: nowIso,
+              actor: { login: 'ci-bot' }
+            }
+          ]
+        })
+      }
+      return jsonResponse([])
+    }) as typeof fetch
+
+    const res = await fetchGitHub({
+      settings: base({
+        githubEnabled: true,
+        githubRepos: 'example/synthetic-service',
+        githubIssuesEnabled: true,
+        githubPullsEnabled: true,
+        githubActionsEnabled: true
+      }),
+      token: 'gh-synth-all',
+      fetchImpl
+    })
+
+    // No fictitious GH: issue tickets created for PRs or Actions runs.
+    assert.deepEqual(res.tickets, [])
+    // Issues 403 yields targeted guidance while PRs, reviews (PENDING skipped), and Actions still succeed!
+    assert.match(res.notice ?? '', /Issues permission missing.*Issues: Read-only/i)
+    assert.equal(res.events.some((e) => e.kind === 'mr' && e.mrIid === 24 && e.ticketKey === 'DEMO-101'), true)
+    assert.equal(res.events.some((e) => e.kind === 'note' && e.stateLabel === 'Approved'), true)
+    assert.equal(res.events.some((e) => e.body.includes('Draft ignored')), false)
+    assert.equal(res.events.some((e) => e.kind === 'build' && e.stateLabel === 'Failed' && e.buildNumber === 55), true)
   })
 })

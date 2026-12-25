@@ -321,6 +321,46 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
       timestamp: now - 20 * MINUTE,
       unread: false,
       correlation: { status: 'cocok', reason: 'Recorded directly on the GitHub issue.', matchedBy: ['key'] }
+    },
+    {
+      id: 'demo:github:example/synthetic-service#24:pr:open',
+      provider: 'github',
+      ticketKey: null,
+      kind: 'mr',
+      title: 'PR #24 · Open',
+      author: 'sample-dev',
+      subtitle: 'example/synthetic-service → main',
+      body: 'Add streaming CSV upload validation (synthetic demo PR).',
+      url: 'https://github.example.invalid/example/synthetic-service/pull/24',
+      repo: 'example/synthetic-service',
+      branch: 'main',
+      sha: 'd4e5f6a7b8c9',
+      mrIid: 24,
+      stateLabel: 'Open',
+      stateTone: 'blue',
+      timestamp: now - 24 * MINUTE,
+      unread: false,
+      correlation: { status: 'belum_terhubung', reason: 'Synthetic demo pull request.', matchedBy: [] }
+    },
+    {
+      id: 'demo:github:example/synthetic-service:run:55:completed:failure',
+      provider: 'github',
+      ticketKey: null,
+      kind: 'build',
+      title: 'CI #55 failed',
+      author: 'GitHub Actions',
+      subtitle: 'example/synthetic-service · main',
+      body: 'Run workflow checks\nBranch: main\nSHA: d4e5f6a7b8c9\nConclusion: failure',
+      url: 'https://github.example.invalid/example/synthetic-service/actions/runs/55',
+      repo: 'example/synthetic-service',
+      branch: 'main',
+      sha: 'd4e5f6a7b8c9',
+      buildNumber: 55,
+      stateLabel: 'Failed',
+      stateTone: 'red',
+      timestamp: now - 28 * MINUTE,
+      unread: false,
+      correlation: { status: 'belum_terhubung', reason: 'Synthetic demo workflow run.', matchedBy: [] }
     }
   ]
 
@@ -348,7 +388,7 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
       jenkins: makeHealth('jenkins', 1),
       jira: makeHealth('jira', 1),
       linear: makeHealth('linear', 1),
-      github: makeHealth('github', 1)
+      github: makeHealth('github', 3)
     }
   }
 }

@@ -1176,8 +1176,8 @@ window.__handlers['delivery.sendToOrca'] = async function (input) {
     await waitFor(page, 'document.querySelectorAll("#items .item").length === 1 && document.querySelector("#items .item").textContent.includes("JIRA:SYN-7")')
 
     await click(page, '[data-action="open-filters"]')
-    await waitFor(page, 'Boolean(document.querySelector(\'[data-action="set-filter"][data-filter="GitHub Issues"]\'))')
-    await click(page, '[data-action="set-filter"][data-filter="GitHub Issues"]')
+    await waitFor(page, 'Boolean(document.querySelector(\'[data-action="set-filter"][data-filter="GitHub"]\'))')
+    await click(page, '[data-action="set-filter"][data-filter="GitHub"]')
     await waitFor(page, 'document.querySelectorAll("#items .item").length === 1 && document.querySelector("#items .item").textContent.includes("GH:example/synthetic-service#18")')
 
     await click(page, '[data-action="open-filters"]')
@@ -1332,13 +1332,14 @@ window.__handlers['delivery.updateSettings'] = async function (patch) {
         assert.equal(await page.evaluate<string | null>(`document.querySelector('[data-setting="${field}"]').getAttribute("aria-required")`), null, `${field} disabled`)
       }
 
-      // Enabling Jira, Linear, GitHub, Jenkins marks exact validator-required fields and keeps jenkinsUsername optional.
+      // Enabling Jira, Linear, GitHub, Jenkins marks exact validator-required fields and keeps optional fields unmarked.
       for (const toggle of ['jiraEnabled', 'linearEnabled', 'githubEnabled', 'jenkinsEnabled']) {
         await page.evaluate(`(() => { const el = document.querySelector('[data-setting="${toggle}"]'); el.checked = true; el.dispatchEvent(new Event('change', { bubbles: true })); })()`)
       }
-      for (const field of ['jiraUrl', 'jiraEmail', 'jiraProjects', 'linearTeams', 'githubRepos', 'jenkinsUrl', 'jenkinsJobs']) {
+      for (const field of ['jiraUrl', 'jiraEmail', 'jiraProjects', 'linearTeams', 'jenkinsUrl', 'jenkinsJobs']) {
         assert.equal(await page.evaluate<string>(`document.querySelector('[data-setting="${field}"]').getAttribute("aria-required")`), 'true', `${field} enabled`)
       }
+      assert.equal(await page.evaluate<string | null>('document.querySelector(\'[data-setting="githubRepos"]\').getAttribute("aria-required")'), null)
       assert.equal(await page.evaluate<string | null>('document.querySelector(\'[data-setting="jenkinsUsername"]\').getAttribute("aria-required")'), null)
 
       // All six sources have collapsible How to get a token guides.
@@ -1791,6 +1792,91 @@ window.__handlers['delivery.deleteSecret'] = async function (input) {
         'document.querySelector(".drawer").scrollWidth > document.querySelector(".drawer").clientWidth + 1'
       )
       assert.equal(settingOverflow, false)
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('GitHub Settings supports independent feature toggles, Test connection, Discover repositories, deselect guard, and feature PAT docs', async () => {
+    const scenario = `
+window.__handlers['delivery.testGitHub'] = async function () {
+  return { ok: true, username: 'synth-gh', message: 'Connected to GitHub as synth-gh (read-only check).' };
+};
+window.__handlers['delivery.discoverGitHubRepos'] = async function () {
+  return {
+    ok: true,
+    source: 'user_repos',
+    repos: [
+      { id: 1, fullName: 'example/one', name: 'one', private: true },
+      { id: 2, fullName: 'example/two', name: 'two', private: false }
+    ],
+    truncated: false,
+    message: 'Found 2 repository(ies) accessible to this token.'
+  };
+};
+`
+    const snap = makeSnapshot({
+      settings: {
+        ...DEFAULT_SETTINGS,
+        githubEnabled: true,
+        githubRepos: 'example/original',
+        githubIssuesEnabled: true,
+        githubPullsEnabled: false,
+        githubActionsEnabled: false
+      },
+      secretStatus: {
+        protection: 'os-keyring',
+        configured: { kerjan: false, gitlab: false, jenkins: false, jira: false, linear: false, github: true }
+      }
+    })
+    const page = await openPage(snap, scenario)
+    try {
+      await click(page, '[data-action="open-settings"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="github-test"]\'))')
+
+      // Independent defaults: Issues on, PRs off, Actions off.
+      assert.equal(await page.evaluate<boolean>('document.querySelector(\'[data-setting="githubIssuesEnabled"]\').checked'), true)
+      assert.equal(await page.evaluate<boolean>('document.querySelector(\'[data-setting="githubPullsEnabled"]\').checked'), false)
+      assert.equal(await page.evaluate<boolean>('document.querySelector(\'[data-setting="githubActionsEnabled"]\').checked'), false)
+
+      // Open GitHub token guide and verify feature permissions & docs links.
+      await page.evaluate('document.querySelector(\'details[data-token-help="github"]\').open = true;')
+      const guide = await page.evaluate<string>('document.querySelector(\'details[data-token-help="github"]\').innerText')
+      for (const word of ['Metadata', 'Issues', 'Pull requests', 'Actions']) {
+        assert.ok(guide.includes(word), `missing ${word} in GitHub token guide`)
+      }
+
+      await click(page, '[data-action="github-test"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-github-test-status="ok"]\'))')
+      assert.match(await page.evaluate<string>('document.querySelector(\'[data-github-test-status="ok"]\').innerText'), /synth-gh/)
+
+      await click(page, '[data-action="github-discover"]')
+      await waitFor(page, 'document.querySelectorAll("[data-github-repo]").length === 2')
+
+      // Deselect all + Apply keeps previous scope (no accidental switch to all repos).
+      await click(page, '[data-action="github-clear-all"]')
+      await click(page, '[data-action="github-apply-repos"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-github-discover-status="error"]\'))')
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-setting="githubRepos"]\').value'), 'example/original')
+
+      // Select one repo + Apply updates draft cleanly.
+      await page.evaluate(`(() => {
+        const cb = document.querySelector('[data-github-repo="example/one"]');
+        cb.checked = true;
+        cb.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`)
+      await click(page, '[data-action="github-apply-repos"]')
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-setting="githubRepos"]\').value'), 'example/one')
+
+      // Changing repo scope clears stale discovery DOM without losing focus.
+      await page.evaluate(`(() => {
+        const inp = document.querySelector('[data-setting="githubRepos"]');
+        inp.focus();
+        inp.value = 'example/changed';
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`)
+      assert.equal(await page.evaluate<boolean>('Boolean(document.querySelector(\'[data-github-discovery]\'))'), false)
+      assert.equal(await page.evaluate<string>('document.activeElement && document.activeElement.getAttribute("data-setting")'), 'githubRepos')
     } finally {
       await page.close()
     }

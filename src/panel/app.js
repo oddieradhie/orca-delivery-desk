@@ -2,7 +2,7 @@
   'use strict';
 
   const PROVIDER_IDS = ['kerjan', 'gitlab', 'jenkins', 'jira', 'linear', 'github'];
-  const PROVIDER_NAMES = { kerjan: 'Kerjan', gitlab: 'GitLab', jenkins: 'Jenkins', jira: 'Jira', linear: 'Linear', github: 'GitHub Issues' };
+  const PROVIDER_NAMES = { kerjan: 'Kerjan', gitlab: 'GitLab', jenkins: 'Jenkins', jira: 'Jira', linear: 'Linear', github: 'GitHub' };
   const TRACKER_PREFIXES = [['JIRA:', 'jira'], ['LINEAR:', 'linear'], ['GH:', 'github']];
   const SEND_REQUEST_TIMEOUT_MS = 25_000;
 
@@ -108,7 +108,7 @@
     jenkins: ['jenkinsEnabled', 'jenkinsUrl', 'jenkinsJobs', 'jenkinsUsername', 'allowLocalHttp', 'allowPrivateHttp'],
     jira: ['jiraEnabled', 'jiraUrl', 'jiraEmail', 'jiraProjects'],
     linear: ['linearEnabled', 'linearTeams'],
-    github: ['githubEnabled', 'githubRepos']
+    github: ['githubEnabled', 'githubRepos', 'githubIssuesEnabled', 'githubPullsEnabled', 'githubActionsEnabled']
   };
 
   function hasUnsavedProviderChanges(pId, draft, saved) {
@@ -148,6 +148,10 @@
     gitlabDiscovery: { loading: false, ok: null, message: '', projects: [], selected: {}, truncated: false, source: '' },
     gitlabTestReqId: 0,
     gitlabDiscoverReqId: 0,
+    githubTest: { loading: false, ok: null, message: '' },
+    githubDiscovery: { loading: false, ok: null, message: '', repos: [], selected: {}, truncated: false, source: '' },
+    githubTestReqId: 0,
+    githubDiscoverReqId: 0,
     secretInputs: { kerjan: '', gitlab: '', jenkins: '', jira: '', linear: '', github: '' },
     lastResult: null,
     sending: false,
@@ -676,6 +680,10 @@
     state.gitlabDiscoverReqId += 1;
     state.gitlabTest.loading = false;
     state.gitlabDiscovery.loading = false;
+    state.githubTestReqId += 1;
+    state.githubDiscoverReqId += 1;
+    state.githubTest.loading = false;
+    state.githubDiscovery.loading = false;
     $('base').inert = false;
     if (state.openerEl && typeof state.openerEl.focus === 'function') {
       state.openerEl.focus({ preventScroll: true });
@@ -691,6 +699,17 @@
       state.gitlabDiscovery = { loading: false, ok: null, message: '', projects: [], selected: {}, truncated: false, source: '' };
     } else {
       state.gitlabDiscovery.loading = false;
+    }
+  }
+
+  function resetGitHubChecks(clearRepos) {
+    state.githubTestReqId += 1;
+    state.githubDiscoverReqId += 1;
+    state.githubTest = { loading: false, ok: null, message: '' };
+    if (clearRepos) {
+      state.githubDiscovery = { loading: false, ok: null, message: '', repos: [], selected: {}, truncated: false, source: '' };
+    } else {
+      state.githubDiscovery.loading = false;
     }
   }
 
@@ -725,12 +744,17 @@
       steps =
         '<ol>' +
         '<li>In GitHub, open <b>Settings</b> → <b>Developer settings</b> → <b>Personal access tokens</b> → <b>Fine-grained tokens</b>.</li>' +
-        '<li>Click <b>Generate new token</b>, choose <b>Only select repositories</b>, and pick the repos you monitor.</li>' +
-        '<li>Under <b>Repository permissions</b>, set <b>Issues</b> to <b>Read-only</b> (<b>Metadata: Read-only</b> is included automatically).</li>' +
+        '<li>Click <b>Generate new token</b>, choose <b>Only select repositories</b> (or all repos you want monitored).</li>' +
+        '<li>Grant only the read-only permissions for the features you enable: <b>Metadata</b> (repo discovery), <b>Issues</b> (issues &amp; comments), <b>Pull requests</b> (PRs &amp; reviews), <b>Actions</b> (workflow runs).</li>' +
         '<li>Generate, copy the token, paste it above, and click <b>Save token</b>.</li>' +
         '</ol>' +
-        '<div class="tiny">Access limit: github.com only; no Contents, Pull requests, or write scopes needed. Org repos may require admin approval.</div>' +
-        '<div class="token-docs-link">' + docsBtn('GitHub token docs', 'https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens') + '</div>';
+        '<div class="tiny">Access limit: github.com only; no Contents or write scopes needed, and no workflow log downloads. Org repos may require admin approval.</div>' +
+        '<div class="token-docs-link" style="display:flex;flex-wrap:wrap;gap:8px">' +
+        docsBtn('Repos API', 'https://docs.github.com/en/rest/repos/repos') +
+        docsBtn('Pulls API', 'https://docs.github.com/en/rest/pulls/pulls') +
+        docsBtn('Reviews API', 'https://docs.github.com/en/rest/pulls/reviews') +
+        docsBtn('Actions API', 'https://docs.github.com/en/rest/actions/workflow-runs') +
+        '</div>';
     } else if (pId === 'jira') {
       steps =
         '<ol>' +
@@ -820,8 +844,61 @@
     );
   }
 
+  function renderGitHubDiscoveryHtml() {
+    const t = state.githubTest;
+    const disc = state.githubDiscovery;
+    const selectedKeys = Object.keys(disc.selected).filter((k) => disc.selected[k]);
+    let statusHtml = '';
+    if (t.loading) {
+      statusHtml += '<div class="hint-box tiny" data-github-test-status="loading">Testing GitHub connection…</div>';
+    } else if (t.message) {
+      statusHtml += '<div class="hint-box ' + (t.ok ? '' : 'warn') + '" data-github-test-status="' + (t.ok ? 'ok' : 'error') + '" role="' + (t.ok ? 'status' : 'alert') + '">' + esc(t.message) + '</div>';
+    }
+    if (disc.loading) {
+      statusHtml += '<div class="hint-box tiny" data-github-discover-status="loading">Discovering GitHub repositories…</div>';
+    } else if (disc.message) {
+      statusHtml += '<div class="hint-box ' + (disc.ok === false || disc.truncated ? 'warn' : '') + '" data-github-discover-status="' + (disc.ok ? 'ok' : 'error') + '" role="' + (disc.ok === false ? 'alert' : 'status') + '">' + esc(disc.message) + '</div>';
+    }
+
+    let listHtml = '';
+    if (disc.repos && disc.repos.length > 0) {
+      listHtml =
+        '<div class="gitlab-discovery" data-github-discovery="true">' +
+        '<div class="spread tiny" style="margin-bottom:6px;flex-wrap:wrap;gap:6px">' +
+        '<span><b>' + disc.repos.length + '</b> discovered · <b>' + selectedKeys.length + '</b> selected</span>' +
+        '<span class="line" style="gap:8px">' +
+        '<button type="button" class="textbtn" data-action="github-select-all">Select all</button>' +
+        '<button type="button" class="textbtn" data-action="github-clear-all">Clear selection</button>' +
+        '</span></div>' +
+        '<div class="gitlab-project-list">' +
+        disc.repos.map((r) => {
+          const checked = Boolean(disc.selected[r.fullName]);
+          return (
+            '<label class="check gitlab-project-item">' +
+            '<input type="checkbox" data-github-repo="' + esc(r.fullName) + '"' + (checked ? ' checked' : '') + '>' +
+            '<span class="grow cut">' + esc(r.fullName) + '</span>' +
+            (r.private ? '<span class="tiny">private</span>' : '') +
+            '</label>'
+          );
+        }).join('') +
+        '</div>' +
+        '<div class="gitlab-actions" style="margin-top:8px">' +
+        '<button type="button" class="btn" data-action="github-apply-repos">Apply selection to scope</button>' +
+        '</div></div>';
+    }
+
+    return (
+      '<div class="gitlab-actions">' +
+      '<button type="button" class="btn" data-action="github-test"' + (t.loading ? ' disabled' : '') + '>Test connection</button>' +
+      '<button type="button" class="btn" data-action="github-discover"' + (disc.loading ? ' disabled' : '') + '>Discover repositories</button>' +
+      '</div>' +
+      statusHtml +
+      listHtml
+    );
+  }
+
   function showFiltersDrawer() {
-    const options = ['All', 'Unread', 'Following', 'Kerjan', 'GitLab', 'Jenkins', 'Jira', 'Linear', 'GitHub Issues'];
+    const options = ['All', 'Unread', 'Following', 'Kerjan', 'GitLab', 'Jenkins', 'Jira', 'Linear', 'GitHub'];
     const body = options.map((f) => {
       const pId = PROVIDER_IDS.find((p) => PROVIDER_NAMES[p] === f) || null;
       return (
@@ -875,6 +952,13 @@
     const slot = document.querySelector('[data-gitlab-discovery-slot="true"]');
     if (!slot) return;
     slot.innerHTML = renderGitLabDiscoveryHtml(state.settingsDraft || {});
+  }
+
+  function updateGitHubDiscoverySlot() {
+    if (state.drawerKind !== 'settings') return;
+    const slot = document.querySelector('[data-github-discovery-slot="true"]');
+    if (!slot) return;
+    slot.innerHTML = renderGitHubDiscoveryHtml();
   }
 
   function updateProviderStatusSlot(pId) {
@@ -981,8 +1065,16 @@
       providerBlock('linear', 'Linear', 'GraphQL API (read-only)',
         '<label class="field"><span>' + reqLabel('Team scope (comma-separated)', d.linearEnabled) + '</span><input type="text" placeholder="ENG, PRD" data-setting="linearTeams"' + (d.linearEnabled ? ' aria-required="true"' : '') + ' value="' + esc(d.linearTeams) + '"></label>'
       ) +
-      providerBlock('github', 'GitHub Issues', 'Issue repo (not pull requests)',
-        '<label class="field"><span>' + reqLabel('Repo (owner/repo, comma-separated)', d.githubEnabled) + '</span><input type="text" placeholder="example/synthetic-service" data-setting="githubRepos"' + (d.githubEnabled ? ' aria-required="true"' : '') + ' value="' + esc(d.githubRepos) + '"></label>'
+      providerBlock('github', 'GitHub', 'Issues, pull requests & Actions',
+        '<label class="field"><span>Repo scope (owner/repo, comma-separated, optional)</span><input type="text" placeholder="example/synthetic-service" data-setting="githubRepos" value="' + esc(d.githubRepos) + '">' +
+        '<div class="tiny field-hint">Leave blank to discover repositories allowed by your token via <code>GET /user/repos</code> (Metadata: Read-only).</div>' +
+        '</label>' +
+        '<div class="group checks">' +
+        '<label class="check"><input type="checkbox" data-setting="githubIssuesEnabled"' + (d.githubIssuesEnabled ? ' checked' : '') + '> Issues and comments</label>' +
+        '<label class="check"><input type="checkbox" data-setting="githubPullsEnabled"' + (d.githubPullsEnabled ? ' checked' : '') + '> Pull requests and reviews</label>' +
+        '<label class="check"><input type="checkbox" data-setting="githubActionsEnabled"' + (d.githubActionsEnabled ? ' checked' : '') + '> GitHub Actions</label>' +
+        '</div>' +
+        '<div data-github-discovery-slot="true">' + renderGitHubDiscoveryHtml() + '</div>'
       ) +
       providerBlock('jenkins', 'Jenkins', 'Remote API & multibranch',
         '<label class="field"><span>' + reqLabel('Jenkins base URL', d.jenkinsEnabled) + '</span><input type="url" placeholder="https://jenkins.example.invalid" data-setting="jenkinsUrl"' + (d.jenkinsEnabled ? ' aria-required="true"' : '') + ' value="' + esc(d.jenkinsUrl) + '"></label>' +
@@ -1501,6 +1593,7 @@
       state.settingsError = '';
       state.secretFeedback = {};
       resetGitLabChecks(true);
+      resetGitHubChecks(true);
       showSettingsDrawer();
       return;
     }
@@ -1678,6 +1771,7 @@
             : ((res && res.message) || 'Token saved.')
         };
         if (provider === 'gitlab') resetGitLabChecks(true);
+        if (provider === 'github') resetGitHubChecks(true);
         toast(state.secretFeedback[provider].message, dirty ? 6000 : 3000);
       } else {
         if (res && res.secretStatus && state.snapshot) state.snapshot.secretStatus = res.secretStatus;
@@ -1703,7 +1797,102 @@
         message: (res && res.message) || (res && res.ok ? 'Token removed.' : 'Failed to remove the token.')
       };
       if (provider === 'gitlab') resetGitLabChecks(true);
+      if (provider === 'github') resetGitHubChecks(true);
       toast(state.secretFeedback[provider].message);
+      showSettingsDrawer();
+      return;
+    }
+
+    if (action === 'github-test') {
+      const myReqId = ++state.githubTestReqId;
+      state.githubTest = { loading: true, ok: null, message: '' };
+      showSettingsDrawer();
+      try {
+        const res = await req('delivery.testGitHub');
+        if (myReqId !== state.githubTestReqId || state.drawerKind !== 'settings') return;
+        state.githubTest = { loading: false, ok: Boolean(res && res.ok), message: (res && res.message) || 'Check complete.' };
+      } catch (err) {
+        if (myReqId !== state.githubTestReqId || state.drawerKind !== 'settings') return;
+        state.githubTest = { loading: false, ok: false, message: 'Failed to test GitHub connection: ' + ((err && err.message) || err) };
+      }
+      showSettingsDrawer();
+      return;
+    }
+
+    if (action === 'github-discover') {
+      if (!state.settingsDraft) return;
+      const myReqId = ++state.githubDiscoverReqId;
+      state.githubDiscovery = { loading: true, ok: null, message: '', repos: [], selected: {}, truncated: false, source: '' };
+      showSettingsDrawer();
+      try {
+        const res = await req('delivery.discoverGitHubRepos', { githubRepos: state.settingsDraft.githubRepos });
+        if (myReqId !== state.githubDiscoverReqId || state.drawerKind !== 'settings') return;
+        const repos = res && Array.isArray(res.repos) ? res.repos : [];
+        const existingSet = new Set(
+          String(state.settingsDraft.githubRepos || '')
+            .split(/[\n,;]+/)
+            .map((s) => s.trim().replace(/^\/+|\/+$/g, '').toLowerCase())
+            .filter(Boolean)
+        );
+        const selected = {};
+        for (const r of repos) {
+          if (existingSet.has(String(r.fullName || '').toLowerCase())) {
+            selected[r.fullName] = true;
+          }
+        }
+        state.githubDiscovery = {
+          loading: false,
+          ok: Boolean(res && res.ok),
+          message: (res && res.message) || '',
+          repos,
+          selected,
+          truncated: Boolean(res && res.truncated),
+          source: (res && res.source) || ''
+        };
+      } catch (err) {
+        if (myReqId !== state.githubDiscoverReqId || state.drawerKind !== 'settings') return;
+        state.githubDiscovery = {
+          loading: false,
+          ok: false,
+          message: 'Failed to discover GitHub repositories: ' + ((err && err.message) || err),
+          repos: [],
+          selected: {},
+          truncated: false,
+          source: ''
+        };
+      }
+      showSettingsDrawer();
+      return;
+    }
+
+    if (action === 'github-select-all') {
+      for (const r of state.githubDiscovery.repos) {
+        state.githubDiscovery.selected[r.fullName] = true;
+      }
+      showSettingsDrawer();
+      return;
+    }
+
+    if (action === 'github-clear-all') {
+      state.githubDiscovery.selected = {};
+      showSettingsDrawer();
+      return;
+    }
+
+    if (action === 'github-apply-repos') {
+      if (!state.settingsDraft) return;
+      const chosen = state.githubDiscovery.repos
+        .map((r) => r.fullName)
+        .filter((full) => Boolean(state.githubDiscovery.selected[full]));
+      if (chosen.length === 0) {
+        state.githubDiscovery.ok = false;
+        state.githubDiscovery.message = 'No repositories selected. Previous scope was kept so polling does not switch to all accessible repositories. Clear the scope field directly if you want automatic discovery.';
+        showSettingsDrawer();
+        return;
+      }
+      state.settingsDraft.githubRepos = chosen.join(', ');
+      state.githubDiscovery.ok = true;
+      state.githubDiscovery.message = 'Applied ' + chosen.length + ' repository(ies) to the scope draft. Click Save settings to keep them.';
       showSettingsDrawer();
       return;
     }
@@ -1963,6 +2152,10 @@
           resetGitLabChecks(true);
           updateGitLabDiscoverySlot();
         }
+        if (settingKey === 'githubRepos') {
+          resetGitHubChecks(true);
+          updateGitHubDiscoverySlot();
+        }
         for (const pId of PROVIDER_IDS) {
           if ((PROVIDER_SETTING_KEYS[pId] || []).includes(settingKey)) {
             updateProviderStatusSlot(pId);
@@ -1990,6 +2183,12 @@
 
     app.addEventListener('change', (e) => {
       const el = e.target;
+      const githubRepo = el.getAttribute && el.getAttribute('data-github-repo');
+      if (githubRepo && el.type === 'checkbox') {
+        state.githubDiscovery.selected[githubRepo] = el.checked;
+        showSettingsDrawer();
+        return;
+      }
       const gitlabProject = el.getAttribute && el.getAttribute('data-gitlab-project');
       if (gitlabProject && el.type === 'checkbox') {
         state.gitlabDiscovery.selected[gitlabProject] = el.checked;
