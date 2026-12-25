@@ -108,6 +108,26 @@ describe('providers (synthetic fixtures)', () => {
       if (req.method === 'notifications/initialized') {
         return new Response('', { status: 202 })
       }
+      if (req.method === 'tools/list') {
+        return makeResponse(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: req.id,
+            result: {
+              tools: [
+                {
+                  name: 'list_tickets',
+                  inputSchema: { type: 'object', properties: { project: { type: 'string' } }, additionalProperties: false }
+                },
+                {
+                  name: 'get_ticket',
+                  inputSchema: { type: 'object', properties: { key: { type: 'string' } }, additionalProperties: false }
+                }
+              ]
+            }
+          })
+        )
+      }
       if (req.method === 'tools/call' && req.params?.name === 'list_tickets') {
         const inner = JSON.stringify({
           tickets: [
@@ -170,17 +190,17 @@ describe('providers (synthetic fixtures)', () => {
     const result = await fetchKerjanMcp({ settings, token: 'tok-synthetic-abc', fetchImpl })
     assert.deepEqual(
       seen.map((s) => s.method),
-      ['initialize', 'notifications/initialized', 'tools/call', 'tools/call']
+      ['initialize', 'notifications/initialized', 'tools/list', 'tools/call', 'tools/call']
     )
     assert.equal(seen[0].params?.protocolVersion, '2025-03-26')
     assert.equal((seen[0].params?.clientInfo as { version?: string } | undefined)?.version, '0.2.2')
     assert.equal(seen[1].hasId, false)
-    assert.equal(seen[2].headers.get('Mcp-Session-Id'), 'sess-1')
-    assert.equal(seen[2].headers.get('MCP-Protocol-Version'), '2025-06-18')
     assert.equal(seen[3].headers.get('Mcp-Session-Id'), 'sess-1')
     assert.equal(seen[3].headers.get('MCP-Protocol-Version'), '2025-06-18')
-    assert.equal((seen[2].params?.arguments as Record<string, unknown>).project, 'DEMO')
-    assert.deepEqual(seen[3].params?.arguments, { key: 'DEMO-101' })
+    assert.equal(seen[4].headers.get('Mcp-Session-Id'), 'sess-1')
+    assert.equal(seen[4].headers.get('MCP-Protocol-Version'), '2025-06-18')
+    assert.equal((seen[3].params?.arguments as Record<string, unknown>).project, 'DEMO')
+    assert.deepEqual(seen[4].params?.arguments, { key: 'DEMO-101' })
 
     assert.equal(result.tickets.length, 1)
     assert.equal(result.tickets[0].key, 'DEMO-101')
@@ -818,6 +838,19 @@ describe('providers (synthetic fixtures)', () => {
     assert.ok(!sizeErr.message.includes('yyyyy'))
     assert.deepEqual(seenArgs, [{ project: 'DEMO' }])
 
+    // Oversized with strict schema advertising neither project nor page_size: advises asking admin (not narrowing scope).
+    const strictOversizedFetch: typeof fetch = async (_url, init) => {
+      const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string; params?: { name?: string } }
+      if (req.method === 'initialize') return makeResponse(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: '2025-03-26' } }))
+      if (req.method === 'notifications/initialized') return new Response('', { status: 202 })
+      if (req.method === 'tools/list') {
+        return makeResponse(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { tools: [{ name: 'list_tickets', inputSchema: { type: 'object', properties: {}, additionalProperties: false } }] } }))
+      }
+      return makeStreamResponse(bigBody, { chunkSize: 65_536, headers: { 'Content-Type': 'application/json' } })
+    }
+    const strictSizeErr = await fetchKerjanMcp({ settings, token: 'kj-secret-never-leak', fetchImpl: strictOversizedFetch }).catch((e: unknown) => e) as Error
+    assert.match(strictSizeErr.message, /does not advertise a project filter or page-size parameter/i)
+
     // Schema-advertised limit retries list_tickets with that exact parameter and succeeds.
     const retryArgs: Array<Record<string, unknown>> = []
     const retryFetch: typeof fetch = async (_url, init) => {
@@ -869,5 +902,115 @@ describe('providers (synthetic fixtures)', () => {
     assert.match(badJsonErr.message, /invalid or incomplete JSON/i)
     assert.ok(!badJsonErr.message.includes('LEAK_CORRUPT_BODY'))
     assert.ok(!badJsonErr.message.includes('kj-secret-bad'))
+  })
+
+  test('Kerjan MCP strict schema without project filters locally, skips other ticket details, rejects corrupt content JSON and mismatched SSE IDs', async () => {
+    const strictSettings: DeliverySettings = {
+      ...DEFAULT_SETTINGS,
+      kerjanEnabled: true,
+      kerjanUrl: 'https://kerjan.example.invalid/mcp',
+      kerjanProject: 'DEMO'
+    }
+    const listCalls: Array<Record<string, unknown>> = []
+    const getTicketCalls: Array<Record<string, unknown>> = []
+
+    const strictFetch: typeof fetch = async (_url, init) => {
+      const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string; params?: { name?: string; arguments?: Record<string, unknown> } }
+      if (req.method === 'initialize') return makeResponse(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: '2025-03-26' } }))
+      if (req.method === 'notifications/initialized') return new Response('', { status: 202 })
+      if (req.method === 'tools/list') {
+        return makeResponse(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: req.id,
+            result: {
+              tools: [
+                { name: 'list_tickets', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
+                { name: 'get_ticket', inputSchema: { type: 'object', properties: { ticket_key: { type: 'string' } }, additionalProperties: false } }
+              ]
+            }
+          })
+        )
+      }
+      if (req.method === 'tools/call' && req.params?.name === 'list_tickets') {
+        const args = req.params.arguments ?? {}
+        listCalls.push(args)
+        if (Object.keys(args).length > 0) {
+          throw new Error('unexpected additional properties')
+        }
+        return makeResponse(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: req.id,
+            result: {
+              structuredContent: {
+                tickets: [
+                  { key: 'DEMO-1', title: 'Match by prefix', status: 'Open' },
+                  { key: 'DEMO2-9', title: 'Wrong prefix', status: 'Open' },
+                  { key: 'MISC-4', title: 'Match by metadata', status: 'Open', project: 'DEMO' },
+                  { key: 'OTHER-2', title: 'Other project', status: 'Open', project: 'OTHER' }
+                ]
+              }
+            }
+          })
+        )
+      }
+      if (req.method === 'tools/call' && req.params?.name === 'get_ticket') {
+        getTicketCalls.push(req.params.arguments ?? {})
+        return makeResponse(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { structuredContent: { key: req.params.arguments?.ticket_key, title: 'Detail', status: 'Open' } } }))
+      }
+      return makeResponse('{}')
+    }
+
+    const strictRes = await fetchKerjanMcp({ settings: strictSettings, token: 'kj-synth', fetchImpl: strictFetch })
+    assert.deepEqual(listCalls, [{}])
+    assert.deepEqual(strictRes.tickets.map((t) => t.key), ['DEMO-1', 'MISC-4'])
+    assert.deepEqual(getTicketCalls, [{ ticket_key: 'DEMO-1' }, { ticket_key: 'MISC-4' }])
+    assert.match(strictRes.notice ?? '', /filtered 2 of 4/i)
+
+    // Unverifiable scope (no project metadata and no PREFIX-NUM keys) throws instead of silent 0 tickets.
+    const unverifiableFetch: typeof fetch = async (_url, init) => {
+      const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string; params?: { name?: string } }
+      if (req.method === 'initialize') return makeResponse(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: '2025-03-26' } }))
+      if (req.method === 'notifications/initialized') return new Response('', { status: 202 })
+      if (req.method === 'tools/list') {
+        return makeResponse(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { tools: [{ name: 'list_tickets', inputSchema: { type: 'object', properties: {}, additionalProperties: false } }] } }))
+      }
+      return makeResponse(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { structuredContent: { tickets: [{ id: '991', title: 'No project' }] } } }))
+    }
+    await assert.rejects(() => fetchKerjanMcp({ settings: strictSettings, token: 'kj-synth', fetchImpl: unverifiableFetch }), /cannot be verified/i)
+
+    // Nested truncated JSON inside result.content[0].text (100 chars and 2.2 MB) MUST fail instead of returning 0 tickets.
+    for (const truncatedText of [
+      '{"tickets":[{"key":"DEMO-1","title":"LEAK_NESTED_SECRET_'.padEnd(100, 'a'),
+      '{"tickets":[{"key":"DEMO-1","title":"LEAK_NESTED_SECRET_' + 'b'.repeat(2_200_000)
+    ]) {
+      const nestedBadFetch: typeof fetch = async (_url, init) => {
+        const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string; params?: { name?: string } }
+        if (req.method === 'initialize') return makeResponse(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: '2025-03-26' } }))
+        if (req.method === 'notifications/initialized') return new Response('', { status: 202 })
+        if (req.method === 'tools/list') {
+          return makeResponse(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { tools: [{ name: 'list_tickets', inputSchema: { type: 'object', properties: {}, additionalProperties: false } }] } }))
+        }
+        return makeResponse(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { content: [{ type: 'text', text: truncatedText }] } }))
+      }
+      const err = await fetchKerjanMcp({ settings: strictSettings, token: 'kj-secret-nested', fetchImpl: nestedBadFetch }).catch((e: unknown) => e) as Error
+      assert.ok(err instanceof Error)
+      assert.match(err.message, /invalid or incomplete JSON inside tool content/i)
+      assert.ok(!err.message.includes('LEAK_NESTED_SECRET'))
+      assert.ok(!err.message.includes('kj-secret-nested'))
+    }
+
+    // SSE with corrupt target ID frame must NOT fall back to another request ID's message.
+    const sseOtherId = [
+      'event: message',
+      'data: {"jsonrpc":"2.0","id":99,"result":{"ok":true}}',
+      '',
+      'event: message',
+      'data: {"jsonrpc":"2.0","id":42,"result":{"broken',
+      ''
+    ].join('\n')
+    assert.throws(() => parseMcpResponseBody(sseOtherId, 'text/event-stream', 42), /invalid or incomplete JSON/i)
+    assert.throws(() => parseMcpResponseBody('data: {"jsonrpc":"2.0","id":99,"result":{}}\n\n', 'text/event-stream', 42), /expected request ID/i)
   })
 })

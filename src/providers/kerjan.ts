@@ -6,6 +6,8 @@ import { ProviderHttpError, safeFetchText } from './http'
 const MCP_PROTOCOL_VERSION = '2025-03-26'
 export const KERJAN_MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 const LIST_LIMIT_CANDIDATES = ['limit', 'page_size', 'per_page', 'max_results', 'pageSize', 'perPage', 'maxResults'] as const
+const LIST_PROJECT_CANDIDATES = ['project', 'project_key', 'projectKey', 'project_code', 'projectCode'] as const
+const GET_TICKET_KEY_CANDIDATES = ['key', 'ticket_key', 'ticketKey', 'id'] as const
 
 class KerjanResponseSizeError extends Error {
   constructor(message: string) {
@@ -23,6 +25,12 @@ export interface KerjanProviderOptions {
   maxResponseBytes?: number
 }
 
+interface KerjanToolSchema {
+  name: string
+  properties: RawRecord | null
+  additionalProperties: boolean | undefined
+}
+
 function formatByteLimit(bytes: number): string {
   if (bytes >= 1024 * 1024) {
     const mb = bytes / (1024 * 1024)
@@ -31,33 +39,104 @@ function formatByteLimit(bytes: number): string {
   return `${bytes} bytes`
 }
 
-function pickLimitArgFromToolsList(toolsListRes: unknown): Record<string, number> | null {
-  if (!toolsListRes || typeof toolsListRes !== 'object') return null
+function schemaHasType(prop: RawRecord, target: 'string' | 'integer' | 'number'): boolean {
+  const t = prop.type
+  if (t === target) return true
+  if (target === 'number' && t === 'integer') return true
+  if (Array.isArray(t)) {
+    return t.includes(target) || (target === 'number' && t.includes('integer'))
+  }
+  return false
+}
+
+function extractToolSchemas(toolsListRes: unknown): Map<string, KerjanToolSchema> {
+  const map = new Map<string, KerjanToolSchema>()
+  if (!toolsListRes || typeof toolsListRes !== 'object') return map
   const result = ((toolsListRes as RawRecord).result ?? toolsListRes) as RawRecord
   const tools = Array.isArray(result.tools) ? result.tools : []
-  const listTool = tools.find((t) => t && typeof t === 'object' && (t as RawRecord).name === 'list_tickets') as RawRecord | undefined
-  if (!listTool) return null
-  const schema = listTool.inputSchema as RawRecord | undefined
-  const props = schema && typeof schema === 'object' && schema.properties && typeof schema.properties === 'object'
-    ? (schema.properties as RawRecord)
-    : null
+  for (const entry of tools) {
+    if (!entry || typeof entry !== 'object') continue
+    const t = entry as RawRecord
+    const name = typeof t.name === 'string' ? t.name : ''
+    if (!name) continue
+    const schema = t.inputSchema && typeof t.inputSchema === 'object' ? (t.inputSchema as RawRecord) : null
+    const properties =
+      schema && schema.properties && typeof schema.properties === 'object' ? (schema.properties as RawRecord) : null
+    const additionalProperties =
+      schema && typeof schema.additionalProperties === 'boolean' ? schema.additionalProperties : undefined
+    map.set(name, { name, properties, additionalProperties })
+  }
+  return map
+}
+
+function pickLimitArgFromSchema(schema: KerjanToolSchema | undefined): Record<string, number> | null {
+  const props = schema?.properties
   if (!props) return null
   for (const key of LIST_LIMIT_CANDIDATES) {
     const prop = props[key]
     if (!prop || typeof prop !== 'object') continue
     const p = prop as RawRecord
-    const typeVal = p.type
-    const isNumeric =
-      typeVal === 'integer' ||
-      typeVal === 'number' ||
-      (Array.isArray(typeVal) && (typeVal.includes('integer') || typeVal.includes('number')))
-    if (!isNumeric) continue
+    if (!schemaHasType(p, 'number')) continue
     let value = 25
     if (typeof p.maximum === 'number' && Number.isFinite(p.maximum)) value = Math.min(value, Math.floor(p.maximum))
     if (typeof p.minimum === 'number' && Number.isFinite(p.minimum)) value = Math.max(value, Math.ceil(p.minimum))
     if (value >= 1) return { [key]: value }
   }
   return null
+}
+
+function pickProjectArgFromSchema(schema: KerjanToolSchema | undefined, project: string): Record<string, string> | null {
+  const props = schema?.properties
+  if (!props) return null
+  for (const key of LIST_PROJECT_CANDIDATES) {
+    const prop = props[key]
+    if (!prop || typeof prop !== 'object') continue
+    const p = prop as RawRecord
+    if (!schemaHasType(p, 'string')) continue
+    return { [key]: project }
+  }
+  return null
+}
+
+function pickGetTicketKeyArgName(schema: KerjanToolSchema | undefined): string | null {
+  if (!schema || !schema.properties) return 'key'
+  for (const key of GET_TICKET_KEY_CANDIDATES) {
+    const prop = schema.properties[key]
+    if (!prop || typeof prop !== 'object') continue
+    if (schemaHasType(prop as RawRecord, 'string')) return key
+  }
+  // Schema explicitly lists properties with no recognized key field and forbids additionalProperties.
+  if (schema.additionalProperties === false) return null
+  return 'key'
+}
+
+function extractItemProjectValues(item: RawRecord): string[] {
+  const out: string[] = []
+  for (const k of ['project', 'project_key', 'projectKey', 'project_code', 'projectCode', 'project_name', 'projectName']) {
+    const v = item[k]
+    if (typeof v === 'string' && v.trim()) out.push(v.trim().toUpperCase())
+  }
+  if (item.project && typeof item.project === 'object') {
+    const proj = item.project as RawRecord
+    for (const k of ['key', 'code', 'name']) {
+      const v = proj[k]
+      if (typeof v === 'string' && v.trim()) out.push(v.trim().toUpperCase())
+    }
+  }
+  return out
+}
+
+function itemHasDeterminableProject(item: RawRecord): boolean {
+  if (extractItemProjectValues(item).length > 0) return true
+  const baseKey = pickString(item, ['key', 'ticket_key', 'id', 'code']).toUpperCase()
+  return /^[A-Z0-9_]+-\d+$/.test(baseKey)
+}
+
+function itemMatchesProjectScope(item: RawRecord, projectUpper: string): boolean {
+  const values = extractItemProjectValues(item)
+  if (values.includes(projectUpper)) return true
+  const baseKey = pickString(item, ['key', 'ticket_key', 'id', 'code']).toUpperCase()
+  return baseKey.startsWith(`${projectUpper}-`)
 }
 
 interface RawRecord {
@@ -89,6 +168,7 @@ export function parseMcpResponseBody(text: string, contentType: string | null, e
   if (isSse) {
     const blocks = text.replace(/\r\n/g, '\n').split(/\n\n+/)
     const messages: unknown[] = []
+    let parseFailures = 0
     for (const block of blocks) {
       const dataLines: string[] = []
       for (const line of block.split('\n')) {
@@ -104,24 +184,31 @@ export function parseMcpResponseBody(text: string, contentType: string | null, e
       try {
         messages.push(JSON.parse(joined))
       } catch {
-        continue
+        parseFailures += 1
       }
-    }
-    if (messages.length === 0) {
-      throw new Error('The MCP SSE response does not contain valid JSON.')
     }
     if (expectedId !== undefined) {
       const match = messages.find(
         (m) => m && typeof m === 'object' && (m as RawRecord).id === expectedId
       )
       if (match) return match
+      if (parseFailures > 0) {
+        throw new Error('The MCP SSE response contained invalid or incomplete JSON for the expected request ID.')
+      }
+      throw new Error('The MCP SSE response did not contain a response for the expected request ID.')
+    }
+    if (parseFailures > 0) {
+      throw new Error('The MCP SSE response contained invalid or incomplete JSON.')
+    }
+    if (messages.length === 0) {
+      throw new Error('The MCP SSE response does not contain valid JSON.')
     }
     return messages[messages.length - 1]
   }
   return JSON.parse(trimmed)
 }
 
-function unwrapToolPayload(rpcResponse: unknown): unknown {
+function unwrapToolPayload(rpcResponse: unknown, stepLabel: string): unknown {
   if (!rpcResponse || typeof rpcResponse !== 'object') {
     throw new Error('The MCP response is not valid.')
   }
@@ -144,7 +231,9 @@ function unwrapToolPayload(rpcResponse: unknown): unknown {
       try {
         return JSON.parse(textPart)
       } catch {
-        return { text: textPart }
+        throw new Error(
+          `Kerjan MCP ${stepLabel} returned invalid or incomplete JSON inside tool content. Check the Kerjan endpoint or server pagination limits.`
+        )
       }
     }
   }
@@ -289,14 +378,14 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
     if (nextSession) sessionId = nextSession
     if (res.truncated) {
       throw new KerjanResponseSizeError(
-        `Kerjan MCP ${stepLabel} response was truncated at the safe size limit (${limitLabel}). Narrow the Kerjan project scope to reduce response size.`
+        `Kerjan MCP ${stepLabel} response was truncated at the safe size limit (${limitLabel}).`
       )
     }
     try {
       return parseMcpResponseBody(res.text, res.headers.get('content-type'), id)
     } catch {
       throw new Error(
-        `Kerjan MCP ${stepLabel} returned invalid or incomplete JSON. Check the Kerjan endpoint or narrow the Kerjan project scope.`
+        `Kerjan MCP ${stepLabel} returned invalid or incomplete JSON. Check the Kerjan endpoint or server pagination limits.`
       )
     }
   }
@@ -343,29 +432,85 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
 
   const callTool = async (name: string, args: Record<string, unknown>): Promise<unknown> => {
     const parsed = await sendRpc('tools/call', { name, arguments: args })
-    return unwrapToolPayload(parsed)
+    return unwrapToolPayload(parsed, `tools/call (${name})`)
   }
 
-  const listArgs: Record<string, unknown> = {}
+  let schemas: Map<string, KerjanToolSchema> | null = null
+  const loadSchemas = async (): Promise<Map<string, KerjanToolSchema>> => {
+    if (schemas) return schemas
+    try {
+      const toolsList = await sendRpc('tools/list')
+      schemas = extractToolSchemas(toolsList)
+    } catch {
+      schemas = new Map()
+    }
+    return schemas
+  }
+
   const project = options.settings.kerjanProject.trim()
-  if (project) listArgs.project = project
+  const projectUpper = project.toUpperCase()
+  const listArgs: Record<string, unknown> = {}
+  let serverFilteredByProject = false
+  let listSchema: KerjanToolSchema | undefined
+  let getTicketSchema: KerjanToolSchema | undefined
+
+  if (project) {
+    const loaded = await loadSchemas()
+    listSchema = loaded.get('list_tickets')
+    getTicketSchema = loaded.get('get_ticket')
+    const projectArg = pickProjectArgFromSchema(listSchema, project)
+    if (projectArg) {
+      Object.assign(listArgs, projectArg)
+      serverFilteredByProject = true
+    }
+  }
+
+  const sizeLimitErrorMessage = (baseMsg: string): string => {
+    if (serverFilteredByProject) {
+      return `${baseMsg} Narrow the Kerjan project scope to reduce response size.`
+    }
+    if (listSchema && !pickProjectArgFromSchema(listSchema, project || 'DEMO') && !pickLimitArgFromSchema(listSchema)) {
+      return `${baseMsg} This server does not advertise a project filter or page-size parameter for list_tickets; ask your Kerjan admin to enable pagination or filtering.`
+    }
+    return `${baseMsg} Narrow the Kerjan project scope or ask your Kerjan admin to enable pagination.`
+  }
 
   let listPayload: unknown
   try {
     listPayload = await callTool('list_tickets', listArgs)
   } catch (err) {
     if (!(err instanceof KerjanResponseSizeError)) throw err
-    let limitArg: Record<string, number> | null = null
-    try {
-      const toolsList = await sendRpc('tools/list')
-      limitArg = pickLimitArgFromToolsList(toolsList)
-    } catch {
-      // Server may not support tools/list; keep original clear size-limit error.
+    const loaded = await loadSchemas()
+    listSchema = loaded.get('list_tickets')
+    getTicketSchema = loaded.get('get_ticket')
+    const limitArg = pickLimitArgFromSchema(listSchema)
+    if (!limitArg) {
+      throw new KerjanResponseSizeError(sizeLimitErrorMessage(err.message))
     }
-    if (!limitArg) throw err
-    listPayload = await callTool('list_tickets', { ...listArgs, ...limitArg })
+    try {
+      listPayload = await callTool('list_tickets', { ...listArgs, ...limitArg })
+    } catch (retryErr) {
+      if (retryErr instanceof KerjanResponseSizeError) {
+        throw new KerjanResponseSizeError(sizeLimitErrorMessage(retryErr.message))
+      }
+      throw retryErr
+    }
   }
-  const rawList = extractTicketList(listPayload).slice(0, options.maxTicketDetails ?? 20)
+
+  let unfilteredList = extractTicketList(listPayload)
+  let notice: string | null = null
+  if (project && !serverFilteredByProject) {
+    const matched = unfilteredList.filter((item) => itemMatchesProjectScope(item, projectUpper))
+    if (unfilteredList.length > 0 && matched.length === 0 && !unfilteredList.some(itemHasDeterminableProject)) {
+      throw new Error(
+        `Kerjan MCP list_tickets does not advertise a project filter argument and returned tickets without project metadata or a "${projectUpper}-" key prefix, so project scope "${project}" cannot be verified.`
+      )
+    }
+    notice = `Kerjan server does not advertise a project filter for list_tickets; filtered ${matched.length} of ${unfilteredList.length} returned ticket(s) locally for project "${project}". Server pagination limits may hide older tickets.`
+    unfilteredList = matched
+  }
+  const rawList = unfilteredList.slice(0, options.maxTicketDetails ?? 20)
+  const getTicketKeyArg = pickGetTicketKeyArgName(getTicketSchema)
 
   const tickets: Omit<TicketRecord, 'follow' | 'correlation'>[] = []
   const events: Omit<ActivityEvent, 'unread' | 'isBaseline' | 'correlation'>[] = []
@@ -376,15 +521,17 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
     if (!baseKey) continue
 
     let detail: RawRecord = item
-    try {
-      // L2: get_ticket hanya menerima satu key tiket (tidak menambah argumen lain)
-      const detailPayload = await callTool('get_ticket', { key: baseKey })
-      if (detailPayload && typeof detailPayload === 'object') {
-        const dp = detailPayload as RawRecord
-        detail = dp.ticket && typeof dp.ticket === 'object' ? (dp.ticket as RawRecord) : dp
+    if (getTicketKeyArg) {
+      try {
+        // L2: get_ticket accepts exactly one ticket key argument (never add extra arguments).
+        const detailPayload = await callTool('get_ticket', { [getTicketKeyArg]: baseKey })
+        if (detailPayload && typeof detailPayload === 'object') {
+          const dp = detailPayload as RawRecord
+          detail = dp.ticket && typeof dp.ticket === 'object' ? (dp.ticket as RawRecord) : dp
+        }
+      } catch {
+        // Keep list summary when detail call fails for one ticket
       }
-    } catch {
-      // Keep list summary when detail call fails for one ticket
     }
 
     const title = truncateText(
@@ -493,5 +640,5 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
     }
   }
 
-  return { tickets, events }
+  return { tickets, events, notice }
 }
