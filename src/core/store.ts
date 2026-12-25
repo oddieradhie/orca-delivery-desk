@@ -246,8 +246,9 @@ export function normalizeLoadedState(raw: unknown): PersistedModeState {
   }
   const links = canonicalLinkMap(rawLinks)
 
-  const secretBindings: Partial<Record<ProviderId, string>> = {}
-  if (obj.secretBindings && typeof obj.secretBindings === 'object') {
+  const hasSecretBindings = Boolean(obj.secretBindings && typeof obj.secretBindings === 'object')
+  const secretBindings: Partial<Record<ProviderId, string>> | undefined = hasSecretBindings ? {} : undefined
+  if (secretBindings && obj.secretBindings && typeof obj.secretBindings === 'object') {
     for (const p of PROVIDER_IDS) {
       const val = (obj.secretBindings as Record<string, unknown>)[p]
       if (typeof val === 'string' && val.trim()) {
@@ -271,7 +272,7 @@ export function normalizeLoadedState(raw: unknown): PersistedModeState {
     events,
     tickets,
     links,
-    ...(Object.keys(secretBindings).length > 0 ? { secretBindings } : {})
+    ...(secretBindings !== undefined ? { secretBindings } : {})
   }
 }
 
@@ -395,7 +396,7 @@ export function trimForPersistence(state: PersistedModeState, maxBytes = STORAGE
     events,
     tickets,
     links,
-    ...(state.secretBindings && Object.keys(state.secretBindings).length > 0
+    ...(state.secretBindings !== undefined
       ? { secretBindings: { ...state.secretBindings } }
       : {})
   })

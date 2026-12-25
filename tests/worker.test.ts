@@ -2354,4 +2354,263 @@ describe('worker integration', () => {
       await worker.deactivate()
     }
   })
+
+  test('keyring read failure or null at restart preserves secretBindings (URL A->B never leaks), retries automatically without restart, and migrates legacy once', async () => {
+    const origFetch = globalThis.fetch
+    const calledHosts: string[] = []
+    globalThis.fetch = (async (url) => {
+      calledHosts.push(String(url))
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }) as typeof fetch
+
+    try {
+      // 1. Save GitLab token for URL A, then change URL to B (token MUST stay bound to A and blocked on B).
+      const s1 = await mountTestWorker(workerModule, {
+        secretProtection: 'os-keyring',
+        settings: { gitlabEnabled: true, gitlabUrl: 'https://gitlab-a.example.invalid', gitlabProjects: 'good/app' }
+      })
+      await s1.request<SecretSaveResult>('delivery.saveSecret', { provider: 'gitlab', token: 'gl-bound-a' })
+      await s1.request<SettingsUpdateResult>('delivery.updateSettings', { gitlabUrl: 'https://gitlab-b.example.invalid' })
+      const savedAfterB = s1.data()
+      assert.equal(
+        (savedAfterB.storage[LIVE_STORAGE_KEY] as { secretBindings?: Record<string, string> }).secretBindings?.gitlab,
+        'https://gitlab-a.example.invalid'
+      )
+      await s1.deactivate()
+
+      // 2. Restart with keyring THROWING error, then returning NULL, then recovering -> binding MUST stay A, never sent to B!
+      for (const failMode of ['throw', 'null'] as const) {
+        let keyringReady = false
+        const w = await mountTestWorker(workerModule, {
+          secretProtection: 'os-keyring',
+          storage: savedAfterB.storage,
+          settings: savedAfterB.settings,
+          secrets: savedAfterB.secrets,
+          getSecret: async (key) => {
+            if (!keyringReady) {
+              if (failMode === 'throw') throw new Error('keyring locked')
+              return null
+            }
+            return savedAfterB.secrets[key.replace('gitlab.token', 'gitlab.token')] ?? null
+          }
+        })
+        try {
+          const initial = await w.request<AppSnapshot>('delivery.getState')
+          assert.equal(
+            initial.providers.gitlab.lastError,
+            'The OS keyring could not be read. Retrying automatically.',
+            `mode=${failMode}: must report automatic retry message without asking to re-enter token`
+          )
+          assert.equal(
+            (w.data().storage[LIVE_STORAGE_KEY] as { secretBindings?: Record<string, string> }).secretBindings?.gitlab,
+            'https://gitlab-a.example.invalid',
+            `mode=${failMode}: binding must NOT be deleted on failed/null read`
+          )
+
+          // Now unlock keyring without restarting worker and poll -> recovers token, STILL blocked for URL B!
+          calledHosts.length = 0
+          keyringReady = true
+          const afterUnlock = await w.request<AppSnapshot>('delivery.pollNow')
+          assert.match(afterUnlock.providers.gitlab.lastError ?? '', /bound to https:\/\/gitlab-a\.example\.invalid/i)
+          assert.equal(calledHosts.some((u) => u.includes('gitlab-b.example.invalid')), false, 'old token MUST NEVER be sent to URL B')
+        } finally {
+          await w.deactivate()
+        }
+      }
+
+      // 3. Recovery without restart when URL matches binding (URL A): poll succeeds and status recovers automatically!
+      let unlocked = false
+      const aOnlySettings = { gitlabEnabled: true, gitlabUrl: 'https://gitlab-a.example.invalid', gitlabProjects: 'good/app' }
+      const aOnlyState = {
+        ...createEmptyModeState(),
+        secretBindings: { gitlab: 'https://gitlab-a.example.invalid' }
+      }
+      const wRecover = await mountTestWorker(workerModule, {
+        secretProtection: 'os-keyring',
+        settings: aOnlySettings,
+        storage: { [LIVE_STORAGE_KEY]: aOnlyState },
+        secrets: { 'gitlab.token': 'gl-bound-a' },
+        getSecret: async () => {
+          if (!unlocked) throw new Error('not ready yet')
+          return 'gl-bound-a'
+        }
+      })
+      try {
+        const lockedSnap = await wRecover.request<AppSnapshot>('delivery.getState')
+        assert.equal(lockedSnap.providers.gitlab.lastError, 'The OS keyring could not be read. Retrying automatically.')
+        unlocked = true
+        const recoveredSnap = await wRecover.request<AppSnapshot>('delivery.pollNow')
+        assert.equal(recoveredSnap.providers.gitlab.state, 'ok')
+        assert.equal(recoveredSnap.providers.gitlab.lastError, null)
+
+        // deleteSecret explicitly deletes binding and leaves explicit empty {}.
+        await wRecover.request<SecretSaveResult>('delivery.deleteSecret', { provider: 'gitlab' })
+        assert.deepEqual(
+          (wRecover.data().storage[LIVE_STORAGE_KEY] as { secretBindings?: Record<string, string> }).secretBindings,
+          {}
+        )
+      } finally {
+        await wRecover.deactivate()
+      }
+
+      // 4. Legacy state WITHOUT secretBindings migrates once; explicit empty {} never re-migrates.
+      const legacyNoBindings = createEmptyModeState()
+      delete (legacyNoBindings as { secretBindings?: unknown }).secretBindings
+      const wLegacy = await mountTestWorker(workerModule, {
+        secretProtection: 'os-keyring',
+        settings: aOnlySettings,
+        storage: { [LIVE_STORAGE_KEY]: legacyNoBindings },
+        secrets: { 'gitlab.token': 'gl-legacy' }
+      })
+      try {
+        await wLegacy.request<AppSnapshot>('delivery.getState')
+        assert.equal(
+          (wLegacy.data().storage[LIVE_STORAGE_KEY] as { secretBindings?: Record<string, string> }).secretBindings?.gitlab,
+          'https://gitlab-a.example.invalid'
+        )
+      } finally {
+        await wLegacy.deactivate()
+      }
+
+      const explicitEmptyBindings = { ...createEmptyModeState(), secretBindings: {} }
+      const wNoRemigrate = await mountTestWorker(workerModule, {
+        secretProtection: 'os-keyring',
+        settings: aOnlySettings,
+        storage: { [LIVE_STORAGE_KEY]: explicitEmptyBindings },
+        secrets: { 'gitlab.token': 'gl-should-not-bind' }
+      })
+      try {
+        await wNoRemigrate.request<AppSnapshot>('delivery.getState')
+        assert.deepEqual(
+          (wNoRemigrate.data().storage[LIVE_STORAGE_KEY] as { secretBindings?: Record<string, string> }).secretBindings,
+          {}
+        )
+      } finally {
+        await wNoRemigrate.deactivate()
+      }
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  test('six-source restart preserves ok health, suppresses old notifications, notifies new offline items, keeps follows, and recovers backoff', async () => {
+    const origFetch = globalThis.fetch
+    const now = Date.now()
+    const nowIso = new Date(now - 60_000).toISOString()
+    let offlineSeq = 1
+    let failJenkins = false
+
+    globalThis.fetch = (async (url, init) => {
+      const u = String(url)
+      if (u.startsWith('https://kerjan.example.invalid')) {
+        const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string }
+        if (req.method === 'initialize') return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: '2025-03-26' } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        if (req.method === 'notifications/initialized') return new Response('', { status: 202 })
+        if (req.method === 'tools/list') return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { tools: [] } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        const items = Array.from({ length: offlineSeq }, (_, i) => ({ key: `KJ-${i + 1}`, title: `KJ ${i + 1}`, status: 'Open', repo: 'svc' }))
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { structuredContent: { tickets: items } } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (u.startsWith('https://gitlab.example.invalid')) {
+        if (u.includes('/approvals')) return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } })
+        if (u.includes('/notes')) return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+        const items = Array.from({ length: offlineSeq }, (_, i) => ({ id: i + 1, iid: i + 1, title: `GL ${i + 1}`, state: 'opened', target_branch: 'main', sha: `aaa000${i}`, updated_at: nowIso, author: { name: 'Ben' } }))
+        return new Response(JSON.stringify(items), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (u.startsWith('https://jenkins.example.invalid')) {
+        if (failJenkins) return new Response('down', { status: 500 })
+        return new Response(JSON.stringify({ name: 'job-a', lastBuild: { number: offlineSeq, result: 'SUCCESS', timestamp: now, url: 'https://jenkins.example.invalid/job/job-a/' + offlineSeq } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (u.startsWith('https://site.atlassian.net/rest/api/3/search/jql')) {
+        const issues = Array.from({ length: offlineSeq }, (_, i) => ({
+          key: `SYN-${i + 1}`,
+          fields: { summary: `Jira ${i + 1}`, updated: nowIso, status: { name: 'Open', statusCategory: { key: 'new' } }, project: { key: 'SYN' }, comment: { comments: [] } }
+        }))
+        return new Response(JSON.stringify({ issues, isLast: true }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (u.startsWith('https://api.linear.app/graphql')) {
+        const nodes = Array.from({ length: offlineSeq }, (_, i) => ({
+          id: `lin-${i + 1}`, identifier: `ENG-${i + 1}`, title: `Lin ${i + 1}`, url: `https://linear.app/issue/ENG-${i + 1}`,
+          updatedAt: nowIso, state: { name: 'Open', type: 'unstarted' }, team: { key: 'ENG' }, comments: { nodes: [] }
+        }))
+        return new Response(JSON.stringify({ data: { issues: { nodes, pageInfo: { hasNextPage: false, endCursor: null } } } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (u.startsWith('https://api.github.com/')) {
+        if (u.includes('/comments')) return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+        const items = Array.from({ length: offlineSeq }, (_, i) => ({
+          number: i + 1, title: `GH ${i + 1}`, state: 'open', updated_at: nowIso, html_url: `https://github.com/example/all/issues/${i + 1}`, user: { login: 'dev' }
+        }))
+        return new Response(JSON.stringify(items), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }) as typeof fetch
+
+    const first = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: {
+        kerjanEnabled: true, kerjanUrl: 'https://kerjan.example.invalid/mcp',
+        gitlabEnabled: true, gitlabUrl: 'https://gitlab.example.invalid', gitlabProjects: 'good/app',
+        jenkinsEnabled: true, jenkinsUrl: 'https://jenkins.example.invalid', jenkinsJobs: 'job-a',
+        jiraEnabled: true, jiraUrl: 'https://site.atlassian.net', jiraEmail: 'r@example.invalid', jiraProjects: 'SYN',
+        linearEnabled: true, linearTeams: 'ENG',
+        githubEnabled: true, githubRepos: 'example/all', githubIssuesEnabled: true
+      },
+      secrets: {
+        'kerjan.token': 'kj-all', 'gitlab.token': 'gl-all', 'jenkins.token': 'jn-all',
+        'jira.token': 'jr-all', 'linear.token': 'ln-all', 'github.token': 'gh-all'
+      }
+    })
+    try {
+      const c1 = await first.request<AppSnapshot>('delivery.pollNow')
+      for (const p of PROVIDER_IDS) {
+        assert.equal(c1.providers[p].state, 'ok', `${p} must be ok before restart`)
+      }
+      await first.request<AppSnapshot>('delivery.toggleFollow', { ticketKey: 'KJ-1' })
+
+      // Put Jenkins into backoff before restart.
+      failJenkins = true
+      const cBackoff = await first.request<AppSnapshot>('delivery.pollNow')
+      assert.equal(cBackoff.providers.jenkins.state, 'backoff')
+
+      const saved = first.data()
+      await first.deactivate()
+
+      // Restart with new items arriving while offline and Jenkins recovered.
+      const second = await mountTestWorker(workerModule, {
+        secretProtection: 'os-keyring',
+        storage: saved.storage,
+        settings: saved.settings,
+        secrets: saved.secrets
+      })
+      try {
+        const beforePoll = await second.request<AppSnapshot>('delivery.getState')
+        for (const p of ['kerjan', 'gitlab', 'jira', 'linear', 'github'] as const) {
+          assert.equal(beforePoll.providers[p].state, 'ok', `${p} ok state must persist after restart`)
+        }
+        assert.equal(beforePoll.tickets.find((t) => t.key === 'KJ-1')?.follow, true, 'follow must survive restart')
+
+        // Same items -> zero new notifications.
+        failJenkins = false
+        const samePoll = await second.request<AppSnapshot>('delivery.pollNow')
+        assert.equal(samePoll.providers.jenkins.state, 'ok', 'backoff must recover after restart')
+        assert.equal(samePoll.events.some((e) => e.unread && !e.id.startsWith('jenkins:')), false, 'old items must not re-notify')
+
+        // New items created while offline -> notified across all 6 sources!
+        offlineSeq = 2
+        const afterOffline = await second.request<AppSnapshot>('delivery.pollNow')
+        for (const p of PROVIDER_IDS) {
+          assert.equal(afterOffline.providers[p].state, 'ok')
+          assert.equal(
+            afterOffline.events.some((e) => e.provider === p && e.unread),
+            true,
+            `${p} new offline item must notify`
+          )
+        }
+      } finally {
+        await second.deactivate()
+      }
+    } finally {
+      globalThis.fetch = origFetch
+      await first.deactivate().catch(() => undefined)
+    }
+  })
 })

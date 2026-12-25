@@ -59,6 +59,7 @@ export async function mountTestWorker(
     settings?: Record<string, unknown>
     storage?: Record<string, unknown>
     secrets?: Record<string, string>
+    getSecret?: (key: string) => Promise<string | null>
     results?: Record<string, unknown>
   } = {}
 ): Promise<MockWorkerHandle> {
@@ -127,7 +128,10 @@ export async function mountTestWorker(
         for (const fn of settingsListeners) fn({ key: String(p.key) })
         return { ok: true }
       }
-      if (method === 'secrets.get') return { value: store.secrets[String(p.key)] ?? null }
+      if (method === 'secrets.get') {
+        if (options.getSecret) return { value: await options.getSecret(String(p.key)) }
+        return { value: store.secrets[String(p.key)] ?? null }
+      }
       if (method === 'secrets.set') {
         if ((options.secretProtection ?? 'os-keyring') !== 'os-keyring') {
           throw Object.assign(new Error('OS keyring unavailable'), { code: 'action_failed' })

@@ -170,7 +170,11 @@ export default function activate(orca: OrcaWorkerApi): void {
   const bridge = new OrcaBridge({ host: orca.host })
   const gitlabCache = new GitLabProjectCache()
   const githubCache = new GitHubRepoCache()
+  const KEYRING_READ_ERROR = 'The OS keyring could not be read. Retrying automatically.'
   const secretCache = Object.fromEntries(PROVIDER_IDS.map((p) => [p, null])) as Record<ProviderId, string | null>
+  const secretReadState = Object.fromEntries(
+    PROVIDER_IDS.map((p) => [p, 'missing'])
+  ) as Record<ProviderId, 'loaded' | 'missing' | 'error'>
 
   // M4: Prevent duplicate sends from double-clicks / retries within worker
   const inFlightSends = new Map<string, Promise<SendToOrcaResult>>()
@@ -191,7 +195,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }
 
-  const refreshSecrets = async (): Promise<void> => {
+  const refreshSecrets = async (targetProviders: readonly ProviderId[] = PROVIDER_IDS): Promise<boolean> => {
     try {
       if (orca.host.has('secrets.protection')) {
         const prot = (await orca.host.call('secrets.protection', {})) as { status?: string }
@@ -203,14 +207,51 @@ export default function activate(orca: OrcaWorkerApi): void {
       secretProtection = 'unavailable'
     }
 
-    for (const p of PROVIDER_IDS) {
+    let recovered = false
+    for (const p of targetProviders) {
+      const hadToken = Boolean(secretCache[p])
       try {
         const val = await orca.secrets.get(SECRET_KEYS[p])
-        secretCache[p] = typeof val === 'string' && val.trim() ? val.trim() : null
+        if (typeof val === 'string' && val.trim()) {
+          secretCache[p] = val.trim()
+          secretReadState[p] = 'loaded'
+          if (!hadToken) recovered = true
+        } else {
+          secretCache[p] = null
+          secretReadState[p] = 'missing'
+        }
       } catch {
         secretCache[p] = null
+        secretReadState[p] = 'error'
       }
     }
+    return recovered
+  }
+
+  const needsSecretRetry = (p: ProviderId): boolean => {
+    if (secretCache[p]) return false
+    if (secretReadState[p] === 'error') return true
+    if (liveState.secretBindings?.[p]) return true
+    const h = liveState.providerHealth[p]
+    return h.lastSuccessAt !== null || liveState.baselineDone.includes(p)
+  }
+
+  const retryUnreadSecrets = async (targetProviders: readonly ProviderId[]): Promise<void> => {
+    const toRetry = targetProviders.filter((p) => isProviderEnabled(p, settings) && needsSecretRetry(p))
+    if (toRetry.length === 0) return
+    const recovered = await refreshSecrets(toRetry)
+    if (recovered) {
+      syncProviderHealth()
+    }
+  }
+
+  const isProviderEnabled = (p: ProviderId, s: DeliverySettings): boolean => {
+    if (p === 'kerjan') return s.kerjanEnabled
+    if (p === 'gitlab') return s.gitlabEnabled
+    if (p === 'jenkins') return s.jenkinsEnabled
+    if (p === 'jira') return s.jiraEnabled
+    if (p === 'linear') return s.linearEnabled
+    return s.githubEnabled
   }
 
   const persistModeState = async (mode: 'live' | 'demo'): Promise<void> => {
@@ -544,6 +585,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       return buildSnapshot()
     }
 
+    await retryUnreadSecrets(PROVIDER_IDS)
+
     activePollKind = 'full'
     try {
       const res = await poller.runOnce({
@@ -657,7 +700,10 @@ export default function activate(orca: OrcaWorkerApi): void {
         const cfg = runners[p].isConfigured(settings, Boolean(secretCache[p]))
         if (!cfg.ok) {
           liveState.providerHealth[p].state = 'unconfigured'
-          liveState.providerHealth[p].lastError = cfg.reason ?? null
+          liveState.providerHealth[p].lastError =
+            !secretCache[p] && needsSecretRetry(p)
+              ? KEYRING_READ_ERROR
+              : (cfg.reason ?? null)
           liveState.providerHealth[p].notice = null
           liveState.providerHealth[p].nextRetryAt = null
           if (cfg.reason && /HTTPS/i.test(cfg.reason)) needsHttpsNotice = true
@@ -737,24 +783,27 @@ export default function activate(orca: OrcaWorkerApi): void {
       ensureDemoSeeded()
     }
 
-    // Legacy migration: bind pre-existing saved tokens once to the loaded valid base URL.
-    liveState.secretBindings = liveState.secretBindings ?? {}
-    let bindingsChanged = false
-    for (const p of PROVIDER_IDS) {
-      if (!isConfigurableUrlProvider(p)) continue
-      if (secretCache[p] && !liveState.secretBindings[p]) {
-        const curUrl = normalizeBindingUrl(settings, p)
-        if (curUrl) {
-          liveState.secretBindings[p] = curUrl
-          bindingsChanged = true
+    // One-time legacy migration: bind pre-existing saved tokens ONLY when secretBindings has never
+    // been present on the loaded state. Never delete existing bindings during load (only deleteSecret
+    // removes a binding), and never bind tokens when secrets.get failed or returned null.
+    if (liveState.secretBindings === undefined) {
+      const nextBindings: Partial<Record<ProviderId, string>> = {}
+      let anyReadError = false
+      for (const p of PROVIDER_IDS) {
+        if (!isConfigurableUrlProvider(p)) continue
+        if (secretReadState[p] === 'error') {
+          anyReadError = true
+          continue
         }
-      } else if (!secretCache[p] && liveState.secretBindings[p]) {
-        delete liveState.secretBindings[p]
-        bindingsChanged = true
+        if (secretReadState[p] === 'loaded' && secretCache[p]) {
+          const curUrl = normalizeBindingUrl(settings, p)
+          if (curUrl) nextBindings[p] = curUrl
+        }
       }
-    }
-    if (bindingsChanged) {
-      await persistModeState('live')
+      if (!anyReadError) {
+        liveState.secretBindings = nextBindings
+        await persistModeState('live')
+      }
     }
 
     syncProviderHealth()
@@ -854,16 +903,20 @@ export default function activate(orca: OrcaWorkerApi): void {
         snapshot: buildSnapshot()
       }
     }
+    await retryUnreadSecrets([provider])
     const cfg = runner.isConfigured(settings, Boolean(secretCache[provider]))
     if (!cfg.ok) {
+      const reason = !secretCache[provider] && needsSecretRetry(provider)
+        ? KEYRING_READ_ERROR
+        : (cfg.reason ?? `${PROVIDER_NAMES[provider]} configuration is incomplete.`)
       liveState.providerHealth[provider].state = 'unconfigured'
-      liveState.providerHealth[provider].lastError = cfg.reason ?? null
+      liveState.providerHealth[provider].lastError = reason
       liveState.providerHealth[provider].nextRetryAt = null
       await broadcastState()
       return {
         ok: false,
         code: 'unconfigured',
-        message: cfg.reason ?? `${PROVIDER_NAMES[provider]} configuration is incomplete.`,
+        message: reason,
         snapshot: buildSnapshot()
       }
     }
@@ -1311,6 +1364,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     try {
       await orca.secrets.set(SECRET_KEYS[provider], token)
       secretCache[provider] = token
+      secretReadState[provider] = 'loaded'
       if (isConfigurableUrlProvider(provider)) {
         liveState.secretBindings = liveState.secretBindings ?? {}
         if (bindingUrl) liveState.secretBindings[provider] = bindingUrl
@@ -1360,6 +1414,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     try {
       await orca.secrets.delete(SECRET_KEYS[provider])
       secretCache[provider] = null
+      secretReadState[provider] = 'missing'
       if (liveState.secretBindings) {
         delete liveState.secretBindings[provider]
       }
