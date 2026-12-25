@@ -223,6 +223,20 @@ export async function fetchJira(options: JiraProviderOptions): Promise<ProviderF
     if (hasFailedLoginReason(meRes.headers)) {
       throw new Error(JIRA_AUTH_ERROR)
     }
+    let meParsed: unknown
+    try {
+      meParsed = JSON.parse(meRes.text)
+    } catch {
+      throw new Error(JIRA_INVALID_RESPONSE_ERROR)
+    }
+    if (
+      !meParsed ||
+      typeof meParsed !== 'object' ||
+      typeof (meParsed as { accountId?: unknown }).accountId !== 'string' ||
+      !(meParsed as { accountId: string }).accountId.trim()
+    ) {
+      throw new Error(JIRA_INVALID_RESPONSE_ERROR)
+    }
   }
 
   return { tickets, events }

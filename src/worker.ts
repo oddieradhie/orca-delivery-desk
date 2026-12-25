@@ -35,7 +35,7 @@ import {
   createDemoFollowUpEvent,
   upgradeDemoState
 } from './core/demo'
-import { canonicalTicketKey } from './core/keys'
+import { canonicalTicketKey, providerOfTicketKey } from './core/keys'
 import { OrcaBridge } from './core/orcaBridge'
 import { PollingCoordinator, type ProviderRunner } from './core/poller'
 import { sanitizeErrorMessage, validateServiceUrl } from './core/security'
@@ -51,7 +51,7 @@ import {
   trimForPersistence,
   type PersistedModeState
 } from './core/store'
-import { GitHubRepoCache, discoverGitHubRepos, fetchGitHub, invalidGitHubRepos, testGitHubConnection, validateGitHubConfig } from './providers/github'
+import { GitHubRepoCache, discoverGitHubRepos, fetchGitHub, invalidGitHubRepos, parseGitHubRepos, testGitHubConnection, validateGitHubConfig } from './providers/github'
 import { GitLabProjectCache, discoverGitLabProjects, fetchGitLab, parseGitLabScope, testGitLabConnection, validateGitLabConfig } from './providers/gitlab'
 import { JIRA_CLOUD_URL_ERROR, fetchJira, isAtlassianCloudUrl, validateJiraConfig } from './providers/jira'
 import { fetchLinear, validateLinearConfig } from './providers/linear'
@@ -148,7 +148,17 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   let disposed = false
   let activePollKind: 'none' | 'single' | 'full' = 'none'
-  let queuedFullPoll: { manual: boolean } | null = null
+  let modeEpoch = 0
+  let queuedFullPoll: { manual: boolean; epoch: number } | null = null
+
+  const logWorkerError = (scope: string, err: unknown): void => {
+    try {
+      const extra = Object.values(secretCache).filter((x): x is string => Boolean(x))
+      console.error(`[delivery-desk] ${scope}: ${sanitizeErrorMessage(err, extra)}`)
+    } catch {
+      // Never let logging throw
+    }
+  }
   let revision = 0
   let settings: DeliverySettings = { ...DEFAULT_SETTINGS }
   let liveState: PersistedModeState = createEmptyModeState()
@@ -436,8 +446,28 @@ export default function activate(orca: OrcaWorkerApi): void {
     const waitMs = settings.pollIntervalSec * 1000
     nextPollAt = Date.now() + waitMs
     activeTimer = setTimeout(() => {
-      void runPoll(false)
+      void runPoll(false).catch((err) => {
+        logWorkerError('scheduled poll failed', err)
+        if (!disposed && activePollKind === 'none') scheduleNextPoll()
+      })
     }, waitMs)
+  }
+
+  const drainQueuedOrSchedule = () => {
+    if (disposed) {
+      queuedFullPoll = null
+      return
+    }
+    const pending = queuedFullPoll
+    queuedFullPoll = null
+    if (pending && pending.epoch === modeEpoch && (pending.manual || !currentModeState().paused)) {
+      void runPoll(pending.manual).catch((err) => {
+        logWorkerError('queued poll failed', err)
+        if (!disposed && activePollKind === 'none') scheduleNextPoll()
+      })
+      return
+    }
+    scheduleNextPoll()
   }
 
   const ensureDemoSeeded = () => {
@@ -456,47 +486,58 @@ export default function activate(orca: OrcaWorkerApi): void {
   const runPoll = async (manual: boolean): Promise<AppSnapshot> => {
     if (disposed) return buildSnapshot()
     if (settings.demoMode) {
-      ensureDemoSeeded()
-      // L8: Continue persisted demoSeq across worker restarts (skip already-present IDs too).
-      if (manual || demoState.demoSeq === 0) {
-        let nextEv: ActivityEvent | null = null
-        let advanced = false
-        for (let attempt = 0; attempt < 10; attempt++) {
-          const candidate = createDemoFollowUpEvent(demoState.demoSeq)
-          if (!candidate) break
-          if (!demoState.events.some((e) => e.id === candidate.id)) {
-            nextEv = candidate
-            break
+      try {
+        ensureDemoSeeded()
+        // L8: Continue persisted demoSeq across worker restarts (skip already-present IDs too).
+        if (manual || demoState.demoSeq === 0) {
+          let nextEv: ActivityEvent | null = null
+          let advanced = false
+          for (let attempt = 0; attempt < 10; attempt++) {
+            const candidate = createDemoFollowUpEvent(demoState.demoSeq)
+            if (!candidate) break
+            if (!demoState.events.some((e) => e.id === candidate.id)) {
+              nextEv = candidate
+              break
+            }
+            demoState.demoSeq += 1
+            advanced = true
           }
-          demoState.demoSeq += 1
-          advanced = true
-        }
-        if (nextEv) {
-          demoState.demoSeq += 1
-          demoState.events = [nextEv, ...demoState.events]
-          if (nextEv.ticketKey === 'DEMO-102' && nextEv.stateLabel === 'Approved') {
-            demoState.tickets = demoState.tickets.map((t) =>
-              t.key === 'DEMO-102' && t.mr
-                ? { ...t, mr: { ...t.mr, reviewLabel: 'Approved', reviewTone: 'green' }, updatedAt: nextEv.timestamp }
-                : t
-            )
+          if (nextEv) {
+            demoState.demoSeq += 1
+            demoState.events = [nextEv, ...demoState.events]
+            if (nextEv.ticketKey === 'DEMO-102' && nextEv.stateLabel === 'Approved') {
+              demoState.tickets = demoState.tickets.map((t) =>
+                t.key === 'DEMO-102' && t.mr
+                  ? { ...t, mr: { ...t.mr, reviewLabel: 'Approved', reviewTone: 'green' }, updatedAt: nextEv.timestamp }
+                  : t
+              )
+            }
+            demoState.lastPollAt = Date.now()
+            await persistModeState('demo')
+            try {
+              await emitNotifications([nextEv])
+            } catch (err) {
+              logWorkerError('demo notification failed', err)
+            }
+          } else {
+            demoState.lastPollAt = Date.now()
+            if (advanced) await persistModeState('demo')
           }
-          demoState.lastPollAt = Date.now()
-          await persistModeState('demo')
-          await emitNotifications([nextEv])
-        } else {
-          demoState.lastPollAt = Date.now()
-          if (advanced) await persistModeState('demo')
         }
+        try {
+          await broadcastState()
+        } catch (err) {
+          logWorkerError('demo broadcast failed', err)
+        }
+      } finally {
+        if (!disposed) scheduleNextPoll()
       }
-      scheduleNextPoll()
-      await broadcastState()
       return buildSnapshot()
     }
 
     if (poller.isRunning()) {
       if (activePollKind === 'single' && !disposed) {
-        queuedFullPoll = { manual: Boolean(queuedFullPoll?.manual || manual) }
+        queuedFullPoll = { manual: Boolean(queuedFullPoll?.manual || manual), epoch: modeEpoch }
       } else {
         scheduleNextPoll()
       }
@@ -504,9 +545,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
 
     activePollKind = 'full'
-    let res
     try {
-      res = await poller.runOnce({
+      const res = await poller.runOnce({
         manual,
         now: Date.now(),
         settings,
@@ -515,24 +555,32 @@ export default function activate(orca: OrcaWorkerApi): void {
         runners: makeRunners(),
         state: liveState
       })
+
+      if (res.skipped) {
+        return buildSnapshot()
+      }
+
+      await persistModeState('live')
+      if (res.newEvents.length > 0) {
+        try {
+          await emitNotifications(res.newEvents)
+        } catch (err) {
+          logWorkerError('notification failed', err)
+        }
+      }
+      try {
+        await broadcastState()
+      } catch (err) {
+        logWorkerError('broadcast failed', err)
+      }
+    } catch (err) {
+      logWorkerError('full poll failed', err)
     } finally {
       activePollKind = 'none'
-    }
-
-    if (res.skipped) {
       if (!disposed) {
-        queuedFullPoll = { manual: Boolean(queuedFullPoll?.manual || manual) }
+        scheduleNextPoll()
       }
-      return buildSnapshot()
     }
-
-    await persistModeState('live')
-    if (res.newEvents.length > 0) {
-      await emitNotifications(res.newEvents)
-    }
-
-    scheduleNextPoll()
-    await broadcastState()
     return buildSnapshot()
   }
 
@@ -580,6 +628,17 @@ export default function activate(orca: OrcaWorkerApi): void {
       poller.seedFromPersisted(liveState)
     } catch {
       liveState = createEmptyModeState()
+    }
+    // One-time upgrade from v0.2.1 stores lacking baselineScopes: seed only Issues scopes
+    // for repos saved in githubRepos when GitHub was already baselined. An explicit empty
+    // array means already migrated / token replaced and must never be re-seeded.
+    if (liveState.baselineScopes === undefined) {
+      if (liveState.baselineDone.includes('github')) {
+        liveState.baselineScopes = parseGitHubRepos(settings.githubRepos).map((r) => `github:${r}:issues`)
+        await persistModeState('live')
+      } else {
+        liveState.baselineScopes = []
+      }
     }
 
     try {
@@ -721,9 +780,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
 
     activePollKind = 'single'
-    let res
     try {
-      res = await poller.runOnce({
+      const res = await poller.runOnce({
         manual: true,
         now: Date.now(),
         targetProviders: [provider],
@@ -733,57 +791,67 @@ export default function activate(orca: OrcaWorkerApi): void {
         runners,
         state: liveState
       })
-    } finally {
-      activePollKind = 'none'
-    }
 
-    if (res.skipped) {
+      if (res.skipped) {
+        return {
+          ok: false,
+          code: 'busy',
+          message: 'A check is already in progress. Wait for it to finish.',
+          snapshot: buildSnapshot()
+        }
+      }
+
+      await persistModeState('live')
+      if (res.newEvents.length > 0) {
+        try {
+          await emitNotifications(res.newEvents)
+        } catch (err) {
+          logWorkerError('single check notification failed', err)
+        }
+      }
+      try {
+        await broadcastState()
+      } catch (err) {
+        logWorkerError('single check broadcast failed', err)
+      }
+
+      const h = liveState.providerHealth[provider]
+      const result: ProviderPollResult =
+        h.state === 'ok'
+          ? {
+              ok: true,
+              message: `Checked ${PROVIDER_NAMES[provider]} (${h.itemCount} item(s)).`,
+              snapshot: buildSnapshot()
+            }
+          : {
+              ok: false,
+              code: 'failed',
+              message: h.lastError ?? `${PROVIDER_NAMES[provider]} check failed.`,
+              snapshot: buildSnapshot()
+            }
+      return result
+    } catch (err) {
+      logWorkerError('single check failed', err)
       return {
         ok: false,
-        code: 'busy',
-        message: 'A check is already in progress. Wait for it to finish.',
+        code: 'failed',
+        message: sanitizeErrorMessage(err, Object.values(secretCache).filter((x): x is string => Boolean(x))),
         snapshot: buildSnapshot()
       }
+    } finally {
+      activePollKind = 'none'
+      drainQueuedOrSchedule()
     }
-
-    await persistModeState('live')
-    if (res.newEvents.length > 0) {
-      await emitNotifications(res.newEvents)
-    }
-    await broadcastState()
-
-    const h = liveState.providerHealth[provider]
-    const result: ProviderPollResult =
-      h.state === 'ok'
-        ? {
-            ok: true,
-            message: `Checked ${PROVIDER_NAMES[provider]} (${h.itemCount} item(s)).`,
-            snapshot: buildSnapshot()
-          }
-        : {
-            ok: false,
-            code: 'failed',
-            message: h.lastError ?? `${PROVIDER_NAMES[provider]} check failed.`,
-            snapshot: buildSnapshot()
-          }
-
-    if (queuedFullPoll && !disposed) {
-      const pending = queuedFullPoll
-      queuedFullPoll = null
-      if (pending.manual || !currentModeState().paused) {
-        void runPoll(pending.manual)
-      } else {
-        scheduleNextPoll()
-      }
-    }
-
-    return result
   })
 
   orca.panels.handle('delivery.setPaused', async (input) => {
     await ensureReady()
     const state = currentModeState()
     state.paused = Boolean(input?.paused)
+    if (state.paused) {
+      queuedFullPoll = null
+      modeEpoch += 1
+    }
     await persistModeState(settings.demoMode ? 'demo' : 'live')
     scheduleNextPoll()
     await broadcastState()
@@ -905,6 +973,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     const githubCacheInvalidated = next.githubRepos !== settings.githubRepos
 
     const modeChanged = next.demoMode !== settings.demoMode
+    if (modeChanged) {
+      queuedFullPoll = null
+      modeEpoch += 1
+    }
     settings = next
 
     if (gitlabCacheInvalidated) {
@@ -1165,7 +1237,13 @@ export default function activate(orca: OrcaWorkerApi): void {
         githubCache.clear()
         poller.resetProvider('github')
         liveState.providerHealth.github.notice = null
+        liveState.providerHealth.github.itemCount = 0
         liveState.baselineScopes = (liveState.baselineScopes ?? []).filter((s) => !s.startsWith('github:'))
+        liveState.events = liveState.events.filter((e) => e.provider !== 'github')
+        liveState.tickets = liveState.tickets.filter((t) => providerOfTicketKey(t.key) !== 'github')
+        liveState.unreadIds = liveState.events.filter((e) => e.unread).map((e) => e.id)
+        liveState.seenIds.github = []
+        recentNotifications = recentNotifications.filter((e) => e.provider !== 'github')
       }
       syncProviderHealth()
       await persistModeState('live')
@@ -1206,7 +1284,13 @@ export default function activate(orca: OrcaWorkerApi): void {
         githubCache.clear()
         poller.resetProvider('github')
         liveState.providerHealth.github.notice = null
+        liveState.providerHealth.github.itemCount = 0
         liveState.baselineScopes = (liveState.baselineScopes ?? []).filter((s) => !s.startsWith('github:'))
+        liveState.events = liveState.events.filter((e) => e.provider !== 'github')
+        liveState.tickets = liveState.tickets.filter((t) => providerOfTicketKey(t.key) !== 'github')
+        liveState.unreadIds = liveState.events.filter((e) => e.unread).map((e) => e.id)
+        liveState.seenIds.github = []
+        recentNotifications = recentNotifications.filter((e) => e.provider !== 'github')
       }
       if (makeRunners()[provider].isEnabled(settings)) {
         liveState.providerHealth[provider].state = 'unconfigured'
@@ -1347,6 +1431,10 @@ export default function activate(orca: OrcaWorkerApi): void {
           githubCache.clear()
           liveState.providerHealth.github.notice = null
         }
+        if (next.demoMode !== settings.demoMode) {
+          queuedFullPoll = null
+          modeEpoch += 1
+        }
         settings = next
         if (settings.demoMode) ensureDemoSeeded()
         syncProviderHealth()
@@ -1361,6 +1449,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   activeDeactivate = () => {
     disposed = true
     queuedFullPoll = null
+    modeEpoch += 1
     clearTimer()
     activeDeactivate = null
   }

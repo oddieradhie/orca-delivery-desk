@@ -234,7 +234,7 @@ export function normalizeLoadedState(raw: unknown): PersistedModeState {
     : []
   const baselineScopes = Array.isArray(obj.baselineScopes)
     ? Array.from(new Set(obj.baselineScopes.filter((x): x is string => typeof x === 'string' && x.length > 0))).slice(-MAX_BASELINE_SCOPES)
-    : []
+    : undefined
 
   const rawLinks: Record<string, TicketOrcaLink[]> = {}
   if (obj.links && typeof obj.links === 'object') {
@@ -266,7 +266,7 @@ export function normalizeLoadedState(raw: unknown): PersistedModeState {
     seenIds,
     unreadIds,
     baselineDone,
-    ...(baselineScopes.length > 0 ? { baselineScopes } : {}),
+    ...(baselineScopes !== undefined ? { baselineScopes } : {}),
     providerHealth,
     events,
     tickets,
@@ -364,9 +364,9 @@ export function trimForPersistence(state: PersistedModeState, maxBytes = STORAGE
     Array.from(new Set((state.seenIds[p] ?? []).map((x) => clip(x, 300)))).slice(-MAX_SEEN_PER_PROVIDER)
   )
   let followedKeys = Array.from(new Set(state.followedKeys.map((k) => canonicalTicketKey(clip(k, 80))))).slice(0, 200)
-  let baselineScopes = Array.isArray(state.baselineScopes)
+  let baselineScopes: string[] | undefined = Array.isArray(state.baselineScopes)
     ? Array.from(new Set(state.baselineScopes.filter((x): x is string => typeof x === 'string' && x.length > 0))).slice(-MAX_BASELINE_SCOPES)
-    : []
+    : undefined
   const providerHealth = providerRecord(
     (p): ProviderHealth => ({
       ...state.providerHealth[p],
@@ -390,7 +390,7 @@ export function trimForPersistence(state: PersistedModeState, maxBytes = STORAGE
     seenIds,
     unreadIds: events.filter((e) => e.unread).map((e) => e.id).slice(0, MAX_EVENTS),
     baselineDone: Array.from(new Set(state.baselineDone)),
-    ...(baselineScopes.length > 0 ? { baselineScopes } : {}),
+    ...(baselineScopes !== undefined ? { baselineScopes } : {}),
     providerHealth,
     events,
     tickets,
@@ -449,12 +449,16 @@ export function trimForPersistence(state: PersistedModeState, maxBytes = STORAGE
   // Last resorts for dedupe bookkeeping.
   while (
     !fits(candidate) &&
-    (followedKeys.length > 0 || baselineScopes.length > 0 || Object.values(seenIds).some((a) => a.length > 0))
+    (followedKeys.length > 0 || (baselineScopes !== undefined && baselineScopes.length > 0) || Object.values(seenIds).some((a) => a.length > 0))
   ) {
     if (followedKeys.length > 0) followedKeys = followedKeys.slice(0, Math.floor(followedKeys.length * 0.7))
-    if (baselineScopes.length > 0) baselineScopes = baselineScopes.slice(-Math.floor(baselineScopes.length * 0.7))
+    if (baselineScopes !== undefined && baselineScopes.length > 0) {
+      baselineScopes = baselineScopes.slice(baselineScopes.length - Math.floor(baselineScopes.length * 0.7))
+    }
     for (const p of PROVIDER_IDS) {
-      if (seenIds[p].length > 0) seenIds[p] = seenIds[p].slice(-Math.floor(seenIds[p].length * 0.7))
+      if (seenIds[p].length > 0) {
+        seenIds[p] = seenIds[p].slice(seenIds[p].length - Math.floor(seenIds[p].length * 0.7))
+      }
     }
     candidate = build()
   }
@@ -464,7 +468,7 @@ export function trimForPersistence(state: PersistedModeState, maxBytes = STORAGE
     tickets = []
     for (const key of Object.keys(links)) delete links[key]
     followedKeys = []
-    baselineScopes = []
+    if (baselineScopes !== undefined) baselineScopes = []
     for (const p of PROVIDER_IDS) seenIds[p] = []
     candidate = build()
   }

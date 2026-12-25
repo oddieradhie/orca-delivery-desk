@@ -248,6 +248,25 @@ describe('Jira Cloud fetch', () => {
       }) as typeof fetch
     })
     assert.deepEqual(okRes.tickets, [])
+
+    // HTTP 200 /myself with HTML, empty body, missing accountId, or blank accountId must fail safely.
+    const invalidMyselfBodies: Array<() => Response> = [
+      () => new Response('<html><body>SSO login</body></html>', { status: 200, headers: { 'Content-Type': 'text/html' } }),
+      () => new Response('', { status: 200 }),
+      () => jsonResponse({ displayName: 'No id' }),
+      () => jsonResponse({ accountId: '   ' })
+    ]
+    for (const makeMe of invalidMyselfBodies) {
+      const err = await fetchJira({
+        settings: s,
+        token,
+        fetchImpl: (async (input: RequestInfo | URL) => {
+          if (String(input).endsWith('/rest/api/3/myself')) return makeMe()
+          return jsonResponse({ issues: [], isLast: true })
+        }) as typeof fetch
+      }).catch((e: unknown) => e) as Error
+      assert.equal(err.message, 'Jira: the response is not valid.')
+    }
   })
 
   test('rejects HTTP 200 bodies missing an issues array and HTML bodies with a controlled error', async () => {

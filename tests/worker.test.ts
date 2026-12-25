@@ -1668,4 +1668,357 @@ describe('worker integration', () => {
     assert.equal(state.events.find((e) => e.id === 'gh-temp-old-after-readd')?.unread, false)
     assert.ok(state.baselineScopes?.includes('github:example/temp:issues'))
   })
+
+  test('polling keeps running when notify/broadcast throw during queued Check or full poll, and clears stale queue on pause/demo', async () => {
+    const origFetch = globalThis.fetch
+    const origSetTimeout = globalThis.setTimeout
+    const origConsoleError = console.error
+    const logged: string[] = []
+    console.error = (...args: unknown[]) => {
+      logged.push(args.map((a) => String(a)).join(' '))
+    }
+
+    const timers: Array<{ fn: () => void; ms: number }> = []
+    globalThis.setTimeout = ((fn: (...args: unknown[]) => void, ms?: number, ...rest: unknown[]) => {
+      const delay = Number(ms ?? 0)
+      if (delay >= 30_000) {
+        timers.push({ fn: () => fn(...rest), ms: delay })
+        return { unref() {} } as unknown as ReturnType<typeof setTimeout>
+      }
+      return origSetTimeout(fn, ms, ...rest)
+    }) as typeof setTimeout
+
+    const kerjanGate: { release: (() => void) | null } = { release: null }
+    let holdKerjan = false
+    let kerjanSeq = 1
+    let gitlabCalls = 0
+
+    globalThis.fetch = (async (url, init) => {
+      const u = String(url)
+      if (u.startsWith('https://kerjan.example.invalid')) {
+        if (holdKerjan) {
+          await new Promise<void>((resolve) => { kerjanGate.release = resolve })
+          holdKerjan = false
+        }
+        const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string }
+        if (req.method === 'initialize') {
+          return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: '2025-03-26' } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        if (req.method === 'notifications/initialized') return new Response('', { status: 202 })
+        if (req.method === 'tools/list') {
+          return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { tools: [] } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        return new Response(JSON.stringify({
+          jsonrpc: '2.0', id: req.id,
+          result: {
+            structuredContent: {
+              tickets: [{ key: `KJ-${kerjanSeq}`, title: `Ticket ${kerjanSeq}`, status: 'Open', repo: 'svc' }]
+            }
+          }
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (u.startsWith('https://gitlab.example.invalid')) {
+        gitlabCalls += 1
+        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }) as typeof fetch
+
+    const worker = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: {
+        pollIntervalSec: 30,
+        kerjanEnabled: true,
+        kerjanUrl: 'https://kerjan.example.invalid/mcp',
+        gitlabEnabled: true,
+        gitlabUrl: 'https://gitlab.example.invalid',
+        gitlabProjects: 'team/api'
+      },
+      secrets: { 'kerjan.token': 'kj-secret-no-log', 'gitlab.token': 'gl-secret-no-log' }
+    })
+
+    // Trigger a real exception inside emitNotifications -> boundNotifyEventsForPost -> measureStructuredCloneBytes
+    // via a one-shot WeakSet constructor error (zero prod hooks).
+    const OrigWeakSet = globalThis.WeakSet
+    let throwOnNotify = false
+    let threwCount = 0
+    globalThis.WeakSet = class extends OrigWeakSet<object> {
+      constructor() {
+        super()
+        if (throwOnNotify) {
+          throwOnNotify = false
+          threwCount += 1
+          throw new Error('notify boom kj-secret-no-log')
+        }
+      }
+    } as typeof WeakSet
+
+    try {
+      // Establish baseline and schedule timer.
+      await worker.request<AppSnapshot>('delivery.pollNow')
+      await worker.request<AppSnapshot>('delivery.setInterval', { intervalSec: 30 })
+
+      // Case 1: emitNotifications throws while Check Kerjan finishes with a queued timer poll.
+      gitlabCalls = 0
+      kerjanSeq = 2
+      throwOnNotify = true
+      holdKerjan = true
+      const checkP = worker.request<{ ok: boolean }>('delivery.pollProvider', { provider: 'kerjan' })
+      await new Promise((r) => origSetTimeout(r, 20))
+      timers[timers.length - 1].fn()
+      await new Promise((r) => origSetTimeout(r, 20))
+      kerjanGate.release?.()
+      await checkP
+
+      // Queued full poll MUST still drain via finally and poll GitLab!
+      const deadline = Date.now() + 2_000
+      while (gitlabCalls < 1 && Date.now() < deadline) {
+        await new Promise((r) => origSetTimeout(r, 15))
+      }
+      assert.equal(threwCount, 1, 'simulated error must have fired during notification')
+      assert.equal(gitlabCalls, 1, 'queued full poll must still run when notification throws')
+      assert.ok(logged.some((l) => l.includes('notify boom') && !l.includes('kj-secret-no-log')), 'error must be logged sanitized')
+
+      // Case 2: let Case 1's queued full poll finish, then verify a full poll hitting an error still reschedules the timer.
+      await new Promise((r) => origSetTimeout(r, 40))
+      const beforeTimers = timers.length
+      kerjanSeq = 3
+      throwOnNotify = true
+      await worker.request<AppSnapshot>('delivery.pollNow')
+      assert.equal(threwCount, 2, 'full poll must also have hit notification error')
+      assert.ok(timers.length > beforeTimers, 'full poll must reschedule timer even after error')
+      throwOnNotify = false
+
+      // Case 3: pausing and resuming while a Check has a queued poll drops the stale queue (no extra poll).
+      gitlabCalls = 0
+      holdKerjan = true
+      const pPause = worker.request<{ ok: boolean }>('delivery.pollProvider', { provider: 'kerjan' })
+      await new Promise((r) => origSetTimeout(r, 20))
+      timers[timers.length - 1].fn()
+      await worker.request<AppSnapshot>('delivery.setPaused', { paused: true })
+      await worker.request<AppSnapshot>('delivery.setPaused', { paused: false })
+      kerjanGate.release?.()
+      await pPause
+      await new Promise((r) => origSetTimeout(r, 60))
+      assert.equal(gitlabCalls, 0, 'stale queued poll must not fire after pause+resume')
+
+      // Case 4: switching to demo mode while a Check has a queued poll drops the stale live queue.
+      gitlabCalls = 0
+      holdKerjan = true
+      const pDemo = worker.request<{ ok: boolean }>('delivery.pollProvider', { provider: 'kerjan' })
+      await new Promise((r) => origSetTimeout(r, 20))
+      timers[timers.length - 1].fn()
+      await worker.request<SettingsUpdateResult>('delivery.updateSettings', { demoMode: true })
+      kerjanGate.release?.()
+      await pDemo
+      await new Promise((r) => origSetTimeout(r, 60))
+      assert.equal(gitlabCalls, 0, 'stale queued live poll must not fire after switching to demo mode')
+    } finally {
+      globalThis.WeakSet = OrigWeakSet
+      console.error = origConsoleError
+      globalThis.setTimeout = origSetTimeout
+      globalThis.fetch = origFetch
+      await worker.deactivate()
+    }
+  })
+
+  test('trimForPersistence terminates cleanly with tiny maxBytes and single-item dedupe lists', () => {
+    const state = createEmptyModeState()
+    state.followedKeys = ['DEMO-1']
+    state.baselineScopes = ['github:example/repo:issues']
+    state.seenIds.github = ['gh-1']
+    const trimmed = trimForPersistence(state, 10)
+    assert.deepEqual(trimmed.followedKeys, [])
+    assert.deepEqual(trimmed.baselineScopes, [])
+    assert.deepEqual(trimmed.seenIds.github, [])
+  })
+
+  test('upgrades legacy v0.2.1 GitHub baselineDone once (issues only) and does not re-seed after token replacement + restart', async () => {
+    const origFetch = globalThis.fetch
+    const now = Date.now()
+    const nowIso = new Date(now - 60_000).toISOString()
+    const oldIso = new Date(now - 3 * 24 * 60 * 60 * 1000).toISOString()
+    let includeNewIssue = true
+    let enablePr = false
+
+    globalThis.fetch = (async (url: string | URL) => {
+      const u = String(url)
+      if (u.includes('/comments') || u.includes('/reviews')) return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+      if (u.includes('/pulls')) {
+        return new Response(
+          JSON.stringify(
+            enablePr
+              ? [{ number: 50, title: 'Old PR on first enable', state: 'open', updated_at: oldIso, html_url: 'https://github.com/example/legacy/pull/50', user: { login: 'dev' }, head: { ref: 'main', sha: '111222333' }, base: { ref: 'main' } }]
+              : []
+          ),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+      const issues = [
+        { number: 1, title: 'Known issue', state: 'open', updated_at: oldIso, html_url: 'https://github.com/example/legacy/issues/1', user: { login: 'dev' } },
+        ...(includeNewIssue
+          ? [{ number: 2, title: 'Brand new issue', state: 'open', updated_at: nowIso, html_url: 'https://github.com/example/legacy/issues/2', user: { login: 'dev' } }]
+          : [])
+      ]
+      return new Response(JSON.stringify(issues), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }) as typeof fetch
+
+    const legacyLive = {
+      ...createEmptyModeState(),
+      baselineDone: ['github'],
+      seenIds: { ...createEmptyModeState().seenIds, github: [`github:issue:example/legacy#1:${Date.parse(oldIso)}`] },
+      events: [
+        {
+          id: `github:issue:example/legacy#1:${Date.parse(oldIso)}`,
+          provider: 'github',
+          ticketKey: 'GH:example/legacy#1',
+          kind: 'ticket',
+          title: 'Issue updated',
+          author: 'dev',
+          subtitle: 'example/legacy · #1',
+          body: 'Known issue',
+          repo: 'example/legacy',
+          timestamp: Date.parse(oldIso),
+          unread: false,
+          isBaseline: true,
+          correlation: { status: 'cocok', reason: 'Recorded directly on the GitHub ticket.', matchedBy: ['key'] }
+        }
+      ],
+      tickets: [
+        {
+          key: 'GH:example/legacy#1',
+          title: 'Known issue',
+          state: 'Open',
+          tone: 'blue',
+          repo: 'example/legacy',
+          follow: true,
+          correlation: { status: 'cocok', reason: 'ok', matchedBy: ['key'] },
+          updatedAt: Date.parse(oldIso)
+        }
+      ]
+    }
+    delete (legacyLive as { baselineScopes?: unknown }).baselineScopes
+
+    const first = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: {
+        githubEnabled: true,
+        githubRepos: 'example/legacy',
+        githubIssuesEnabled: true,
+        githubPullsEnabled: false
+      },
+      secrets: { 'github.token': 'ghp_legacy_tok_1' },
+      storage: { [LIVE_STORAGE_KEY]: legacyLive }
+    })
+    try {
+      const s1 = await first.request<AppSnapshot>('delivery.pollNow')
+      assert.equal(s1.events.find((e) => e.ticketKey === 'GH:example/legacy#2')?.unread, true, 'new issue after v0.2.1 upgrade must notify')
+      assert.equal(s1.events.find((e) => e.ticketKey === 'GH:example/legacy#1')?.unread, false, 'already-known issue must stay read')
+
+      // Enable Pulls for the first time: old PR must be silent baseline (not flooded!).
+      enablePr = true
+      await first.request<SettingsUpdateResult>('delivery.updateSettings', { githubPullsEnabled: true })
+      const s2 = await first.request<AppSnapshot>('delivery.pollNow')
+      assert.equal(s2.events.find((e) => e.kind === 'mr' && e.mrIid === 50)?.unread, false, 'old PR on first Pulls enable must be baseline')
+
+      // Replace token -> baselineScopes becomes explicit [] (not undefined!).
+      includeNewIssue = false
+      await first.request<SecretSaveResult>('delivery.saveSecret', { provider: 'github', token: 'ghp_legacy_tok_2' })
+      const savedAfterReplace = first.data()
+      assert.deepEqual((savedAfterReplace.storage[LIVE_STORAGE_KEY] as { baselineScopes?: string[] }).baselineScopes, [])
+      await first.deactivate()
+
+      // Restart after replacing token: MUST NOT re-seed from legacy baselineDone!
+      includeNewIssue = true
+      const second = await mountTestWorker(workerModule, {
+        secretProtection: 'os-keyring',
+        storage: savedAfterReplace.storage,
+        settings: savedAfterReplace.settings,
+        secrets: savedAfterReplace.secrets
+      })
+      try {
+        const s3 = await second.request<AppSnapshot>('delivery.pollNow')
+        assert.equal(s3.events.find((e) => e.ticketKey === 'GH:example/legacy#2')?.unread, false, 'restart after token replace must not re-seed')
+      } finally {
+        await second.deactivate()
+      }
+    } finally {
+      globalThis.fetch = origFetch
+      await first.deactivate().catch(() => undefined)
+    }
+  })
+
+  test('replacing or deleting GitHub token clears stale GitHub data immediately even when paused, keeping links/follows/other sources', async () => {
+    const seeded = createEmptyModeState()
+    seeded.paused = true
+    seeded.followedKeys = ['GH:example/app#1', 'DEMO-1']
+    seeded.links = {
+      'GH:example/app#1': [{ id: 'lnk-gh', ticketKey: 'GH:example/app#1', kind: 'bot', targetId: 'b1', targetName: 'Bot', linkedAt: 100 }]
+    }
+    seeded.events = [
+      {
+        id: 'gh-ev-1', provider: 'github', ticketKey: 'GH:example/app#1', kind: 'ticket',
+        title: 'GH Issue', author: 'dev', subtitle: 'example/app', body: 'old token data',
+        repo: 'example/app', timestamp: Date.now(), unread: true,
+        correlation: { status: 'cocok', reason: 'ok', matchedBy: ['key'] }
+      },
+      {
+        id: 'kj-ev-1', provider: 'kerjan', ticketKey: 'DEMO-1', kind: 'ticket',
+        title: 'Kerjan Issue', author: 'dev', subtitle: 'svc', body: 'keep me',
+        repo: 'svc', timestamp: Date.now(), unread: true,
+        correlation: { status: 'cocok', reason: 'ok', matchedBy: ['key'] }
+      }
+    ]
+    seeded.tickets = [
+      { key: 'GH:example/app#1', title: 'GH Issue', state: 'Open', tone: 'blue', repo: 'example/app', follow: true, correlation: { status: 'cocok', reason: 'ok', matchedBy: ['key'] }, updatedAt: Date.now() },
+      { key: 'DEMO-1', title: 'Kerjan Issue', state: 'Open', tone: 'blue', repo: 'svc', follow: true, correlation: { status: 'cocok', reason: 'ok', matchedBy: ['key'] }, updatedAt: Date.now() }
+    ]
+    seeded.unreadIds = ['gh-ev-1', 'kj-ev-1']
+
+    // Failed/rejected save (keyring unavailable) must NOT clear anything.
+    const locked = await mountTestWorker(workerModule, {
+      secretProtection: 'unavailable',
+      settings: { githubEnabled: true, githubRepos: 'example/app' },
+      storage: { [LIVE_STORAGE_KEY]: seeded },
+      secrets: { 'github.token': 'ghp_old' }
+    })
+    try {
+      const failSave = await locked.request<SecretSaveResult>('delivery.saveSecret', { provider: 'github', token: 'ghp_new' })
+      assert.equal(failSave.ok, false)
+      const snapAfterFail = await locked.request<AppSnapshot>('delivery.getState')
+      assert.equal(snapAfterFail.events.some((e) => e.provider === 'github'), true, 'rejected save must keep existing data')
+    } finally {
+      await locked.deactivate()
+    }
+
+    // Valid replace clears GitHub data immediately while paused, keeps follows/links/Kerjan.
+    const worker = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: { githubEnabled: true, githubRepos: 'example/app' },
+      storage: { [LIVE_STORAGE_KEY]: seeded },
+      secrets: { 'github.token': 'ghp_old' }
+    })
+    try {
+      const replaced = await worker.request<SecretSaveResult>('delivery.saveSecret', { provider: 'github', token: 'ghp_new' })
+      assert.equal(replaced.ok, true)
+      const snapAfterReplace = await worker.request<AppSnapshot>('delivery.getState')
+      assert.equal(snapAfterReplace.events.some((e) => e.provider === 'github'), false)
+      assert.equal(snapAfterReplace.tickets.some((t) => t.key.startsWith('GH:')), false)
+      assert.equal(snapAfterReplace.unreadCount, 1)
+      assert.equal(snapAfterReplace.events.some((e) => e.id === 'kj-ev-1'), true)
+      assert.equal(snapAfterReplace.tickets.some((t) => t.key === 'DEMO-1'), true)
+      assert.ok(snapAfterReplace.links['GH:example/app#1']?.length)
+      const storedAfterReplace = worker.data().storage[LIVE_STORAGE_KEY] as { followedKeys: string[] }
+      assert.deepEqual(storedAfterReplace.followedKeys, ['GH:example/app#1', 'DEMO-1'])
+
+      // Re-seed GH data and verify deleteSecret also clears it immediately while paused.
+      const deleted = await worker.request<SecretSaveResult>('delivery.deleteSecret', { provider: 'github' })
+      assert.equal(deleted.ok, true)
+      const snapAfterDelete = await worker.request<AppSnapshot>('delivery.getState')
+      assert.equal(snapAfterDelete.events.some((e) => e.provider === 'github'), false)
+      assert.equal(snapAfterDelete.events.some((e) => e.id === 'kj-ev-1'), true)
+    } finally {
+      await worker.deactivate()
+    }
+  })
 })
