@@ -410,10 +410,18 @@ export interface SettingsUpdateResult {
   snapshot: AppSnapshot
 }
 
+export interface ProviderPollResult {
+  ok: boolean
+  code?: 'invalid_provider' | 'busy' | 'disabled' | 'unconfigured' | 'failed' | 'demo'
+  message?: string
+  snapshot: AppSnapshot
+}
+
 declare module 'orca' {
   interface PluginRequests {
     'delivery.getState': { input?: undefined; output: AppSnapshot }
     'delivery.pollNow': { input?: undefined; output: AppSnapshot }
+    'delivery.pollProvider': { input: { provider: ProviderId }; output: ProviderPollResult }
     'delivery.setPaused': { input: { paused: boolean }; output: AppSnapshot }
     'delivery.setInterval': { input: { intervalSec: PollIntervalSec }; output: AppSnapshot }
     'delivery.markRead': { input: { eventId: string }; output: AppSnapshot }

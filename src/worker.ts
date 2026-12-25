@@ -11,6 +11,7 @@ import type {
   GitLabTestResult,
   PollIntervalSec,
   ProviderId,
+  ProviderPollResult,
   SecretSaveResult,
   SecretStatus,
   SendToOrcaResult,
@@ -639,6 +640,104 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('delivery.pollNow', async () => {
     await ensureReady()
     return runPoll(true)
+  })
+
+  orca.panels.handle('delivery.pollProvider', async (input): Promise<ProviderPollResult> => {
+    await ensureReady()
+    const provider = input?.provider
+    if (!isProviderId(provider)) {
+      return {
+        ok: false,
+        code: 'invalid_provider',
+        message: 'Invalid data source.',
+        snapshot: buildSnapshot()
+      }
+    }
+    if (settings.demoMode) {
+      const now = Date.now()
+      demoState.providerHealth[provider].lastAttemptAt = now
+      demoState.providerHealth[provider].lastSuccessAt = now
+      await persistModeState('demo')
+      await broadcastState()
+      return {
+        ok: true,
+        code: 'demo',
+        message: `Demo mode: ${PROVIDER_NAMES[provider]} check simulated locally. No real server was contacted.`,
+        snapshot: buildSnapshot()
+      }
+    }
+    if (poller.isRunning()) {
+      return {
+        ok: false,
+        code: 'busy',
+        message: 'A check is already in progress. Wait for it to finish.',
+        snapshot: buildSnapshot()
+      }
+    }
+    const runners = makeRunners()
+    const runner = runners[provider]
+    if (!runner.isEnabled(settings)) {
+      return {
+        ok: false,
+        code: 'disabled',
+        message: `${PROVIDER_NAMES[provider]} is disabled. Turn it on and save settings first.`,
+        snapshot: buildSnapshot()
+      }
+    }
+    const cfg = runner.isConfigured(settings, Boolean(secretCache[provider]))
+    if (!cfg.ok) {
+      liveState.providerHealth[provider].state = 'unconfigured'
+      liveState.providerHealth[provider].lastError = cfg.reason ?? null
+      liveState.providerHealth[provider].nextRetryAt = null
+      await broadcastState()
+      return {
+        ok: false,
+        code: 'unconfigured',
+        message: cfg.reason ?? `${PROVIDER_NAMES[provider]} configuration is incomplete.`,
+        snapshot: buildSnapshot()
+      }
+    }
+
+    const res = await poller.runOnce({
+      manual: true,
+      now: Date.now(),
+      targetProviders: [provider],
+      settings,
+      hasSecret: Object.fromEntries(PROVIDER_IDS.map((p) => [p, Boolean(secretCache[p])])) as Record<ProviderId, boolean>,
+      extraSecrets: Object.values(secretCache).filter((x): x is string => Boolean(x)),
+      runners,
+      state: liveState
+    })
+
+    if (res.skipped) {
+      return {
+        ok: false,
+        code: 'busy',
+        message: 'A check is already in progress. Wait for it to finish.',
+        snapshot: buildSnapshot()
+      }
+    }
+
+    await persistModeState('live')
+    if (res.newEvents.length > 0) {
+      await emitNotifications(res.newEvents)
+    }
+    await broadcastState()
+
+    const h = liveState.providerHealth[provider]
+    if (h.state === 'ok') {
+      return {
+        ok: true,
+        message: `Checked ${PROVIDER_NAMES[provider]} (${h.itemCount} item(s)).`,
+        snapshot: buildSnapshot()
+      }
+    }
+    return {
+      ok: false,
+      code: 'failed',
+      message: h.lastError ?? `${PROVIDER_NAMES[provider]} check failed.`,
+      snapshot: buildSnapshot()
+    }
   })
 
   orca.panels.handle('delivery.setPaused', async (input) => {

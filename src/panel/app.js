@@ -144,6 +144,8 @@
     settingsDraft: null,
     settingsError: '',
     secretFeedback: {},
+    checkingProviders: {},
+    providerCheckFeedback: {},
     gitlabTest: { loading: false, ok: null, message: '' },
     gitlabDiscovery: { loading: false, ok: null, message: '', projects: [], selected: {}, truncated: false, source: '' },
     gitlabTestReqId: 0,
@@ -594,7 +596,7 @@
       '</div>' +
       '<div class="tools">' +
       '<div class="line sync"><span class="dot ' + syncDot + '"></span><span>' + syncText + '</span></div>' +
-      '<button type="button" class="icon" title="Check now" aria-label="Check now" data-action="poll-now"' + (snap.polling ? ' disabled' : '') + '>' +
+      '<button type="button" class="icon" title="Check all" aria-label="Check all" data-action="poll-now"' + (snap.polling ? ' disabled' : '') + '>' +
       '<span class="' + (snap.polling ? 'spin' : '') + '">' + icon('refresh', 16) + '</span></button>' +
       '<button type="button" class="icon" title="Settings" aria-label="Settings" data-action="open-settings">' + icon('settings', 16) + '</button>' +
       '</div></header>' +
@@ -676,6 +678,7 @@
     state.drawerKind = null;
     state.settingsError = '';
     state.secretFeedback = {};
+    state.providerCheckFeedback = {};
     state.gitlabTestReqId += 1;
     state.gitlabDiscoverReqId += 1;
     state.gitlabTest.loading = false;
@@ -961,6 +964,47 @@
     slot.innerHTML = renderGitHubDiscoveryHtml();
   }
 
+  function renderProviderHeadActions(pId, h) {
+    const title = PROVIDER_NAMES[pId] || pId;
+    const busy = Boolean(state.checkingProviders[pId]);
+    const m = busy ? HEALTH_META.polling : (HEALTH_META[h.state] || HEALTH_META.disabled);
+    return (
+      '<button type="button" class="btn btn-check" data-action="check-provider" data-provider="' + esc(pId) + '" ' +
+      'aria-label="Check ' + esc(title) + '"' + (busy ? ' disabled' : '') + '>' +
+      (busy ? 'Checking…' : 'Check') +
+      '</button>' +
+      tag(m.label, m.cls)
+    );
+  }
+
+  function renderProviderCheckSlot(pId) {
+    const busy = Boolean(state.checkingProviders[pId]);
+    if (busy) {
+      return '<div class="provider-notice" role="status" data-provider-check-feedback="' + esc(pId) + '">Checking ' + esc(PROVIDER_NAMES[pId] || pId) + '…</div>';
+    }
+    const fb = state.providerCheckFeedback[pId];
+    if (!fb || !fb.message) return '';
+    return (
+      '<div class="' + (fb.ok ? 'provider-notice' : 'provider-err') + '" role="' + (fb.ok ? 'status' : 'alert') + '" data-provider-check-feedback="' + esc(pId) + '">' +
+      esc(fb.message) +
+      '</div>'
+    );
+  }
+
+  function updateProviderHeadActions(pId) {
+    if (state.drawerKind !== 'settings' || !state.snapshot) return;
+    const el = document.querySelector('[data-provider-head-actions="' + pId + '"]');
+    if (!el) return;
+    el.innerHTML = renderProviderHeadActions(pId, state.snapshot.providers[pId]);
+  }
+
+  function updateProviderCheckSlot(pId) {
+    if (state.drawerKind !== 'settings') return;
+    const el = document.querySelector('[data-provider-check-slot="' + pId + '"]');
+    if (!el) return;
+    el.innerHTML = renderProviderCheckSlot(pId);
+  }
+
   function updateProviderStatusSlot(pId) {
     if (state.drawerKind !== 'settings' || !state.snapshot || !state.settingsDraft) return;
     const slot = document.querySelector('[data-provider-status-slot="' + pId + '"]');
@@ -991,10 +1035,11 @@
       const tokenBtnLabel = hasSecret ? 'Replace token' : 'Save token';
       return (
         '<div class="provider-card" data-provider-card="' + pId + '">' +
-        '<div class="spread">' +
-        '<div class="line">' + mark(pId) + '<div><b>' + esc(title) + '</b><div class="tiny">' + esc(desc) + '</div></div></div>' +
-        tag(m.label, m.cls) +
+        '<div class="spread provider-card-head">' +
+        '<div class="line grow">' + mark(pId) + '<div class="grow"><b>' + esc(title) + '</b><div class="tiny">' + esc(desc) + '</div></div></div>' +
+        '<div class="line provider-head-actions" data-provider-head-actions="' + pId + '">' + renderProviderHeadActions(pId, h) + '</div>' +
         '</div>' +
+        '<div data-provider-check-slot="' + pId + '">' + renderProviderCheckSlot(pId) + '</div>' +
         '<div class="group"><label class="check"><input type="checkbox" data-setting="' + enabledKey + '"' + (isEnabled ? ' checked' : '') + '> Turn on ' + esc(title) + '</label></div>' +
         fieldsHtml +
         '<div class="field"><span>' + reqLabel('Credentials (protected local Orca secrets only)', tokenRequired) + '</span>' +
@@ -1031,7 +1076,6 @@
       '</div></div>' +
       '<div class="group line" style="flex-wrap:wrap">' +
       '<button type="button" class="btn" data-action="toggle-pause">' + icon(snap.paused ? 'play' : 'pause', 14) + (snap.paused ? 'Resume' : 'Pause') + ' polling</button>' +
-      '<button type="button" class="btn" data-action="poll-now">' + icon('refresh', 14) + 'Check now</button>' +
       '</div>' +
       '<div class="break">' +
       '<div class="section">Mode & safety options</div>' +
@@ -1592,6 +1636,7 @@
       state.settingsDraft = state.snapshot ? Object.assign({}, state.snapshot.settings) : null;
       state.settingsError = '';
       state.secretFeedback = {};
+      state.providerCheckFeedback = {};
       resetGitLabChecks(true);
       resetGitHubChecks(true);
       showSettingsDrawer();
@@ -1667,7 +1712,48 @@
       state.snapshot = await req('delivery.toggleFollow', { ticketKey: key });
       const t = state.snapshot.tickets.find((x) => x.key === key);
       render();
-      toast(t && t.follow ? 'Mengikuti ' + key : 'Berhenti mengikuti ' + key);
+      toast(t && t.follow ? 'Following ' + key : 'Stopped following ' + key);
+      return;
+    }
+
+    if (action === 'check-provider') {
+      const provider = el.getAttribute('data-provider');
+      if (!provider || !PROVIDER_IDS.includes(provider)) return;
+      if (state.checkingProviders[provider]) return;
+      const pName = PROVIDER_NAMES[provider] || provider;
+      if (state.snapshot && hasUnsavedProviderChanges(provider, state.settingsDraft, state.snapshot.settings)) {
+        state.providerCheckFeedback[provider] = {
+          ok: false,
+          message: 'Unsaved changes for ' + pName + '. Click Save settings before checking.'
+        };
+        updateProviderCheckSlot(provider);
+        return;
+      }
+      state.checkingProviders[provider] = true;
+      delete state.providerCheckFeedback[provider];
+      updateProviderHeadActions(provider);
+      updateProviderCheckSlot(provider);
+      try {
+        const res = await req('delivery.pollProvider', { provider });
+        if (res && res.snapshot) {
+          state.snapshot = res.snapshot;
+          render();
+        }
+        state.providerCheckFeedback[provider] = {
+          ok: Boolean(res && res.ok),
+          message: (res && res.message) || (res && res.ok ? 'Checked ' + pName + '.' : 'Check failed.')
+        };
+      } catch (err) {
+        state.providerCheckFeedback[provider] = {
+          ok: false,
+          message: 'Failed to check ' + pName + ': ' + ((err && err.message) || err)
+        };
+      } finally {
+        delete state.checkingProviders[provider];
+      }
+      updateProviderHeadActions(provider);
+      updateProviderCheckSlot(provider);
+      updateProviderStatusSlot(provider);
       return;
     }
 

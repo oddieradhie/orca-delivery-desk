@@ -25,6 +25,7 @@ export interface ProviderRunner {
 export interface PollCycleOptions {
   manual?: boolean
   now?: number
+  targetProviders?: readonly ProviderId[]
   settings: DeliverySettings
   hasSecret: Record<ProviderId, boolean>
   extraSecrets?: readonly string[]
@@ -104,12 +105,14 @@ export class PollingCoordinator {
   }
 
   private async executeCycle(options: PollCycleOptions): Promise<PollCycleResult> {
-    const { state, settings, runners, hasSecret, manual = false, now = Date.now(), extraSecrets = [] } = options
+    const { state, settings, runners, hasSecret, manual = false, now = Date.now(), extraSecrets = [], targetProviders } = options
     if (state.paused && !manual) {
       return { skipped: true, newEvents: [], changed: false }
     }
 
     const providers: readonly ProviderId[] = PROVIDER_IDS
+    const targets = targetProviders ? new Set<ProviderId>(targetProviders) : new Set<ProviderId>(providers)
+    const isFullPoll = targets.size === providers.length
     const previousUnreadById = new Map<string, boolean>()
     for (const ev of state.events) {
       previousUnreadById.set(ev.id, ev.unread)
@@ -128,9 +131,10 @@ export class PollingCoordinator {
     const newlyDiscovered: ActivityEvent[] = []
     let changed = false
 
-    // Execute each provider independently so failures stay isolated
+    // Execute each targeted provider independently so failures stay isolated
     await Promise.all(
       providers.map(async (p) => {
+        if (!targets.has(p)) return
         const runner = runners[p]
         const health: ProviderHealth = state.providerHealth[p]
 
@@ -210,7 +214,9 @@ export class PollingCoordinator {
       })
     )
 
-    state.lastPollAt = now
+    if (isFullPoll) {
+      state.lastPollAt = now
+    }
 
     const allRawTickets = PROVIDER_IDS.flatMap((p) => this.lastRawTickets[p])
     const allRawEvents = PROVIDER_IDS.flatMap((p) => this.lastRawEvents[p])
@@ -232,8 +238,9 @@ export class PollingCoordinator {
       baselineDone: baselineBefore
     })
 
-    // Record seen IDs and collect truly new post-baseline events
+    // Record seen IDs and collect truly new post-baseline events only for targeted providers
     for (const p of providers) {
+      if (!targets.has(p)) continue
       const seenSet = new Set(state.seenIds[p])
       for (const ev of correlated.events) {
         if (ev.provider !== p) continue

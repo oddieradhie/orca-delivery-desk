@@ -240,7 +240,7 @@ All sources are optional and off by default. Enable only the ones you need. The 
 ## Polling and Correlation
 
 - **Interval**: 30 seconds, **60 seconds** (default), or 3 minutes.
-- **Pause / Resume** stops polling. **Check now** forces one cycle.
+- **Pause / Resume** stops polling. **Check all** in the panel header runs one global cycle across all enabled sources, and each source card in **Settings** has its own **Check** button to poll just that saved source without affecting other sources or the global schedule.
 - **Initial baseline** per source: old activity is recorded without flooding notifications.
 - **Deduplication** is ID-based. **Only one cycle runs at a time** (no overlap).
 - **Exponential backoff** when a source fails, respecting `Retry-After`. A failure in one source does not stop the others.

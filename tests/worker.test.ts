@@ -988,4 +988,104 @@ describe('worker integration', () => {
       await worker.deactivate()
     }
   })
+
+  test('delivery.pollProvider polls only the target source, preserves other sources/schedule/pause, rejects invalid/busy, and isolates demo mode', async () => {
+    const worker = await mountTestWorker(workerModule, { secretProtection: 'os-keyring' })
+    await worker.request<SettingsUpdateResult>('delivery.updateSettings', {
+      kerjanEnabled: true,
+      kerjanUrl: 'https://kerjan.example.invalid/mcp',
+      gitlabEnabled: true,
+      gitlabUrl: 'https://gitlab.example.invalid',
+      gitlabProjects: 'team/api'
+    })
+    await worker.request<SecretSaveResult>('delivery.saveSecret', { provider: 'kerjan', token: 'kj-synth-single' })
+    await worker.request<SecretSaveResult>('delivery.saveSecret', { provider: 'gitlab', token: 'gl-synth-single' })
+
+    const origFetch = globalThis.fetch
+    const calledUrls: string[] = []
+    let releaseKerjan: (() => void) | null = null
+    let holdKerjan = false
+
+    globalThis.fetch = (async (url, init) => {
+      const u = String(url)
+      calledUrls.push(u)
+      if (u.startsWith('https://kerjan.example.invalid')) {
+        if (holdKerjan) {
+          await new Promise<void>((resolve) => { releaseKerjan = resolve })
+          holdKerjan = false
+        }
+        const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string; params?: { name?: string } }
+        if (req.method === 'initialize') {
+          return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: '2025-03-26' } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        if (req.method === 'notifications/initialized') return new Response('', { status: 202 })
+        if (req.method === 'tools/list') {
+          return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { tools: [] } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        return new Response(JSON.stringify({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: { structuredContent: { tickets: [{ key: 'DEMO-1', title: 'Single poll ticket', status: 'Open', repo: 'svc' }] } }
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (u.startsWith('https://gitlab.example.invalid')) {
+        return new Response(JSON.stringify([{ id: 1, iid: 9, title: 'GL MR', state: 'opened', target_branch: 'main', sha: '111222', author: { name: 'Ben' } }]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        })
+      }
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }) as typeof fetch
+
+    try {
+      // Invalid provider fails without falling back to global poll.
+      const bad = await worker.request<{ ok: boolean; code?: string }>('delivery.pollProvider', { provider: 'nope' as 'kerjan' })
+      assert.equal(bad.ok, false)
+      assert.equal(bad.code, 'invalid_provider')
+      assert.equal(calledUrls.length, 0)
+
+      // First do a global poll so GitLab has baseline events and state.
+      const before = await worker.request<AppSnapshot>('delivery.pollNow')
+      assert.equal(before.providers.gitlab.state, 'ok')
+      assert.equal(before.providers.kerjan.state, 'ok')
+      const gitlabBefore = before.providers.gitlab
+      const gitlabEventCount = before.events.filter((e) => e.provider === 'gitlab').length
+      assert.ok(gitlabEventCount > 0)
+
+      // Pause global polling and verify single-provider Check leaves pause & nextPollAt untouched.
+      const pausedSnap = await worker.request<AppSnapshot>('delivery.setPaused', { paused: true })
+      assert.equal(pausedSnap.paused, true)
+      assert.equal(pausedSnap.nextPollAt, null)
+
+      calledUrls.length = 0
+      holdKerjan = true
+      const p1 = worker.request<{ ok: boolean; message?: string; snapshot: AppSnapshot }>('delivery.pollProvider', { provider: 'kerjan' })
+      // Wait until Kerjan fetch starts and verify overlap/double-click returns busy.
+      await new Promise((r) => setTimeout(r, 20))
+      const busy = await worker.request<{ ok: boolean; code?: string }>('delivery.pollProvider', { provider: 'kerjan' })
+      assert.equal(busy.ok, false)
+      assert.equal(busy.code, 'busy')
+      if (releaseKerjan) releaseKerjan()
+
+      const single = await p1
+      assert.equal(single.ok, true)
+      assert.ok(calledUrls.length > 0)
+      assert.ok(calledUrls.every((u) => u.startsWith('https://kerjan.example.invalid')), 'only Kerjan must be fetched')
+      assert.equal(single.snapshot.paused, true)
+      assert.equal(single.snapshot.nextPollAt, null)
+      assert.deepEqual(single.snapshot.providers.gitlab, gitlabBefore)
+      assert.equal(single.snapshot.events.filter((e) => e.provider === 'gitlab').length, gitlabEventCount)
+
+      // Demo mode never contacts real network.
+      calledUrls.length = 0
+      await worker.request<SettingsUpdateResult>('delivery.updateSettings', { demoMode: true })
+      const demoCheck = await worker.request<{ ok: boolean; code?: string }>('delivery.pollProvider', { provider: 'kerjan' })
+      assert.equal(demoCheck.ok, true)
+      assert.equal(demoCheck.code, 'demo')
+      assert.equal(calledUrls.length, 0)
+    } finally {
+      globalThis.fetch = origFetch
+      await worker.deactivate()
+    }
+  })
 })

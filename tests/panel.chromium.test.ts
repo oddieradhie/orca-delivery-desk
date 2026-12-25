@@ -1921,4 +1921,109 @@ window.__handlers['delivery.discoverGitHubRepos'] = async function () {
       await page.close()
     }
   })
+
+  test('Settings per-source Check polls only target source, preserves drafts/focus/scroll, blocks dirty target only, and header uses Check all', async () => {
+    const scenario = `
+window.__resolveKerjanCheck = null;
+window.__pollProviderCalls = [];
+window.__handlers['delivery.pollProvider'] = function (input) {
+  window.__pollProviderCalls.push(input.provider);
+  if (input.provider === 'kerjan') {
+    return new Promise(function (resolve) {
+      window.__resolveKerjanCheck = function () {
+        const nextProviders = Object.assign({}, window.__snapshot.providers, {
+          kerjan: Object.assign({}, window.__snapshot.providers.kerjan, { state: 'ok', lastError: null, itemCount: 2 })
+        });
+        window.__snapshot = Object.assign({}, window.__snapshot, { providers: nextProviders });
+        resolve({ ok: true, message: 'Checked Kerjan (2 item(s)).', snapshot: window.__snapshot });
+      };
+    });
+  }
+  return Promise.resolve({ ok: false, code: 'failed', message: 'GitLab HTTP 500.', snapshot: window.__snapshot });
+};
+window.__handlers['delivery.pollNow'] = async function () {
+  return window.__snapshot;
+};
+window.__handlers['delivery.toggleFollow'] = async function (input) {
+  const tickets = window.__snapshot.tickets.map(function (t) {
+    return t.key === input.ticketKey ? Object.assign({}, t, { follow: !t.follow }) : t;
+  });
+  window.__snapshot = Object.assign({}, window.__snapshot, { tickets: tickets });
+  return window.__snapshot;
+};
+`
+    const snap = makeSnapshot({
+      settings: {
+        ...DEFAULT_SETTINGS,
+        kerjanEnabled: true,
+        kerjanUrl: 'https://kerjan.example.invalid/mcp',
+        gitlabEnabled: true,
+        gitlabUrl: 'https://gitlab.example.invalid',
+        gitlabProjects: 'team/api'
+      }
+    })
+    const page = await openPage(snap, scenario)
+    try {
+      // Header uses Check all (English) and follow toast is English.
+      assert.equal(await page.evaluate<string>('document.querySelector(\'header [data-action="poll-now"]\').getAttribute("aria-label")'), 'Check all')
+      await click(page, '[data-action="toggle-follow"]')
+      await waitFor(page, 'document.getElementById("toast").innerText.length > 0')
+      const followToast = await page.evaluate<string>('document.getElementById("toast").innerText')
+      assert.match(followToast, /Following|Stopped following/)
+      assert.equal(/Mengikuti|Berhenti/i.test(followToast), false)
+
+      await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: 340, height: 800, deviceScaleFactor: 1, mobile: false })
+      await click(page, '[data-action="open-settings"]')
+      await waitFor(page, 'document.querySelectorAll(\'[data-action="check-provider"]\').length === 6')
+
+      // Global Check now button removed from Settings.
+      assert.equal(await page.evaluate<boolean>('Boolean(document.querySelector(\'#layer [data-action="poll-now"]\'))'), false)
+
+      // Accessible Check <Provider> buttons exist for all 6 sources without narrow overflow.
+      for (const label of ['Check Kerjan', 'Check GitLab', 'Check Jenkins', 'Check Jira', 'Check Linear', 'Check GitHub']) {
+        assert.equal(await page.evaluate<boolean>(`Boolean(document.querySelector('#layer [aria-label="${label}"]'))`), true, `missing ${label}`)
+      }
+      assert.equal(
+        await page.evaluate<boolean>('document.querySelector(".drawer").scrollWidth > document.querySelector(".drawer").clientWidth + 1'),
+        false
+      )
+
+      // Dirty GitLab draft blocks Check GitLab only — does NOT block Check Kerjan, and preserves GitLab draft!
+      await page.evaluate(`(() => {
+        const inp = document.querySelector('[data-setting="gitlabProjects"]');
+        inp.value = 'team/unsaved';
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`)
+      await click(page, '[data-action="check-provider"][data-provider="gitlab"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-provider-check-feedback="gitlab"]\'))')
+      assert.match(
+        await page.evaluate<string>('document.querySelector(\'[data-provider-check-feedback="gitlab"]\').innerText'),
+        /Save settings before checking/i
+      )
+      assert.equal(await page.evaluate<number>('window.__pollProviderCalls.length'), 0)
+
+      // Check Kerjan shows Checking…, disables button against double-click, keeps GitLab draft, and updates status.
+      await click(page, '[data-action="check-provider"][data-provider="kerjan"]')
+      await waitFor(page, 'Boolean(window.__resolveKerjanCheck)')
+      assert.equal(
+        await page.evaluate<string>('document.querySelector(\'[data-action="check-provider"][data-provider="kerjan"]\').innerText.trim()'),
+        'Checking…'
+      )
+      assert.equal(
+        await page.evaluate<boolean>('document.querySelector(\'[data-action="check-provider"][data-provider="kerjan"]\').disabled'),
+        true
+      )
+      await page.evaluate('window.__resolveKerjanCheck()')
+      await waitFor(page, 'document.querySelector(\'[data-provider-check-feedback="kerjan"]\').innerText.includes("Checked Kerjan")')
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-setting="gitlabProjects"]\').value'), 'team/unsaved')
+      assert.deepEqual(await page.evaluate<string[]>('window.__pollProviderCalls'), ['kerjan'])
+
+      // Header Check all still triggers global delivery.pollNow.
+      await click(page, '[data-action="close-layer"]')
+      await click(page, 'header [data-action="poll-now"]')
+      await waitFor(page, 'window.__calls.some(function (c) { return c.name === "delivery.pollNow"; })')
+    } finally {
+      await page.close()
+    }
+  })
 })
