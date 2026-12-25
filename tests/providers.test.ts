@@ -193,7 +193,7 @@ describe('providers (synthetic fixtures)', () => {
       ['initialize', 'notifications/initialized', 'tools/list', 'tools/call', 'tools/call']
     )
     assert.equal(seen[0].params?.protocolVersion, '2025-03-26')
-    assert.equal((seen[0].params?.clientInfo as { version?: string } | undefined)?.version, '0.2.2')
+    assert.equal((seen[0].params?.clientInfo as { version?: string } | undefined)?.version, '0.2.3')
     assert.equal(seen[1].hasId, false)
     assert.equal(seen[3].headers.get('Mcp-Session-Id'), 'sess-1')
     assert.equal(seen[3].headers.get('MCP-Protocol-Version'), '2025-06-18')
@@ -1176,7 +1176,7 @@ describe('providers (synthetic fixtures)', () => {
     assert.equal(mixed.events.some((e) => e.repo === 'good/app' && e.mrIid === 10), true)
     assert.deepEqual(mixed.completedScopes, ['gitlab:good/app:mr'])
     assert.deepEqual(mixed.failedFeatures, [{ repo: 'team/backend', kinds: ['mr', 'note'] }])
-    assert.match(mixed.notice ?? '', /GitLab project "team\/backend" was not found.*group:team\/backend/)
+    assert.match(mixed.notice ?? '', /No GitLab project or group "team\/backend" was found/)
     assert.equal((mixed.notice ?? '').includes('404 Project Not Found'), false)
 
     // 2. Group 404 alongside healthy project -> discover and fetch both keep healthy project + group notice.
@@ -1214,7 +1214,7 @@ describe('providers (synthetic fixtures)', () => {
         }),
       (err: unknown) =>
         err instanceof Error &&
-        /GitLab project "team\/backend" was not found.*group:team\/backend/.test(err.message) &&
+        /No GitLab project or group "team\/backend" was found/.test(err.message) &&
         !err.message.includes('{"message"')
     )
 
@@ -1243,5 +1243,132 @@ describe('providers (synthetic fixtures)', () => {
     assert.equal(test404.ok, false)
     assert.match(test404.message, /HTTP 404.*group:<path>/)
     assert.equal(test404.message.includes('{"message"'), false)
+  })
+
+  test('GitLab unprefixed path tries project first and falls back to group only on 404 with caching and shared baseline key', async () => {
+    const baseSettings = {
+      ...DEFAULT_SETTINGS,
+      gitlabEnabled: true,
+      gitlabUrl: 'https://gitlab.example.invalid',
+      gitlabProjects: 'parent/subgroup'
+    }
+    const mrRow = (iid: number) =>
+      new Response(JSON.stringify([{ id: iid, iid, title: `MR ${iid}`, state: 'opened', target_branch: 'main', sha: 'abc1234', author: { name: 'Ben' } }]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      })
+    const grpProjects = (items: Array<{ id: number; path: string }>) =>
+      new Response(JSON.stringify(items.map((x) => ({ id: x.id, path_with_namespace: x.path, name: x.path }))), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      })
+
+    // 1. Valid project path -> NO group lookup.
+    const projCalls: string[] = []
+    const projRes = await fetchGitLab({
+      settings: { ...baseSettings, gitlabProjects: 'team/service' },
+      token: 'gl-tok-1',
+      fetchImpl: async (url) => {
+        const u = String(url)
+        projCalls.push(u)
+        if (u.includes('/approvals')) return new Response('{}', { status: 200 })
+        if (u.includes('/notes')) return new Response('[]', { status: 200 })
+        return mrRow(1)
+      }
+    })
+    assert.equal(projRes.events.some((e) => e.repo === 'team/service'), true)
+    assert.equal(projCalls.some((u) => u.includes('/groups/')), false)
+
+    // 2. Unprefixed nested group path -> project 404 falls back to group; second poll uses cache (no repeat 404)!
+    const cache = new GitLabProjectCache()
+    const calls: string[] = []
+    const nestedFetch: typeof fetch = async (url) => {
+      const u = String(url)
+      calls.push(u)
+      if (u.includes('/projects/parent%2Fsubgroup/merge_requests')) {
+        return new Response('{"message":"404 Project Not Found"}', { status: 404 })
+      }
+      if (u.includes('/groups/parent%2Fsubgroup/projects')) {
+        return grpProjects([{ id: 101, path: 'parent/subgroup/api' }, { id: 102, path: 'parent/subgroup/web' }])
+      }
+      if (u.includes('/approvals')) return new Response('{}', { status: 200 })
+      if (u.includes('/notes')) return new Response('[]', { status: 200 })
+      return mrRow(2)
+    }
+    const r1 = await fetchGitLab({ settings: baseSettings, token: 'gl-tok-grp', cache, fetchImpl: nestedFetch })
+    assert.deepEqual([...(r1.activeRepos ?? [])].sort(), ['parent/subgroup/api', 'parent/subgroup/web'])
+    assert.deepEqual([...(r1.completedScopes ?? [])].sort(), ['gitlab:parent/subgroup/api:mr', 'gitlab:parent/subgroup/web:mr'])
+    assert.equal(r1.baselineComplete, true)
+    assert.equal(calls.filter((u) => u.includes('/projects/parent%2Fsubgroup/merge_requests')).length, 1)
+
+    // Second poll: MUST use cache and NOT repeat failing project lookup!
+    calls.length = 0
+    await fetchGitLab({ settings: baseSettings, token: 'gl-tok-grp', cache, fetchImpl: nestedFetch })
+    assert.equal(calls.some((u) => u.includes('/projects/parent%2Fsubgroup/merge_requests')), false, 'second poll must use cached group resolution')
+
+    // Explicit group:parent/subgroup shares the EXACT same baseline state!
+    assert.equal(cache.isBaselineComplete('https://gitlab.example.invalid', 'gl-tok-grp', 'group:parent/subgroup', r1.activeRepos ?? []), true)
+
+    // Token change clears cache -> retries project lookup.
+    calls.length = 0
+    await fetchGitLab({ settings: baseSettings, token: 'gl-tok-grp-NEW', cache, fetchImpl: nestedFetch })
+    assert.equal(calls.some((u) => u.includes('/projects/parent%2Fsubgroup/merge_requests')), true, 'token change must clear resolution cache')
+
+    // Cached group returning 404 later re-resolves as project in discoverGitLabProjects!
+    const reResolveCache = new GitLabProjectCache()
+    reResolveCache.setResolvedEntryType('https://gitlab.example.invalid', 'gl-tok-re', 'parent/nowproj', 'group')
+    const reDisc = await discoverGitLabProjects({
+      settings: { ...baseSettings, gitlabProjects: 'parent/nowproj' },
+      token: 'gl-tok-re',
+      cache: reResolveCache,
+      fetchImpl: async (url) => {
+        const u = String(url)
+        if (u.includes('/groups/parent%2Fnowproj/projects')) return new Response('not found', { status: 404 })
+        if (u.includes('/projects/parent%2Fnowproj')) {
+          return new Response(JSON.stringify({ id: 55, path_with_namespace: 'parent/nowproj', name: 'nowproj' }), { status: 200 })
+        }
+        return new Response('[]', { status: 200 })
+      }
+    })
+    assert.equal(reDisc.ok, true)
+    assert.deepEqual(reDisc.projects.map((p) => p.pathWithNamespace), ['parent/nowproj'])
+    assert.equal(reResolveCache.getResolvedEntryType('https://gitlab.example.invalid', 'gl-tok-re', 'parent/nowproj'), 'project')
+
+    // 3. Mixed list with one missing entry (both project & group 404) isolates it with clear notice.
+    const mixedMissing = await fetchGitLab({
+      settings: { ...baseSettings, gitlabProjects: 'good/app, missing/path' },
+      token: 'gl-tok-mix',
+      fetchImpl: async (url) => {
+        const u = String(url)
+        if (u.includes('missing%2Fpath')) return new Response('not found', { status: 404 })
+        if (u.includes('/approvals')) return new Response('{}', { status: 200 })
+        if (u.includes('/notes')) return new Response('[]', { status: 200 })
+        return mrRow(3)
+      }
+    })
+    assert.equal(mixedMissing.events.some((e) => e.repo === 'good/app'), true)
+    assert.match(mixedMissing.notice ?? '', /No GitLab project or group "missing\/path" was found or the token cannot access it\./)
+
+    // 4. Numeric ID 404, 403, and 500 -> NO group lookup!
+    for (const tc of [
+      { label: 'numeric 404', scope: '42', status: 404, expectReject: true },
+      { label: 'path 403', scope: 'team/secret', status: 403, expectReject: true },
+      { label: 'path 500', scope: 'team/broken', status: 500, expectReject: true }
+    ]) {
+      const seen: string[] = []
+      await assert.rejects(
+        () =>
+          fetchGitLab({
+            settings: { ...baseSettings, gitlabProjects: tc.scope },
+            token: 'gl-tok-no-fallback',
+            fetchImpl: async (url) => {
+              seen.push(String(url))
+              return new Response('err', { status: tc.status })
+            }
+          }),
+        `${tc.label} should reject`
+      )
+      assert.equal(seen.some((u) => u.includes('/groups/')), false, `${tc.label} must NOT call /groups/`)
+    }
   })
 })

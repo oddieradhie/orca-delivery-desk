@@ -48,6 +48,7 @@ import {
   boundSnapshotForResult,
   createEmptyModeState,
   normalizeLoadedState,
+  toJsonSafe,
   trimForPersistence,
   type PersistedModeState
 } from './core/store'
@@ -223,7 +224,23 @@ export default function activate(orca: OrcaWorkerApi): void {
     return true
   }
 
-  const refreshSecrets = async (targetProviders: readonly ProviderId[] = PROVIDER_IDS): Promise<boolean> => {
+  const handlePanel: typeof orca.panels.handle = ((
+    name: string,
+    fn: (input: unknown, ctx: unknown) => unknown
+  ) =>
+    orca.panels.handle(name as Parameters<typeof orca.panels.handle>[0], async (input, ctx) => {
+      const out = await fn(input, ctx)
+      return toJsonSafe(out === undefined ? null : out)
+    })) as typeof orca.panels.handle
+
+  const postPanel = (event: string, payload: unknown): void => {
+    orca.panels.post(
+      event as Parameters<typeof orca.panels.post>[0],
+      toJsonSafe(payload === undefined ? null : payload) as Parameters<typeof orca.panels.post>[1]
+    )
+  }
+
+  const refreshSecretProtection = async (): Promise<'os-keyring' | 'unavailable'> => {
     try {
       if (orca.host.has('secrets.protection')) {
         const prot = (await orca.host.call('secrets.protection', {})) as { status?: string }
@@ -234,6 +251,11 @@ export default function activate(orca: OrcaWorkerApi): void {
     } catch {
       secretProtection = 'unavailable'
     }
+    return secretProtection
+  }
+
+  const refreshSecrets = async (targetProviders: readonly ProviderId[] = PROVIDER_IDS): Promise<boolean> => {
+    await refreshSecretProtection()
 
     let recovered = false
     for (const p of targetProviders) {
@@ -263,7 +285,6 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (secretCache[p]) return false
     if (secretReadState[p] === 'error') return true
     if (liveState.secretBindings?.[p]) return true
-    if (liveState.pendingLegacyBindings?.[p]) return true
     return Boolean(liveState.secretKnown?.includes(p))
   }
 
@@ -278,7 +299,20 @@ export default function activate(orca: OrcaWorkerApi): void {
     syncProviderHealth()
   }
 
+  const retryKeyringProtectionIfUnavailable = async (): Promise<void> => {
+    if (secretProtection === 'os-keyring') return
+    if ((await refreshSecretProtection()) === 'os-keyring') {
+      const recovered = await refreshSecrets(PROVIDER_IDS)
+      if (recovered) {
+        await reconcileRecoveredSecrets(PROVIDER_IDS)
+      } else {
+        syncProviderHealth()
+      }
+    }
+  }
+
   const retryUnreadSecrets = async (targetProviders: readonly ProviderId[]): Promise<void> => {
+    await retryKeyringProtectionIfUnavailable()
     const toRetry = targetProviders.filter((p) => isProviderEnabled(p, settings) && needsSecretRetry(p))
     if (toRetry.length === 0) return
     const recovered = await refreshSecrets(toRetry)
@@ -299,7 +333,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   const persistModeState = async (mode: 'live' | 'demo'): Promise<void> => {
     try {
       const key = mode === 'demo' ? DEMO_STORAGE_KEY : LIVE_STORAGE_KEY
-      const payload = trimForPersistence(mode === 'demo' ? demoState : liveState)
+      const payload = toJsonSafe(trimForPersistence(mode === 'demo' ? demoState : liveState))
       await orca.storage.set(key, payload as unknown as Parameters<typeof orca.storage.set>[1])
     } catch (err) {
       logSafe(`Failed to save ${mode} state: ${sanitizeErrorMessage(err)}`)
@@ -372,7 +406,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       polling: poller.isRunning()
     }
     try {
-      orca.panels.post('delivery.changed', signal)
+      postPanel('delivery.changed', signal)
     } catch {
       // No open panels
     }
@@ -385,7 +419,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const bounded = boundNotifyEventsForPost(newEvents)
     if (bounded.length > 0) {
       try {
-        orca.panels.post('delivery.notify', { events: bounded })
+        postPanel('delivery.notify', { events: bounded })
       } catch {
         // No open panels
       }
@@ -969,17 +1003,18 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   // Panel handlers
-  orca.panels.handle('delivery.getState', async () => {
+  handlePanel('delivery.getState', async () => {
     await ensureReady()
+    await retryKeyringProtectionIfUnavailable()
     return buildSnapshot()
   })
 
-  orca.panels.handle('delivery.pollNow', async () => {
+  handlePanel('delivery.pollNow', async () => {
     await ensureReady()
     return runPoll(true)
   })
 
-  orca.panels.handle('delivery.pollProvider', async (input): Promise<ProviderPollResult> => {
+  handlePanel('delivery.pollProvider', async (input): Promise<ProviderPollResult> => {
     await ensureReady()
     const provider = input?.provider
     if (!isProviderId(provider)) {
@@ -1134,12 +1169,12 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   })
 
-  orca.panels.handle('delivery.setPaused', async (input) => {
+  handlePanel('delivery.setPaused', async (input) => {
     await ensureReady()
     return applyPaused(Boolean(input?.paused))
   })
 
-  orca.panels.handle('delivery.setInterval', async (input) => {
+  handlePanel('delivery.setInterval', async (input) => {
     await ensureReady()
     const candidate = Number(input?.intervalSec)
     const next: PollIntervalSec = ALLOWED_INTERVALS.includes(candidate as PollIntervalSec)
@@ -1156,7 +1191,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return buildSnapshot()
   })
 
-  orca.panels.handle('delivery.markRead', async (input) => {
+  handlePanel('delivery.markRead', async (input) => {
     await ensureReady()
     const state = currentModeState()
     const id = String(input?.eventId ?? '')
@@ -1169,7 +1204,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return buildSnapshot()
   })
 
-  orca.panels.handle('delivery.markAllRead', async () => {
+  handlePanel('delivery.markAllRead', async () => {
     await ensureReady()
     const state = currentModeState()
     for (const ev of state.events) ev.unread = false
@@ -1179,7 +1214,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return buildSnapshot()
   })
 
-  orca.panels.handle('delivery.toggleFollow', async (input) => {
+  handlePanel('delivery.toggleFollow', async (input) => {
     await ensureReady()
     const state = currentModeState()
     const key = canonicalTicketKey(String(input?.ticketKey ?? ''))
@@ -1194,7 +1229,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return buildSnapshot()
   })
 
-  orca.panels.handle('delivery.updateSettings', async (input): Promise<SettingsUpdateResult> => {
+  handlePanel('delivery.updateSettings', async (input): Promise<SettingsUpdateResult> => {
     await ensureReady()
     const patch = (input ?? {}) as Partial<DeliverySettings>
     const next = coerceSettings({ ...settings, ...patch })
@@ -1246,6 +1281,36 @@ export default function activate(orca: OrcaWorkerApi): void {
       return { ok: false, message: 'GitHub repo scope contains an entry that is not in owner/repo format.', snapshot: buildSnapshot() }
     }
 
+    const prevSettings = settings
+    const writtenKeys: Array<[string, unknown]> = []
+    for (const [key, value] of Object.entries(next)) {
+      try {
+        await orca.settings.set(key, toJsonSafe(value))
+        writtenKeys.push([key, value])
+      } catch (err) {
+        // Roll back previously written keys from this batch on best-effort basis and fail visibly.
+        for (const [prevKey] of writtenKeys.reverse()) {
+          try {
+            await orca.settings.set(
+              prevKey,
+              toJsonSafe((prevSettings as unknown as Record<string, unknown>)[prevKey]) as Parameters<typeof orca.settings.set>[1]
+            )
+          } catch {
+            // Keep original failure message
+          }
+        }
+        const reason = sanitizeErrorMessage(err)
+        const hint = key === 'gitlabProjects'
+          ? ' Use group:<path> or leave the scope blank to keep it shorter (Orca limits string settings to 10,000 characters).'
+          : ''
+        return {
+          ok: false,
+          message: `Failed to save setting "${key}": ${reason}.${hint}`,
+          snapshot: buildSnapshot()
+        }
+      }
+    }
+
     const changedProviders = changedConnectionProviders(settings, next)
     const modeChanged = next.demoMode !== settings.demoMode
     if (modeChanged) {
@@ -1254,14 +1319,6 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
     settings = next
     applyConnectionChanges(changedProviders)
-
-    for (const [key, value] of Object.entries(next)) {
-      try {
-        await orca.settings.set(key, value)
-      } catch {
-        // Ignore single-key refusal in partial mock hosts
-      }
-    }
 
     if (modeChanged) {
       recentNotifications = []
@@ -1335,7 +1392,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { ok: true, targetSettings }
   }
 
-  orca.panels.handle('delivery.testGitLab', async (input): Promise<GitLabTestResult> => {
+  handlePanel('delivery.testGitLab', async (input): Promise<GitLabTestResult> => {
     await ensureReady()
     if (settings.demoMode) {
       return {
@@ -1355,7 +1412,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
   })
 
-  orca.panels.handle('delivery.discoverGitLabProjects', async (input): Promise<GitLabDiscoverResult> => {
+  handlePanel('delivery.discoverGitLabProjects', async (input): Promise<GitLabDiscoverResult> => {
     await ensureReady()
     if (settings.demoMode) {
       return {
@@ -1383,7 +1440,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
   })
 
-  orca.panels.handle('delivery.testGitHub', async (): Promise<GitHubTestResult> => {
+  handlePanel('delivery.testGitHub', async (): Promise<GitHubTestResult> => {
     await ensureReady()
     if (settings.demoMode) {
       return {
@@ -1396,7 +1453,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return testGitHubConnection({ token: secretCache.github })
   })
 
-  orca.panels.handle('delivery.discoverGitHubRepos', async (input): Promise<GitHubDiscoverResult> => {
+  handlePanel('delivery.discoverGitHubRepos', async (input): Promise<GitHubDiscoverResult> => {
     await ensureReady()
     if (settings.demoMode) {
       return {
@@ -1424,7 +1481,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
   })
 
-  orca.panels.handle('delivery.saveSecret', async (input): Promise<SecretSaveResult> => {
+  handlePanel('delivery.saveSecret', async (input): Promise<SecretSaveResult> => {
     await ensureReady()
     const provider = input?.provider
     const token = typeof input?.token === 'string' ? input.token.trim() : ''
@@ -1523,7 +1580,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   })
 
-  orca.panels.handle('delivery.deleteSecret', async (input): Promise<SecretSaveResult> => {
+  handlePanel('delivery.deleteSecret', async (input): Promise<SecretSaveResult> => {
     await ensureReady()
     const provider = input?.provider
     if (!isProviderId(provider)) {
@@ -1567,20 +1624,20 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   // L7: In Demo mode, NEVER read real host bots, chats, agents, or workspaces!
-  orca.panels.handle('delivery.listDestinations', async (_input, ctx) => {
+  handlePanel('delivery.listDestinations', async (_input, ctx) => {
     await ensureReady()
     if (settings.demoMode) return createDemoDestinations()
     return boundDestinationsForResult(await bridge.listDestinations({ signal: ctx?.signal }))
   })
 
-  orca.panels.handle('delivery.listBotChats', async (input, ctx) => {
+  handlePanel('delivery.listBotChats', async (input, ctx) => {
     await ensureReady()
     const botName = String(input?.botName ?? '')
     if (settings.demoMode) return createDemoBotChats(botName)
     return boundBotChatsForResult(await bridge.listBotChats(botName, { signal: ctx?.signal }))
   })
 
-  orca.panels.handle('delivery.sendToOrca', async (input, ctx) => {
+  handlePanel('delivery.sendToOrca', async (input, ctx) => {
     await ensureReady()
     const effectiveDemo = Boolean(settings.demoMode || input?.demoMode)
     const requestId = input?.requestId?.trim()
@@ -1651,7 +1708,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return run
   })
 
-  orca.panels.handle('delivery.removeLink', async (input) => {
+  handlePanel('delivery.removeLink', async (input) => {
     await ensureReady()
     const state = currentModeState()
     const key = canonicalTicketKey(String(input?.ticketKey ?? ''))

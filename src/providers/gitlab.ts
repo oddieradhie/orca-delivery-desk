@@ -89,8 +89,23 @@ function gitLabGroupAccessMessage(ref: string): string {
   return `GitLab group "${ref}" was not found or the token cannot access it.`
 }
 
+function gitLabPathNotFoundMessage(ref: string): string {
+  return `No GitLab project or group "${ref}" was found or the token cannot access it.`
+}
+
+function isNotFoundError(err: unknown): err is ProviderHttpError {
+  return err instanceof ProviderHttpError && err.status === 404
+}
+
 function isAccessError(err: unknown): err is ProviderHttpError {
   return err instanceof ProviderHttpError && (err.status === 403 || err.status === 404)
+}
+
+function isImplicitPathEntry(rawEntry: string): boolean {
+  const trimmed = rawEntry.trim()
+  if (/^group:/i.test(trimmed)) return false
+  const cleaned = trimmed.replace(/^\/+|\/+$/g, '')
+  return cleaned.length > 0 && !/^\d+$/.test(cleaned) && cleaned.includes('/')
 }
 
 interface CachedProjectList {
@@ -99,6 +114,7 @@ interface CachedProjectList {
   truncated: boolean
   source: 'membership' | 'scope'
   notices?: string[]
+  effectiveScopeKey?: string
 }
 
 function hashToken(token: string): string {
@@ -113,6 +129,7 @@ export class GitLabProjectCache {
   private entries = new Map<string, CachedProjectList>()
   private cursors = new Map<string, number>()
   private baselineSeen = new Map<string, Set<string>>()
+  private resolvedEntryTypes = new Map<string, 'project' | 'group'>()
 
   constructor(ttlMs = DEFAULT_CACHE_TTL_MS) {
     this.ttlMs = ttlMs
@@ -187,11 +204,30 @@ export class GitLabProjectCache {
     return allRepos.every((r) => seen.has(r.toLowerCase()))
   }
 
+  getResolvedEntryType(baseUrl: string, token: string, ref: string): 'project' | 'group' | null {
+    const tokenFp = hashToken(token)
+    this.ensureContext(baseUrl, tokenFp)
+    return this.resolvedEntryTypes.get(ref.toLowerCase()) ?? null
+  }
+
+  setResolvedEntryType(baseUrl: string, token: string, ref: string, kind: 'project' | 'group'): void {
+    const tokenFp = hashToken(token)
+    this.ensureContext(baseUrl, tokenFp)
+    this.resolvedEntryTypes.set(ref.toLowerCase(), kind)
+  }
+
+  deleteResolvedEntryType(baseUrl: string, token: string, ref: string): void {
+    const tokenFp = hashToken(token)
+    this.ensureContext(baseUrl, tokenFp)
+    this.resolvedEntryTypes.delete(ref.toLowerCase())
+  }
+
   clear(): void {
     this.generation += 1
     this.entries.clear()
     this.cursors.clear()
     this.baselineSeen.clear()
+    this.resolvedEntryTypes.clear()
     this.lastBaseUrl = null
     this.lastTokenFp = null
   }
@@ -374,6 +410,68 @@ async function fetchPaginatedProjects(
   return { projects: dedupProjects(collected), truncated }
 }
 
+async function expandGitLabGroup(
+  ref: string,
+  options: {
+    baseUrl: string
+    headers: Record<string, string>
+    origin: string
+    timeoutMs: number
+    extraSecrets: readonly string[]
+    fetchImpl?: typeof fetch
+    maxDiscoveryPages: number
+  }
+): Promise<{ projects: GitLabProjectSummary[]; truncated: boolean }> {
+  const encoded = encodeURIComponent(ref)
+  return fetchPaginatedProjects(
+    (page) =>
+      `${options.baseUrl}/api/v4/groups/${encoded}/projects?include_subgroups=true&with_shared=false&archived=false&simple=true&order_by=last_activity_at&sort=desc&per_page=${GITLAB_PER_PAGE}&page=${page}`,
+    {
+      headers: options.headers,
+      origin: options.origin,
+      timeoutMs: options.timeoutMs,
+      extraSecrets: options.extraSecrets,
+      fetchImpl: options.fetchImpl,
+      maxPages: options.maxDiscoveryPages
+    }
+  )
+}
+
+async function fetchSingleGitLabProject(
+  ref: string,
+  options: {
+    baseUrl: string
+    headers: Record<string, string>
+    origin: string
+    timeoutMs: number
+    extraSecrets: readonly string[]
+    fetchImpl?: typeof fetch
+  }
+): Promise<GitLabProjectSummary> {
+  const encoded = encodeURIComponent(ref)
+  const res = await safeFetchText(`${options.baseUrl}/api/v4/projects/${encoded}`, {
+    headers: options.headers,
+    expectedOrigin: options.origin,
+    timeoutMs: options.timeoutMs,
+    extraSecrets: options.extraSecrets,
+    fetchImpl: options.fetchImpl
+  })
+  const parsed = JSON.parse(res.text) as GitLabProjectApi
+  return {
+    id: typeof parsed?.id === 'number' ? parsed.id : -1,
+    pathWithNamespace: typeof parsed?.path_with_namespace === 'string' && parsed.path_with_namespace.trim()
+      ? parsed.path_with_namespace.trim()
+      : ref,
+    name: typeof parsed?.name === 'string' && parsed.name.trim() ? parsed.name.trim() : ref,
+    webUrl: validateExternalLink(parsed?.web_url)
+  }
+}
+
+function buildEffectiveScopeKey(entries: readonly GitLabScopeEntry[]): string {
+  if (entries.length === 0) return '__membership__'
+  return Array.from(new Set(entries.map((e) => `${e.kind}:${e.ref.toLowerCase()}`))).sort().join(',')
+}
+
 async function resolveProjects(options: {
   baseUrl: string
   origin: string
@@ -385,12 +483,19 @@ async function resolveProjects(options: {
   maxDiscoveryPages: number
   cache?: GitLabProjectCache
   refresh?: boolean
+  verifyProjects?: boolean
   now: number
-}): Promise<{ projects: GitLabProjectSummary[]; truncated: boolean; source: 'membership' | 'scope'; fromCache: boolean; scopeKey: string; notices: string[]; cacheGen?: number }> {
+}): Promise<{ projects: GitLabProjectSummary[]; truncated: boolean; source: 'membership' | 'scope'; fromCache: boolean; scopeKey: string; notices: string[]; cacheGen?: number; implicitPathRefs: Set<string> }> {
   const parsedScope = parseGitLabScope(options.scopeRaw)
   if (!parsedScope.ok) {
     throw new Error(parsedScope.error)
   }
+
+  const implicitPathRefs = new Set<string>(
+    parseScopeList(options.scopeRaw)
+      .filter((item) => isImplicitPathEntry(item))
+      .map((item) => item.replace(/^\/+|\/+$/g, '').toLowerCase())
+  )
 
   const extraSecrets = [options.token]
   const source: 'membership' | 'scope' = parsedScope.entries.length === 0 ? 'membership' : 'scope'
@@ -400,9 +505,10 @@ async function resolveProjects(options: {
       return {
         ...cached,
         fromCache: true,
-        scopeKey: parsedScope.normalizedKey,
+        scopeKey: cached.effectiveScopeKey ?? parsedScope.normalizedKey,
         notices: cached.notices ?? [],
-        cacheGen: options.cache.currentGeneration()
+        cacheGen: options.cache.currentGeneration(),
+        implicitPathRefs
       }
     }
   }
@@ -415,6 +521,7 @@ async function resolveProjects(options: {
 
   const collected: GitLabProjectSummary[] = []
   const notices: string[] = []
+  const effectiveEntries: GitLabScopeEntry[] = []
   let truncated = false
 
   if (parsedScope.entries.length === 0) {
@@ -435,29 +542,137 @@ async function resolveProjects(options: {
     truncated = truncated || res.truncated
   } else {
     for (const entry of parsedScope.entries) {
+      const lowerRef = entry.ref.toLowerCase()
+      const isImplicitPath = entry.kind === 'project' && implicitPathRefs.has(lowerRef)
+      const cachedType = isImplicitPath && options.cache
+        ? options.cache.getResolvedEntryType(options.baseUrl, options.token, entry.ref)
+        : null
+
       if (entry.kind === 'group') {
-        const encoded = encodeURIComponent(entry.ref)
         try {
-          const res = await fetchPaginatedProjects(
-            (page) =>
-              `${options.baseUrl}/api/v4/groups/${encoded}/projects?include_subgroups=true&with_shared=false&archived=false&simple=true&order_by=last_activity_at&sort=desc&per_page=${GITLAB_PER_PAGE}&page=${page}`,
-            {
-              headers: options.headers,
-              origin: options.origin,
-              timeoutMs: options.timeoutMs,
-              extraSecrets,
-              fetchImpl: options.fetchImpl,
-              maxPages: options.maxDiscoveryPages
-            }
-          )
+          const res = await expandGitLabGroup(entry.ref, {
+            baseUrl: options.baseUrl,
+            headers: options.headers,
+            origin: options.origin,
+            timeoutMs: options.timeoutMs,
+            extraSecrets,
+            fetchImpl: options.fetchImpl,
+            maxDiscoveryPages: options.maxDiscoveryPages
+          })
           collected.push(...res.projects)
           truncated = truncated || res.truncated
+          effectiveEntries.push(entry)
         } catch (err) {
           if (isAccessError(err)) {
             notices.push(gitLabGroupAccessMessage(entry.ref))
+            effectiveEntries.push(entry)
             continue
           }
           throw err
+        }
+      } else if (isImplicitPath && cachedType === 'group') {
+        // Previously resolved as a group: skip the failing project lookup; re-resolve as project only on 404.
+        try {
+          const res = await expandGitLabGroup(entry.ref, {
+            baseUrl: options.baseUrl,
+            headers: options.headers,
+            origin: options.origin,
+            timeoutMs: options.timeoutMs,
+            extraSecrets,
+            fetchImpl: options.fetchImpl,
+            maxDiscoveryPages: options.maxDiscoveryPages
+          })
+          collected.push(...res.projects)
+          truncated = truncated || res.truncated
+          effectiveEntries.push({ kind: 'group', ref: entry.ref })
+        } catch (err) {
+          if (isNotFoundError(err)) {
+            if (options.cache && options.cache.currentGeneration() === startCacheGen) {
+              options.cache.deleteResolvedEntryType(options.baseUrl, options.token, entry.ref)
+            }
+            try {
+              const proj = await fetchSingleGitLabProject(entry.ref, {
+                baseUrl: options.baseUrl,
+                headers: options.headers,
+                origin: options.origin,
+                timeoutMs: options.timeoutMs,
+                extraSecrets,
+                fetchImpl: options.fetchImpl
+              })
+              if (options.cache && options.cache.currentGeneration() === startCacheGen) {
+                options.cache.setResolvedEntryType(options.baseUrl, options.token, entry.ref, 'project')
+              }
+              collected.push(proj)
+              effectiveEntries.push(entry)
+            } catch (projErr) {
+              if (isNotFoundError(projErr)) {
+                notices.push(gitLabPathNotFoundMessage(entry.ref))
+                continue
+              }
+              if (isAccessError(projErr)) {
+                notices.push(gitLabProjectAccessMessage(entry.ref))
+                continue
+              }
+              throw projErr
+            }
+          } else if (isAccessError(err)) {
+            notices.push(gitLabGroupAccessMessage(entry.ref))
+            effectiveEntries.push({ kind: 'group', ref: entry.ref })
+          } else {
+            throw err
+          }
+        }
+      } else if (isImplicitPath && options.verifyProjects) {
+        // Discover projects: check project first; only on 404 try it as a group.
+        try {
+          const proj = await fetchSingleGitLabProject(entry.ref, {
+            baseUrl: options.baseUrl,
+            headers: options.headers,
+            origin: options.origin,
+            timeoutMs: options.timeoutMs,
+            extraSecrets,
+            fetchImpl: options.fetchImpl
+          })
+          if (options.cache && options.cache.currentGeneration() === startCacheGen) {
+            options.cache.setResolvedEntryType(options.baseUrl, options.token, entry.ref, 'project')
+          }
+          collected.push(proj)
+          effectiveEntries.push(entry)
+        } catch (projErr) {
+          if (isNotFoundError(projErr)) {
+            try {
+              const res = await expandGitLabGroup(entry.ref, {
+                baseUrl: options.baseUrl,
+                headers: options.headers,
+                origin: options.origin,
+                timeoutMs: options.timeoutMs,
+                extraSecrets,
+                fetchImpl: options.fetchImpl,
+                maxDiscoveryPages: options.maxDiscoveryPages
+              })
+              if (options.cache && options.cache.currentGeneration() === startCacheGen) {
+                options.cache.setResolvedEntryType(options.baseUrl, options.token, entry.ref, 'group')
+              }
+              collected.push(...res.projects)
+              truncated = truncated || res.truncated
+              effectiveEntries.push({ kind: 'group', ref: entry.ref })
+            } catch (grpErr) {
+              if (isNotFoundError(grpErr)) {
+                notices.push(gitLabPathNotFoundMessage(entry.ref))
+                continue
+              }
+              if (isAccessError(grpErr)) {
+                notices.push(gitLabGroupAccessMessage(entry.ref))
+                continue
+              }
+              throw grpErr
+            }
+          } else if (isAccessError(projErr)) {
+            notices.push(gitLabProjectAccessMessage(entry.ref))
+            continue
+          } else {
+            throw projErr
+          }
         }
       } else {
         // Explicit project path or numeric project ID: preserve directly without extra lookup.
@@ -467,10 +682,12 @@ async function resolveProjects(options: {
           pathWithNamespace: entry.ref,
           name: entry.ref
         })
+        effectiveEntries.push(entry)
       }
     }
   }
 
+  const effectiveScopeKey = buildEffectiveScopeKey(effectiveEntries.length > 0 ? effectiveEntries : parsedScope.entries)
   const unique = dedupProjects(collected)
   if (unique.length === 0 && notices.length > 0) {
     throw new Error(notices.join(' '))
@@ -480,11 +697,20 @@ async function resolveProjects(options: {
       options.baseUrl,
       options.token,
       parsedScope.normalizedKey,
-      { projects: unique, truncated, source, notices },
+      { projects: unique, truncated, source, notices, effectiveScopeKey },
       options.now
     )
+    if (effectiveScopeKey !== parsedScope.normalizedKey) {
+      options.cache.set(
+        options.baseUrl,
+        options.token,
+        effectiveScopeKey,
+        { projects: unique, truncated, source, notices, effectiveScopeKey },
+        options.now
+      )
+    }
   }
-  return { projects: unique, truncated, source, fromCache: false, scopeKey: parsedScope.normalizedKey, notices, cacheGen: startCacheGen }
+  return { projects: unique, truncated, source, fromCache: false, scopeKey: effectiveScopeKey, notices, cacheGen: startCacheGen, implicitPathRefs }
 }
 
 function classifyGitLabError(err: unknown, extraSecrets: readonly string[]): {
@@ -604,6 +830,7 @@ export async function discoverGitLabProjects(options: {
       maxDiscoveryPages: options.maxDiscoveryPages ?? DEFAULT_DISCOVERY_MAX_PAGES,
       cache: options.cache,
       refresh: options.refresh,
+      verifyProjects: true,
       now: options.now ?? Date.now()
     })
     const label = resolved.source === 'membership' ? 'membership project(s)' : 'project(s) from scope'
@@ -675,6 +902,12 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
         partial: resolved.projects.length > maxProjectsPerCycle
       }
   const activeRepos = resolved.projects.map((p) => p.pathWithNamespace)
+  let effectiveScopeKey = resolved.scopeKey
+  let activeProjectsList = [...resolved.projects]
+  let scopeListUpdated = false
+  let expandedTruncated = resolved.truncated
+  let queue: GitLabProjectSummary[] = [...selectedProjects]
+  const seenQueueRefs = new Set<string>(queue.map((p) => p.pathWithNamespace.toLowerCase()))
 
   const notices: string[] = [...resolved.notices]
   if (partial) {
@@ -691,10 +924,13 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
   const failedFeatures: Array<{ repo: string; kinds: ActivityEvent['kind'][] }> = []
   const failedProjectNotices: string[] = []
   let accessFailures = 0
+  let totalProjectsPolled = 0
 
-  for (const project of selectedProjects) {
+  for (let qi = 0; qi < queue.length; qi += 1) {
+    const project = queue[qi]
     const projectRef = project.pathWithNamespace
-    polledRepos.push(projectRef)
+    const lowerRef = projectRef.toLowerCase()
+    const isImplicitPath = resolved.implicitPathRefs.has(lowerRef)
     const encodedProject = encodeURIComponent(projectRef)
     const mrUrl = `${urlCheck.url}/api/v4/projects/${encodedProject}/merge_requests?state=all&order_by=updated_at&sort=desc&per_page=${limit}`
     let mrRes
@@ -706,9 +942,81 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
         extraSecrets,
         fetchImpl: options.fetchImpl
       })
+      if (isImplicitPath && options.cache && options.cache.currentGeneration() === resolved.cacheGen) {
+        options.cache.setResolvedEntryType(urlCheck.url, token, projectRef, 'project')
+      }
+      polledRepos.push(projectRef)
+      totalProjectsPolled += 1
     } catch (err) {
+      if (isImplicitPath && isNotFoundError(err)) {
+        // Unprefixed path returned 404 as a project: automatically try it as a group.
+        try {
+          const grp = await expandGitLabGroup(projectRef, {
+            baseUrl: urlCheck.url,
+            headers,
+            origin: urlCheck.origin,
+            timeoutMs: options.timeoutMs ?? 12_000,
+            extraSecrets,
+            fetchImpl: options.fetchImpl,
+            maxDiscoveryPages: options.maxDiscoveryPages ?? DEFAULT_DISCOVERY_MAX_PAGES
+          })
+          if (options.cache && options.cache.currentGeneration() === resolved.cacheGen) {
+            options.cache.setResolvedEntryType(urlCheck.url, token, projectRef, 'group')
+          }
+          expandedTruncated = expandedTruncated || grp.truncated
+          if (grp.truncated && !resolved.truncated) {
+            notices.push('GitLab project discovery hit the page limit; narrow the scope to cover every project.')
+          }
+          // Replace the unprefixed group entry with its resolved projects so activeRepos & cache match group:<path>.
+          activeProjectsList = dedupProjects([
+            ...activeProjectsList.filter((p) => p.pathWithNamespace.toLowerCase() !== lowerRef),
+            ...grp.projects
+          ])
+          scopeListUpdated = true
+          const updatedEntries = parsedScope.entries.map((e) =>
+            e.kind === 'project' && e.ref.toLowerCase() === lowerRef
+              ? ({ kind: 'group', ref: e.ref } as GitLabScopeEntry)
+              : e
+          )
+          effectiveScopeKey = buildEffectiveScopeKey(updatedEntries)
+          const idxInActive = activeRepos.findIndex((r) => r.toLowerCase() === lowerRef)
+          if (idxInActive >= 0) activeRepos.splice(idxInActive, 1)
+          for (const gp of grp.projects) {
+            const gLower = gp.pathWithNamespace.toLowerCase()
+            if (!activeRepos.some((r) => r.toLowerCase() === gLower)) {
+              activeRepos.push(gp.pathWithNamespace)
+            }
+            if (!seenQueueRefs.has(gLower) && totalProjectsPolled + (queue.length - (qi + 1)) < maxProjectsPerCycle) {
+              seenQueueRefs.add(gLower)
+              queue.push(gp)
+            }
+          }
+          continue
+        } catch (grpErr) {
+          if (isNotFoundError(grpErr)) {
+            accessFailures += 1
+            polledRepos.push(projectRef)
+            const msg = gitLabPathNotFoundMessage(projectRef)
+            failedProjectNotices.push(msg)
+            notices.push(msg)
+            failedFeatures.push({ repo: projectRef, kinds: ['mr', 'note'] })
+            continue
+          }
+          if (isAccessError(grpErr)) {
+            accessFailures += 1
+            polledRepos.push(projectRef)
+            const msg = gitLabGroupAccessMessage(projectRef)
+            failedProjectNotices.push(msg)
+            notices.push(msg)
+            failedFeatures.push({ repo: projectRef, kinds: ['mr', 'note'] })
+            continue
+          }
+          throw grpErr
+        }
+      }
       if (isAccessError(err)) {
         accessFailures += 1
+        polledRepos.push(projectRef)
         const msg = gitLabProjectAccessMessage(projectRef)
         failedProjectNotices.push(msg)
         notices.push(msg)
@@ -837,18 +1145,34 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
     throw new Error(Array.from(new Set([...resolved.notices, ...failedProjectNotices])).join(' '))
   }
 
+  if (scopeListUpdated && options.cache && options.cache.currentGeneration() === resolved.cacheGen) {
+    const cacheEntry = {
+      projects: activeProjectsList,
+      truncated: expandedTruncated,
+      source: resolved.source,
+      notices: resolved.notices,
+      effectiveScopeKey
+    }
+    options.cache.set(urlCheck.url, token, parsedScope.normalizedKey, cacheEntry, now)
+    if (effectiveScopeKey !== parsedScope.normalizedKey) {
+      options.cache.set(urlCheck.url, token, effectiveScopeKey, cacheEntry, now)
+    }
+  }
+
+  const finalPartial =
+    partial || activeRepos.some((r) => !polledRepos.some((p) => p.toLowerCase() === r.toLowerCase()))
   let baselineComplete = true
   if (options.cache && options.cache.currentGeneration() === resolved.cacheGen) {
-    options.cache.markBaselinePolled(urlCheck.url, token, resolved.scopeKey, succeededRepos)
-    baselineComplete = options.cache.isBaselineComplete(urlCheck.url, token, resolved.scopeKey, activeRepos)
-  } else if (partial || failedFeatures.length > 0) {
+    options.cache.markBaselinePolled(urlCheck.url, token, effectiveScopeKey, succeededRepos)
+    baselineComplete = options.cache.isBaselineComplete(urlCheck.url, token, effectiveScopeKey, activeRepos)
+  } else if (finalPartial || failedFeatures.length > 0) {
     baselineComplete = false
   }
 
   return {
     tickets: [],
     events,
-    partial,
+    partial: finalPartial,
     polledRepos,
     activeRepos,
     failedFeatures: failedFeatures.length > 0 ? failedFeatures : undefined,

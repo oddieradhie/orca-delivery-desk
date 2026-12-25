@@ -131,8 +131,8 @@ function makeSnapshot(overrides: Partial<AppSnapshot> = {}): AppSnapshot {
     updatedAt: now
   }
   return {
-    version: '0.2.2',
-    versionLabel: 'v0.2.2',
+    version: '0.2.3',
+    versionLabel: 'v0.2.3',
     brand: 'Delivery Desk',
     mode: 'live',
     revision: 1,
@@ -1430,7 +1430,7 @@ window.__handlers['delivery.discoverGitLabProjects'] = function (input) {
       // Deselect all and click Apply: previous scope must be kept (never blanked accidentally).
       await click(page, '[data-action="gitlab-clear-all"]')
       await click(page, '[data-action="gitlab-apply-projects"]')
-      await waitFor(page, 'document.querySelector(\'[data-gitlab-discover-status="error"]\')')
+      await waitFor(page, 'document.querySelector(\'[data-gitlab-apply-status="error"]\')')
       assert.equal(await page.evaluate<string>('document.querySelector(\'[data-setting="gitlabProjects"]\').value'), 'team/original')
 
       // Selecting one project and clicking Apply updates draft cleanly.
@@ -1896,7 +1896,7 @@ window.__handlers['delivery.discoverGitHubRepos'] = async function () {
       // Deselect all + Apply keeps previous scope (no accidental switch to all repos).
       await click(page, '[data-action="github-clear-all"]')
       await click(page, '[data-action="github-apply-repos"]')
-      await waitFor(page, 'Boolean(document.querySelector(\'[data-github-discover-status="error"]\'))')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-github-apply-status="error"]\'))')
       assert.equal(await page.evaluate<string>('document.querySelector(\'[data-setting="githubRepos"]\').value'), 'example/original')
 
       // Select one repo + Apply updates draft cleanly.
@@ -2195,6 +2195,212 @@ window.orca.shell.openExternal = async function (url) {
         )
         assert.equal(overflow, false, `Settings drawer must not overflow at ${width}px`)
       }
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('rejected Save settings and Save token show visible errors, keep draft and typed token, redact token, and recover keyring without restart', async () => {
+    const snap = makeSnapshot({
+      settings: {
+        ...DEFAULT_SETTINGS,
+        demoMode: false,
+        gitlabEnabled: true,
+        gitlabUrl: 'https://gitlab.example.invalid',
+        gitlabProjects: 'team/original'
+      },
+      secretStatus: {
+        protection: 'unavailable',
+        configured: { kerjan: false, gitlab: false, jenkins: false, jira: false, linear: false, github: false }
+      }
+    })
+    const page = await openPage(
+      snap,
+      `
+      window.__unhandled = [];
+      window.addEventListener('unhandledrejection', function (e) { window.__unhandled.push(String(e.reason)); });
+      window.__prot = 'unavailable';
+      window.__handlers['delivery.getState'] = async function () {
+        const copy = JSON.parse(JSON.stringify(window.__snapshot));
+        copy.secretStatus.protection = window.__prot;
+        return copy;
+      };
+      window.__handlers['delivery.updateSettings'] = async function () {
+        throw new Error('delivery.updateSettings answered with a non-JSON value');
+      };
+      window.__handlers['delivery.saveSecret'] = async function (input) {
+        throw new Error('Rejected secret ' + input.token);
+      };
+      `
+    )
+    try {
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="open-settings"]\'))')
+      // Initially Save token disabled when keyring unavailable.
+      await click(page, '[data-action="open-settings"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="save-secret"][data-provider="gitlab"]\'))')
+      assert.equal(await page.evaluate<boolean>('document.querySelector(\'[data-action="save-secret"][data-provider="gitlab"]\').disabled'), true)
+      await click(page, '[data-action="close-layer"]')
+
+      // Keyring recovers -> reopening Settings re-fetches getState and enables Save token without restart!
+      await page.evaluate('window.__prot = "os-keyring"')
+      await click(page, '[data-action="open-settings"]')
+      await waitFor(page, 'document.querySelector(\'[data-action="save-secret"][data-provider="gitlab"]\').disabled === false')
+
+      // Edit draft scope + type token -> rejected Save settings keeps both and displays banner error.
+      await page.evaluate(`(() => {
+        const scope = document.querySelector('[data-setting="gitlabProjects"]');
+        scope.value = 'team/draft-kept';
+        scope.dispatchEvent(new Event('input', { bubbles: true }));
+        const tok = document.querySelector('[data-secret-input="gitlab"]');
+        tok.value = 'glpat-SECRET-XYZ-999';
+        tok.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`)
+      await click(page, '[data-action="save-settings"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-settings-error="true"]\'))')
+      assert.match(await page.evaluate<string>('document.querySelector(\'[data-settings-error="true"]\').textContent'), /non-JSON value/)
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-setting="gitlabProjects"]\').value'), 'team/draft-kept')
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-secret-input="gitlab"]\').value'), 'glpat-SECRET-XYZ-999')
+
+      // Rejected Save token keeps typed token and redacts it from visible error text!
+      await click(page, '[data-action="save-secret"][data-provider="gitlab"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-secret-feedback="gitlab"]\'))')
+      const errTxt = await page.evaluate<string>('document.querySelector(\'[data-secret-feedback="gitlab"]\').textContent')
+      assert.equal(errTxt.includes('glpat-SECRET-XYZ-999'), false, 'typed token must NEVER appear in error message')
+      assert.equal(errTxt.includes('[redacted]'), true)
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-secret-input="gitlab"]\').value'), 'glpat-SECRET-XYZ-999')
+      assert.equal(await page.evaluate<number>('window.__unhandled.length'), 0, 'zero unhandled rejections')
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('Settings drawer never slides/shakes on project/repo ticks, toggle, or Check; Apply feedback is visible without scrolling at 412x800, 412x500, and 1280x800', async () => {
+    const projects = Array.from({ length: 40 }, (_, i) => ({
+      id: i + 1,
+      pathWithNamespace: `team/service-${i + 1}`,
+      name: `service-${i + 1}`
+    }))
+    const repos = Array.from({ length: 40 }, (_, i) => ({
+      id: i + 1,
+      fullName: `example/repo-${i + 1}`,
+      private: false
+    }))
+    const snap = makeSnapshot({
+      settings: {
+        ...DEFAULT_SETTINGS,
+        demoMode: false,
+        gitlabEnabled: true,
+        gitlabUrl: 'https://gitlab.example.invalid',
+        gitlabProjects: 'team/original',
+        githubEnabled: true,
+        githubRepos: 'example/original'
+      },
+      secretStatus: {
+        protection: 'os-keyring',
+        configured: { kerjan: false, gitlab: true, jenkins: false, jira: false, linear: false, github: true }
+      }
+    })
+    const page = await openPage(
+      snap,
+      `
+      window.__projects = ${JSON.stringify(projects)};
+      window.__repos = ${JSON.stringify(repos)};
+      window.__handlers['delivery.discoverGitLabProjects'] = async function () {
+        return { ok: true, source: 'membership', projects: window.__projects, truncated: false, fromCache: false, message: 'Found 40 membership project(s).' };
+      };
+      window.__handlers['delivery.discoverGitHubRepos'] = async function () {
+        return { ok: true, source: 'user', repos: window.__repos, truncated: false, fromCache: false, message: 'Found 40 repository(ies).' };
+      };
+      window.__handlers['delivery.pollProvider'] = async function () {
+        return { ok: true, code: 'ok', message: 'Checked GitLab.', snapshot: window.__snapshot };
+      };
+      `
+    )
+    try {
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="open-settings"]\'))')
+      await click(page, '[data-action="open-settings"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="gitlab-discover"]\'))')
+
+      // Mark the exact drawer DOM node and discover 40 projects.
+      await page.evaluate('window.__drawerRef = document.querySelector(".drawer");')
+      await click(page, '[data-action="gitlab-discover"]')
+      await waitFor(page, 'document.querySelectorAll("[data-gitlab-project]").length === 40')
+
+      // Scroll outer drawer and inner list, then tick multiple projects:
+      // same .drawer node, no drawer-enter animation, scrollTop unchanged, focus stays on checkbox, button label updates!
+      await page.evaluate(`(() => {
+        const dr = document.querySelector('.drawer');
+        const list = document.querySelector('[data-gitlab-discovery] .gitlab-project-list');
+        list.scrollTop = 240;
+        dr.scrollTop = 420;
+        window.__outerBefore = dr.scrollTop;
+        window.__innerBefore = list.scrollTop;
+      })()`)
+      for (const idx of [10, 11, 12]) {
+        await page.evaluate(`(() => {
+          const cb = document.querySelector('[data-gitlab-project="team/service-${idx}"]');
+          cb.focus({ preventScroll: true });
+          window.__outerBefore = document.querySelector('.drawer').scrollTop;
+          window.__innerBefore = document.querySelector('[data-gitlab-discovery] .gitlab-project-list').scrollTop;
+          cb.checked = true;
+          cb.dispatchEvent(new Event('change', { bubbles: true }));
+        })()`)
+        assert.equal(await page.evaluate<boolean>('document.querySelector(".drawer") === window.__drawerRef'), true, 'drawer node must NOT be replaced')
+        assert.equal(await page.evaluate<boolean>('document.querySelector(".drawer").classList.contains("drawer-enter")'), false, 'drawer must NOT replay slide animation')
+        assert.equal(await page.evaluate<string>('document.activeElement && document.activeElement.getAttribute("data-gitlab-project")'), `team/service-${idx}`, 'focus stays on ticked checkbox')
+        assert.equal(await page.evaluate<boolean>('Math.abs(document.querySelector(".drawer").scrollTop - window.__outerBefore) <= 1'), true, 'outer scrollTop unchanged')
+        assert.equal(await page.evaluate<boolean>('Math.abs(document.querySelector("[data-gitlab-discovery] .gitlab-project-list").scrollTop - window.__innerBefore) <= 1'), true, 'inner list scrollTop unchanged')
+      }
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-action="gitlab-apply-projects"]\').textContent'), 'Apply 3 selected')
+
+      // Toggle a source on/off and run Check -> same .drawer node, no slide animation, scrollTop preserved!
+      await page.evaluate(`(() => {
+        const chk = document.querySelector('[data-setting="kerjanEnabled"]');
+        chk.focus();
+        chk.checked = true;
+        chk.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`)
+      assert.equal(await page.evaluate<boolean>('document.querySelector(".drawer") === window.__drawerRef'), true)
+      assert.equal(await page.evaluate<boolean>('document.querySelector(".drawer").classList.contains("drawer-enter")'), false)
+
+      await click(page, '[data-action="check-provider"][data-provider="gitlab"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-provider-check-feedback="gitlab"]\'))')
+      assert.equal(await page.evaluate<boolean>('document.querySelector(".drawer") === window.__drawerRef'), true)
+      assert.equal(await page.evaluate<boolean>('document.querySelector(".drawer").classList.contains("drawer-enter")'), false)
+
+      // Check Apply visibility without scrolling at all 3 required sizes: 412x800, 412x500, 1280x800!
+      for (const [w, h] of [[412, 800], [412, 500], [1280, 800]]) {
+        await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false })
+        await page.evaluate(`(() => {
+          const btn = document.querySelector('[data-action="gitlab-apply-projects"]');
+          btn.scrollIntoView({ block: 'center' });
+        })()`)
+        await click(page, '[data-action="gitlab-apply-projects"]')
+        await waitFor(page, 'Boolean(document.querySelector(\'[data-gitlab-apply-status="ok"]\'))')
+        const visible = await page.evaluate<boolean>(`(() => {
+          const msg = document.querySelector('[data-gitlab-apply-status="ok"]');
+          const dr = document.querySelector('.drawer');
+          const footer = dr.querySelector('.drawer-footer');
+          const mr = msg.getBoundingClientRect();
+          const topBound = dr.querySelector('.top').getBoundingClientRect().bottom;
+          const bottomBound = footer ? footer.getBoundingClientRect().top : window.innerHeight;
+          return mr.height > 0 && mr.top >= topBound - 2 && mr.bottom <= bottomBound + 2;
+        })()`)
+        assert.equal(visible, true, `Apply confirmation must be visible without scrolling at ${w}x${h}`)
+      }
+
+      // GitHub discovery tick keeps same .drawer node and updates Apply button count label.
+      await click(page, '[data-action="github-discover"]')
+      await waitFor(page, 'document.querySelectorAll("[data-github-repo]").length === 40')
+      await page.evaluate(`(() => {
+        const cb = document.querySelector('[data-github-repo="example/repo-5"]');
+        cb.focus();
+        cb.checked = true;
+        cb.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`)
+      assert.equal(await page.evaluate<boolean>('document.querySelector(".drawer") === window.__drawerRef'), true)
+      assert.equal(await page.evaluate<string>('document.activeElement && document.activeElement.getAttribute("data-github-repo")'), 'example/repo-5')
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-action="github-apply-repos"]\').textContent'), 'Apply 1 selected')
     } finally {
       await page.close()
     }

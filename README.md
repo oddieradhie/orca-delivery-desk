@@ -1,9 +1,9 @@
-# Delivery Desk v0.2.2
+# Delivery Desk v0.2.3
 
 An Orca plugin that monitors activity from **Jira Cloud**, **Linear**, **GitHub**, **Kerjan (MCP)**, **GitLab** (GitLab.com and self-managed), and **Jenkins** (including multibranch jobs) in one Inbox. Every source is read **read-only**. The plugin correlates activity across sources, then prepares **manual** sending to an Orca Bot or Agent. Nothing is sent automatically.
 
 - Repository: https://github.com/oddieradhie/orca-delivery-desk
-- Version: **0.2.2** (`orca-plugin.json`, `CHANGELOG.md`)
+- Version: **0.2.3** (`orca-plugin.json`, `CHANGELOG.md`)
 - License: [MIT](./LICENSE)
 - Status: initial release. Not yet published to the Orca catalog.
 
@@ -193,7 +193,7 @@ All sources are optional and off by default. Enable only the ones you need. The 
 - Endpoints read: `GET /user` (Test connection), `GET /projects?membership=true` (blank scope / discovery), `GET /groups/:id/projects?include_subgroups=true&with_shared=false` (group expansion), `GET /merge_requests`, `GET /approvals` (best-effort), and `GET /notes` (REST v4).
 - Scope behavior:
   - Leave **Project or group scope** blank to poll all authenticated membership projects automatically (never the entire public instance).
-  - Use a bare group name (`my-group`) or explicit `group:parent/subgroup` for nested groups.
+  - Use a bare group name (`my-group`) or a nested group path (`parent/subgroup`). Unprefixed path entries are tried as a project first and automatically fall back to a group lookup on HTTP 404 (`group:parent/subgroup` is optional for paths and still supported). Implicit and explicit forms share the same baseline scope key, and resolved types are cached until the URL, token, or scope changes (re-resolved if the cached type later returns HTTP 404).
   - Explicit project paths (`group/api-project`, `parent/subgroup/api-project`) and numeric project IDs (`42`) stay supported and can be mixed in comma lists.
   - Discovery is paginated, deduplicated, cached with a 5-minute TTL, and reports explicitly if the page cap is hit (500 projects per scope). Large project sets poll in bounded rotating batches (10 projects per cycle) so no project starves and rate limits are respected.
   - Changing the GitLab URL, scope, HTTP policy flags, or token clears the cached project list and rotation cursor immediately.
@@ -344,7 +344,7 @@ git diff --check                      # whitespace and line endings
 
 ## Repository Layout
 
-- `orca-plugin.json`: manifest v2 (`id: delivery-desk`, `version: 0.2.2`).
+- `orca-plugin.json`: manifest v2 (`id: delivery-desk`, `version: 0.2.3`).
 - `src/protocol.ts`: data contract, version, and request/event types.
 - `src/worker.ts`: worker entry, panel handlers, polling, and status bar.
 - `src/core/`: redaction and security, correlation, polling coordinator, separate storage, demo dataset, and the Orca bridge.

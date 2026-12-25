@@ -147,11 +147,11 @@
     checkingProviders: {},
     providerCheckFeedback: {},
     gitlabTest: { loading: false, ok: null, message: '' },
-    gitlabDiscovery: { loading: false, ok: null, message: '', projects: [], selected: {}, truncated: false, source: '' },
+    gitlabDiscovery: { loading: false, ok: null, message: '', applyOk: null, applyMessage: '', projects: [], selected: {}, truncated: false, source: '' },
     gitlabTestReqId: 0,
     gitlabDiscoverReqId: 0,
     githubTest: { loading: false, ok: null, message: '' },
-    githubDiscovery: { loading: false, ok: null, message: '', repos: [], selected: {}, truncated: false, source: '' },
+    githubDiscovery: { loading: false, ok: null, message: '', applyOk: null, applyMessage: '', repos: [], selected: {}, truncated: false, source: '' },
     githubTestReqId: 0,
     githubDiscoverReqId: 0,
     secretInputs: { kerjan: '', gitlab: '', jenkins: '', jira: '', linear: '', github: '' },
@@ -556,7 +556,7 @@
     if (state.loading && !state.snapshot) {
       base.innerHTML =
         '<div class="empty" style="padding-top:90px">' + icon('refresh', 26) +
-        '<p style="margin-top:12px">Loading Delivery Desk v0.2.2…</p></div>';
+        '<p style="margin-top:12px">Loading Delivery Desk v0.2.3…</p></div>';
       return;
     }
     if (state.loadError && !state.snapshot) {
@@ -654,15 +654,175 @@
     el.textContent = sec + ' s';
   }
 
+  function safeErrText(err) {
+    let msg = String((err && err.message) || err || 'Request failed.');
+    for (const key of Object.keys(state.secretInputs || {})) {
+      const val = String(state.secretInputs[key] || '').trim();
+      if (val && val.length >= 3) {
+        msg = msg.split(val).join('[redacted]');
+      }
+    }
+    return msg;
+  }
+
+  function cssAttrVal(value) {
+    return String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  }
+
+  function captureDrawerFocus(drawer) {
+    const active = document.activeElement;
+    if (!drawer || !active || !drawer.contains(active)) return null;
+    const info = { selector: null, selStart: null, selEnd: null };
+    if (active.id) {
+      info.selector = '#' + active.id;
+    } else if (active.hasAttribute('data-gitlab-project')) {
+      info.selector = '[data-gitlab-project="' + cssAttrVal(active.getAttribute('data-gitlab-project')) + '"]';
+    } else if (active.hasAttribute('data-github-repo')) {
+      info.selector = '[data-github-repo="' + cssAttrVal(active.getAttribute('data-github-repo')) + '"]';
+    } else if (active.hasAttribute('data-setting')) {
+      info.selector = '[data-setting="' + cssAttrVal(active.getAttribute('data-setting')) + '"]';
+    } else if (active.hasAttribute('data-secret-input')) {
+      info.selector = '[data-secret-input="' + cssAttrVal(active.getAttribute('data-secret-input')) + '"]';
+    } else if (active.hasAttribute('data-action')) {
+      let sel = '[data-action="' + cssAttrVal(active.getAttribute('data-action')) + '"]';
+      if (active.hasAttribute('data-provider')) sel += '[data-provider="' + cssAttrVal(active.getAttribute('data-provider')) + '"]';
+      if (active.hasAttribute('data-interval')) sel += '[data-interval="' + cssAttrVal(active.getAttribute('data-interval')) + '"]';
+      if (active.hasAttribute('data-filter')) sel += '[data-filter="' + cssAttrVal(active.getAttribute('data-filter')) + '"]';
+      if (active.hasAttribute('data-mode')) sel += '[data-mode="' + cssAttrVal(active.getAttribute('data-mode')) + '"]';
+      info.selector = sel;
+    }
+    try {
+      if (typeof active.selectionStart === 'number') info.selStart = active.selectionStart;
+      if (typeof active.selectionEnd === 'number') info.selEnd = active.selectionEnd;
+    } catch {
+      // Non-text inputs throw on selectionStart
+    }
+    return info;
+  }
+
+  function restoreDrawerFocus(drawer, info) {
+    if (!drawer || !info || !info.selector) return;
+    let next = null;
+    try {
+      next = drawer.querySelector(info.selector);
+    } catch {
+      return;
+    }
+    if (!next || typeof next.focus !== 'function' || next.disabled) return;
+    next.focus({ preventScroll: true });
+    if (info.selStart !== null) {
+      try {
+        next.setSelectionRange(info.selStart, info.selEnd !== null ? info.selEnd : info.selStart);
+      } catch {
+        // Ignore non-selectable input types
+      }
+    }
+  }
+
+  function captureInnerScrolls(drawer) {
+    const out = {};
+    if (!drawer) return out;
+    for (const attr of ['data-gitlab-discovery', 'data-github-discovery']) {
+      const box = drawer.querySelector('[' + attr + '] .gitlab-project-list');
+      if (box) out[attr] = box.scrollTop;
+    }
+    return out;
+  }
+
+  function restoreInnerScrolls(drawer, saved) {
+    if (!drawer || !saved) return;
+    for (const attr of Object.keys(saved)) {
+      const box = drawer.querySelector('[' + attr + '] .gitlab-project-list');
+      if (box) box.scrollTop = saved[attr];
+    }
+  }
+
+  function updateDrawerFooter(drawer, footerHtml, bannerHtml) {
+    let footerEl = drawer.querySelector('.drawer-footer');
+    if (!bannerHtml && !footerHtml) {
+      if (footerEl) footerEl.remove();
+      return;
+    }
+    if (!footerEl) {
+      footerEl = document.createElement('div');
+      footerEl.className = 'drawer-footer';
+      drawer.appendChild(footerEl);
+    }
+    let bannerEl = footerEl.querySelector('.drawer-banner');
+    if (bannerHtml) {
+      if (!bannerEl) {
+        bannerEl = document.createElement('div');
+        bannerEl.className = 'drawer-banner';
+        footerEl.insertBefore(bannerEl, footerEl.firstChild);
+      }
+      bannerEl.innerHTML = bannerHtml;
+    } else if (bannerEl) {
+      bannerEl.remove();
+    }
+    let bottomEl = footerEl.querySelector('.bottom');
+    if (footerHtml) {
+      if (!bottomEl) {
+        bottomEl = document.createElement('div');
+        bottomEl.className = 'bottom';
+        footerEl.appendChild(bottomEl);
+      }
+      bottomEl.innerHTML = footerHtml;
+    } else if (bottomEl) {
+      bottomEl.remove();
+    }
+  }
+
+  function updateSettingsBanner() {
+    if (state.drawerKind !== 'settings') return;
+    const layer = $('layer');
+    const drawer = layer && layer.querySelector('.drawer');
+    if (!drawer) return;
+    const bannerHtml = state.settingsError
+      ? '<div class="hint-box warn" role="alert" data-settings-error="true">' + esc(state.settingsError) + '</div>'
+      : '';
+    const footerEl = drawer.querySelector('.drawer-footer');
+    if (!footerEl) return;
+    let bannerEl = footerEl.querySelector('.drawer-banner');
+    if (bannerHtml) {
+      if (!bannerEl) {
+        bannerEl = document.createElement('div');
+        bannerEl.className = 'drawer-banner';
+        footerEl.insertBefore(bannerEl, footerEl.firstChild);
+      }
+      bannerEl.innerHTML = bannerHtml;
+    } else if (bannerEl) {
+      bannerEl.remove();
+    }
+  }
+
   function openDrawer(kind, title, bodyHtml, footerHtml, bannerHtml) {
     const layer = $('layer');
     if (!layer) return;
+    const existing = layer.querySelector('.drawer');
+    if (existing && state.drawerKind === kind) {
+      // Refresh in place without replacing .drawer so the slide animation never replays,
+      // and preserve outer/inner scroll positions and keyboard focus.
+      const prevScroll = existing.scrollTop;
+      const innerScrolls = captureInnerScrolls(existing);
+      const focusInfo = captureDrawerFocus(existing);
+      existing.classList.remove('drawer-enter');
+      existing.setAttribute('aria-label', title);
+      const heading = existing.querySelector('.top h3');
+      if (heading) heading.textContent = title;
+      const inside = existing.querySelector('.inside');
+      if (inside) inside.innerHTML = bodyHtml;
+      updateDrawerFooter(existing, footerHtml, bannerHtml);
+      existing.scrollTop = prevScroll;
+      restoreInnerScrolls(existing, innerScrolls);
+      restoreDrawerFocus(existing, focusInfo);
+      return;
+    }
     if (!layer.firstChild) state.openerEl = document.activeElement;
     state.drawerKind = kind;
     $('toast').textContent = '';
     $('base').inert = true;
     layer.innerHTML =
-      '<div class="drawer" role="dialog" aria-modal="true" aria-label="' + esc(title) + '">' +
+      '<div class="drawer drawer-enter" role="dialog" aria-modal="true" aria-label="' + esc(title) + '">' +
       '<div class="top spread"><h3>' + esc(title) + '</h3>' +
       '<button type="button" class="icon" title="Close" aria-label="Close" data-action="close-layer">' + icon('close', 16) + '</button></div>' +
       '<div class="inside">' + bodyHtml + '</div>' +
@@ -705,7 +865,7 @@
     state.gitlabDiscoverReqId += 1;
     state.gitlabTest = { loading: false, ok: null, message: '' };
     if (clearProjects) {
-      state.gitlabDiscovery = { loading: false, ok: null, message: '', projects: [], selected: {}, truncated: false, source: '' };
+      state.gitlabDiscovery = { loading: false, ok: null, message: '', applyOk: null, applyMessage: '', projects: [], selected: {}, truncated: false, source: '' };
     } else {
       state.gitlabDiscovery.loading = false;
     }
@@ -716,7 +876,7 @@
     state.githubDiscoverReqId += 1;
     state.githubTest = { loading: false, ok: null, message: '' };
     if (clearRepos) {
-      state.githubDiscovery = { loading: false, ok: null, message: '', repos: [], selected: {}, truncated: false, source: '' };
+      state.githubDiscovery = { loading: false, ok: null, message: '', applyOk: null, applyMessage: '', repos: [], selected: {}, truncated: false, source: '' };
     } else {
       state.githubDiscovery.loading = false;
     }
@@ -822,7 +982,7 @@
       listHtml =
         '<div class="gitlab-discovery" data-gitlab-discovery="true">' +
         '<div class="spread tiny" style="margin-bottom:6px;flex-wrap:wrap;gap:6px">' +
-        '<span><b>' + disc.projects.length + '</b> discovered · <b>' + selectedKeys.length + '</b> selected</span>' +
+        '<span><b>' + disc.projects.length + '</b> discovered · <b data-gitlab-selected-count="true">' + selectedKeys.length + '</b> selected</span>' +
         '<span class="line" style="gap:8px">' +
         '<button type="button" class="textbtn" data-action="gitlab-select-all">Select all</button>' +
         '<button type="button" class="textbtn" data-action="gitlab-clear-all">Clear selection</button>' +
@@ -840,8 +1000,14 @@
         }).join('') +
         '</div>' +
         '<div class="gitlab-actions" style="margin-top:8px">' +
-        '<button type="button" class="btn" data-action="gitlab-apply-projects">Apply selection to scope</button>' +
-        '</div></div>';
+        '<button type="button" class="btn" data-action="gitlab-apply-projects">' +
+        (selectedKeys.length > 0 ? 'Apply ' + selectedKeys.length + ' selected' : 'Apply selection') +
+        '</button>' +
+        '</div>' +
+        (disc.applyMessage
+          ? '<div class="hint-box ' + (disc.applyOk === false ? 'warn' : '') + '" data-gitlab-apply-status="' + (disc.applyOk ? 'ok' : 'error') + '" role="' + (disc.applyOk === false ? 'alert' : 'status') + '">' + esc(disc.applyMessage) + '</div>'
+          : '') +
+        '</div>';
     }
 
     return (
@@ -875,7 +1041,7 @@
       listHtml =
         '<div class="gitlab-discovery" data-github-discovery="true">' +
         '<div class="spread tiny" style="margin-bottom:6px;flex-wrap:wrap;gap:6px">' +
-        '<span><b>' + disc.repos.length + '</b> discovered · <b>' + selectedKeys.length + '</b> selected</span>' +
+        '<span><b>' + disc.repos.length + '</b> discovered · <b data-github-selected-count="true">' + selectedKeys.length + '</b> selected</span>' +
         '<span class="line" style="gap:8px">' +
         '<button type="button" class="textbtn" data-action="github-select-all">Select all</button>' +
         '<button type="button" class="textbtn" data-action="github-clear-all">Clear selection</button>' +
@@ -893,8 +1059,14 @@
         }).join('') +
         '</div>' +
         '<div class="gitlab-actions" style="margin-top:8px">' +
-        '<button type="button" class="btn" data-action="github-apply-repos">Apply selection to scope</button>' +
-        '</div></div>';
+        '<button type="button" class="btn" data-action="github-apply-repos">' +
+        (selectedKeys.length > 0 ? 'Apply ' + selectedKeys.length + ' selected' : 'Apply selection') +
+        '</button>' +
+        '</div>' +
+        (disc.applyMessage
+          ? '<div class="hint-box ' + (disc.applyOk === false ? 'warn' : '') + '" data-github-apply-status="' + (disc.applyOk ? 'ok' : 'error') + '" role="' + (disc.applyOk === false ? 'alert' : 'status') + '">' + esc(disc.applyMessage) + '</div>'
+          : '') +
+        '</div>';
     }
 
     return (
@@ -957,18 +1129,54 @@
     return html;
   }
 
+  function updateGitLabDiscoveryCount() {
+    const countEl = document.querySelector('[data-gitlab-selected-count="true"]');
+    if (!countEl) {
+      updateGitLabDiscoverySlot();
+      return;
+    }
+    const count = Object.keys(state.gitlabDiscovery.selected).filter((k) => state.gitlabDiscovery.selected[k]).length;
+    countEl.textContent = String(count);
+    const applyBtn = document.querySelector('[data-action="gitlab-apply-projects"]');
+    if (applyBtn) applyBtn.textContent = count > 0 ? 'Apply ' + count + ' selected' : 'Apply selection';
+  }
+
+  function updateGitHubDiscoveryCount() {
+    const countEl = document.querySelector('[data-github-selected-count="true"]');
+    if (!countEl) {
+      updateGitHubDiscoverySlot();
+      return;
+    }
+    const count = Object.keys(state.githubDiscovery.selected).filter((k) => state.githubDiscovery.selected[k]).length;
+    countEl.textContent = String(count);
+    const applyBtn = document.querySelector('[data-action="github-apply-repos"]');
+    if (applyBtn) applyBtn.textContent = count > 0 ? 'Apply ' + count + ' selected' : 'Apply selection';
+  }
+
   function updateGitLabDiscoverySlot() {
     if (state.drawerKind !== 'settings') return;
     const slot = document.querySelector('[data-gitlab-discovery-slot="true"]');
     if (!slot) return;
+    const prevList = slot.querySelector('.gitlab-project-list');
+    const prevScroll = prevList ? prevList.scrollTop : 0;
+    const focusInfo = captureDrawerFocus(slot);
     slot.innerHTML = renderGitLabDiscoveryHtml(state.settingsDraft || {});
+    const nextList = slot.querySelector('.gitlab-project-list');
+    if (nextList) nextList.scrollTop = prevScroll;
+    restoreDrawerFocus(slot, focusInfo);
   }
 
   function updateGitHubDiscoverySlot() {
     if (state.drawerKind !== 'settings') return;
     const slot = document.querySelector('[data-github-discovery-slot="true"]');
     if (!slot) return;
+    const prevList = slot.querySelector('.gitlab-project-list');
+    const prevScroll = prevList ? prevList.scrollTop : 0;
+    const focusInfo = captureDrawerFocus(slot);
     slot.innerHTML = renderGitHubDiscoveryHtml();
+    const nextList = slot.querySelector('.gitlab-project-list');
+    if (nextList) nextList.scrollTop = prevScroll;
+    restoreDrawerFocus(slot, focusInfo);
   }
 
   function renderProviderHeadActions(pId, h) {
@@ -1128,7 +1336,7 @@
       providerBlock('gitlab', 'GitLab', 'GitLab.com & self-managed',
         '<label class="field"><span>' + reqLabel('GitLab base URL', d.gitlabEnabled) + '</span><input type="url" placeholder="https://gitlab.com" data-setting="gitlabUrl"' + (d.gitlabEnabled ? ' aria-required="true"' : '') + ' value="' + esc(d.gitlabUrl) + '"></label>' +
         '<label class="field"><span>Project or group scope (optional)</span><input type="text" placeholder="group/api-project, my-group, group:parent/subgroup, 42" data-setting="gitlabProjects" value="' + esc(d.gitlabProjects) + '">' +
-        '<div class="tiny field-hint">Leave blank to poll all membership projects automatically (never public-only repos). Supports project paths, numeric IDs, bare group names, and <code>group:parent/subgroup</code> (comma-separated).</div>' +
+        '<div class="tiny field-hint">Leave blank to poll all membership projects automatically (never public-only repos). Supports project paths, numeric IDs, bare group names, and nested group paths (<code>group:</code> is optional for paths and still supported).</div>' +
         '</label>' +
         '<div data-gitlab-discovery-slot="true">' + renderGitLabDiscoveryHtml(d) + '</div>'
       ) +
@@ -1681,6 +1889,21 @@
       resetGitLabChecks(true);
       resetGitHubChecks(true);
       showSettingsDrawer();
+      if (state.snapshot && state.snapshot.secretStatus && state.snapshot.secretStatus.protection !== 'os-keyring') {
+        void (async () => {
+          try {
+            const fresh = await req('delivery.getState');
+            if (!fresh || !fresh.secretStatus) return;
+            const prevProt = state.snapshot && state.snapshot.secretStatus && state.snapshot.secretStatus.protection;
+            state.snapshot = fresh;
+            if (state.drawerKind === 'settings' && prevProt !== fresh.secretStatus.protection) {
+              showSettingsDrawer();
+            }
+          } catch {
+            // Keep existing snapshot; user can retry Save/Check
+          }
+        })();
+      }
       return;
     }
 
@@ -1844,11 +2067,19 @@
 
     if (action === 'save-settings') {
       if (!state.settingsDraft) return;
-      const res = await req('delivery.updateSettings', state.settingsDraft);
-      state.snapshot = res.snapshot;
-      if (!res.ok) {
-        state.settingsError = res.message || 'Settings are not valid.';
-        showSettingsDrawer();
+      let res;
+      try {
+        res = await req('delivery.updateSettings', state.settingsDraft);
+      } catch (err) {
+        state.settingsError = 'Failed to save settings: ' + safeErrText(err);
+        updateSettingsBanner();
+        toast(state.settingsError, 6000);
+        return;
+      }
+      if (res && res.snapshot) state.snapshot = res.snapshot;
+      if (!res || !res.ok) {
+        state.settingsError = (res && res.message) || 'Settings are not valid.';
+        updateSettingsBanner();
         toast(state.settingsError, 6000);
         return;
       }
@@ -1867,7 +2098,7 @@
       const token = (state.secretInputs[provider] || '').trim();
       if (!token) {
         state.secretFeedback[provider] = { ok: false, kind: 'error', message: 'Enter a token first.' };
-        showSettingsDrawer();
+        updateProviderStatusSlot(provider);
         toast('Enter a token first.');
         return;
       }
@@ -1881,7 +2112,18 @@
           payload.allowPrivateHttp = Boolean(state.settingsDraft.allowPrivateHttp);
         }
       }
-      const res = await req('delivery.saveSecret', payload);
+      let res;
+      try {
+        res = await req('delivery.saveSecret', payload);
+      } catch (err) {
+        const errMsg = 'Failed to save the token: ' + safeErrText(err);
+        state.secretFeedback[provider] = { ok: false, kind: 'error', message: errMsg };
+        state.settingsError = errMsg;
+        updateProviderStatusSlot(provider);
+        updateSettingsBanner();
+        toast(errMsg, 6000);
+        return;
+      }
       if (res && res.ok) {
         state.secretInputs[provider] = '';
         if (res.secretStatus && state.snapshot) {
@@ -1900,19 +2142,31 @@
         if (provider === 'gitlab') resetGitLabChecks(true);
         if (provider === 'github') resetGitHubChecks(true);
         toast(state.secretFeedback[provider].message, dirty ? 6000 : 3000);
+        showSettingsDrawer();
       } else {
         if (res && res.secretStatus && state.snapshot) state.snapshot.secretStatus = res.secretStatus;
         const errMsg = (res && res.message) || 'Failed to save the token.';
         state.secretFeedback[provider] = { ok: false, kind: 'error', message: errMsg };
+        updateProviderStatusSlot(provider);
         toast(errMsg, 6000);
       }
-      showSettingsDrawer();
       return;
     }
 
     if (action === 'delete-secret') {
       const provider = el.getAttribute('data-provider');
-      const res = await req('delivery.deleteSecret', { provider });
+      let res;
+      try {
+        res = await req('delivery.deleteSecret', { provider });
+      } catch (err) {
+        const errMsg = 'Failed to remove the token: ' + safeErrText(err);
+        state.secretFeedback[provider] = { ok: false, kind: 'error', message: errMsg };
+        state.settingsError = errMsg;
+        updateProviderStatusSlot(provider);
+        updateSettingsBanner();
+        toast(errMsg, 6000);
+        return;
+      }
       if (res && res.secretStatus && state.snapshot) {
         state.snapshot.secretStatus = res.secretStatus;
       } else if (res && res.ok && state.snapshot && state.snapshot.secretStatus && state.snapshot.secretStatus.configured) {
@@ -2012,15 +2266,20 @@
         .map((r) => r.fullName)
         .filter((full) => Boolean(state.githubDiscovery.selected[full]));
       if (chosen.length === 0) {
-        state.githubDiscovery.ok = false;
-        state.githubDiscovery.message = 'No repositories selected. Previous scope was kept so polling does not switch to all accessible repositories. Clear the scope field directly if you want automatic discovery.';
-        showSettingsDrawer();
+        state.githubDiscovery.applyOk = false;
+        state.githubDiscovery.applyMessage = 'No repositories selected. Previous scope was kept so polling does not switch to all accessible repositories. Clear the scope field directly if you want automatic discovery.';
+        updateGitHubDiscoverySlot();
+        toast(state.githubDiscovery.applyMessage, 5000);
         return;
       }
       state.settingsDraft.githubRepos = chosen.join(', ');
-      state.githubDiscovery.ok = true;
-      state.githubDiscovery.message = 'Applied ' + chosen.length + ' repository(ies) to the scope draft. Click Save settings to keep them.';
-      showSettingsDrawer();
+      const scopeInput = document.querySelector('[data-setting="githubRepos"]');
+      if (scopeInput) scopeInput.value = state.settingsDraft.githubRepos;
+      state.githubDiscovery.applyOk = true;
+      state.githubDiscovery.applyMessage = 'Applied ' + chosen.length + ' repository(ies). Click Save settings to keep them.';
+      updateGitHubDiscoverySlot();
+      updateProviderStatusSlot('github');
+      toast(state.githubDiscovery.applyMessage, 4000);
       return;
     }
 
@@ -2117,15 +2376,20 @@
         .filter((path) => Boolean(state.gitlabDiscovery.selected[path]));
       if (chosen.length === 0) {
         // Avoid accidentally switching scope to blank (all membership projects) on deselect.
-        state.gitlabDiscovery.ok = false;
-        state.gitlabDiscovery.message = 'No projects selected. Previous scope was kept so polling does not switch to all membership projects. Clear the scope field directly if you want all membership projects.';
-        showSettingsDrawer();
+        state.gitlabDiscovery.applyOk = false;
+        state.gitlabDiscovery.applyMessage = 'No projects selected. Previous scope was kept so polling does not switch to all membership projects. Clear the scope field directly if you want all membership projects.';
+        updateGitLabDiscoverySlot();
+        toast(state.gitlabDiscovery.applyMessage, 5000);
         return;
       }
       state.settingsDraft.gitlabProjects = chosen.join(', ');
-      state.gitlabDiscovery.ok = true;
-      state.gitlabDiscovery.message = 'Applied ' + chosen.length + ' project(s) to the scope draft. Click Save settings to keep them.';
-      showSettingsDrawer();
+      const scopeInput = document.querySelector('[data-setting="gitlabProjects"]');
+      if (scopeInput) scopeInput.value = state.settingsDraft.gitlabProjects;
+      state.gitlabDiscovery.applyOk = true;
+      state.gitlabDiscovery.applyMessage = 'Applied ' + chosen.length + ' project(s). Click Save settings to keep them.';
+      updateGitLabDiscoverySlot();
+      updateProviderStatusSlot('gitlab');
+      toast(state.gitlabDiscovery.applyMessage, 4000);
       return;
     }
 
@@ -2257,7 +2521,14 @@
       const target = e.target.closest('[data-action]');
       if (target) {
         if (target.disabled) return;
-        void handleAction(target);
+        void handleAction(target).catch((err) => {
+          const msg = safeErrText(err);
+          if (state.drawerKind === 'settings') {
+            state.settingsError = msg;
+            updateSettingsBanner();
+          }
+          toast(msg, 6000);
+        });
         return;
       }
       if (e.target === $('layer')) {
@@ -2313,13 +2584,13 @@
       const githubRepo = el.getAttribute && el.getAttribute('data-github-repo');
       if (githubRepo && el.type === 'checkbox') {
         state.githubDiscovery.selected[githubRepo] = el.checked;
-        showSettingsDrawer();
+        updateGitHubDiscoveryCount();
         return;
       }
       const gitlabProject = el.getAttribute && el.getAttribute('data-gitlab-project');
       if (gitlabProject && el.type === 'checkbox') {
         state.gitlabDiscovery.selected[gitlabProject] = el.checked;
-        showSettingsDrawer();
+        updateGitLabDiscoveryCount();
         return;
       }
       const settingKey = el.getAttribute && el.getAttribute('data-setting');

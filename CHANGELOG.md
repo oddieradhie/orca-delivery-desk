@@ -3,6 +3,23 @@
 All notable changes to **Delivery Desk** are recorded in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.2.3] - 2026-12-25
+
+### Fixed
+- **Strict JSON-safe worker boundary**: all `orca.panels.handle` answers, `orca.panels.post` payloads, and `storage.set`/`settings.set` writes pass through `toJsonSafe` so `undefined` object properties and non-finite numbers never cause Orca's Zod `z.json()` validator to reject panel responses (`answered with a non-JSON value`).
+- **Mock host strictness**: `tests/helpers/mockWorker.ts` now rejects non-JSON panel answers, posts, storage writes, and settings writes using Orca's exact error message.
+- **Visible panel errors**: rejected requests from any action (including **Save settings**, **Save token**, and **Delete token**) now show a clear error message inside the Settings drawer and toast while keeping the draft and typed token intact, with typed tokens redacted from error text and no unhandled rejections.
+- **OS keyring recovery without restart**: reopening **Settings**, `delivery.getState`, `runPoll`, and `delivery.pollProvider` now re-check `secrets.protection` when unavailable, unlocking **Save token** as soon as the keyring returns while still refusing secret writes while unavailable.
+- **Settings and layout fixes**:
+  - A user who never saved a token and hits a keyring error on first start sees the keyring error only while the keyring actually throws, and shows `"token is not saved"` once a working keyring returns `null` with no prior token evidence.
+  - Added `overflow: hidden` to `.page` in `src/panel/styles.css` so rows cannot overlap the footer above 614 px width.
+  - Reused the open `.drawer` DOM node on in-place refreshes (`openDrawer`) so the slide animation plays only when a drawer first opens, preserving outer scroll, inner discovery list scroll, keyboard focus, and typed values. Ticking GitLab project or GitHub repo checkboxes updates only the count and Apply button label in place without replacing the drawer.
+  - **Apply selection** for GitLab and GitHub now labels the button with the selected count (`Apply N selected`), shows the applied/no-selection message immediately beside the Apply button, updates the scope field in place without losing scroll or focus, and `delivery.updateSettings` no longer silently swallows refused `orca.settings.set` calls (returning a clear error naming the setting and suggesting `group:<path>` when `gitlabProjects` exceeds Orca's 10,000-character limit).
+- **Automatic GitLab path-to-group fallback**: unprefixed path entries (such as `parent/subgroup`) are looked up as a project first and fall back to a group lookup strictly on HTTP 404 (never for numeric IDs, explicit `group:` entries, or 401/403/429/5xx/timeouts). Resolved types are cached and cleared on URL, token, or scope changes (re-resolved if the cached type later returns 404), and implicit and explicit forms share the same baseline scope key. `group:` remains optional for paths and is still supported.
+
+### Changed
+- Bumped version to **0.2.3** in `orca-plugin.json`, `package.json`, `src/protocol.ts`, `src/panel/index.html`, `src/panel/app.js`, and `README.md`.
+
 ## [0.2.2] - 2026-12-25
 
 ### Added

@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "delivery-desk",
   "name": "Delivery Desk",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Read-only monitoring inbox for Kerjan tickets, Jira Cloud, Linear, GitHub, GitLab merge requests, and Jenkins builds, with automatic correlation and manual sending to Orca.",
   "author": {
     "name": "oddieradhie"
@@ -73,7 +73,7 @@
         "text": "0",
         "icon": "bell",
         "tone": "neutral",
-        "tooltip": "Delivery Desk v0.2.2: no unread activity",
+        "tooltip": "Delivery Desk v0.2.3: no unread activity",
         "command": "delivery-desk.refresh"
       }
     ],
@@ -180,7 +180,7 @@
       {
         "key": "gitlabProjects",
         "title": "GitLab project or group scope (optional)",
-        "description": "Optional comma-separated list of project paths, numeric IDs, bare group names, or group:parent/subgroup. Leave blank to poll all membership projects (never public-only repos).",
+        "description": "Optional comma-separated list of project paths, numeric IDs, bare group names, or nested group paths (group: is optional for paths and still supported). Leave blank to poll all membership projects (never public-only repos).",
         "type": "string",
         "default": "",
         "placeholder": "group/api-project, my-group, group:parent/subgroup, 42"

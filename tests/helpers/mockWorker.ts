@@ -12,6 +12,40 @@ function tooLargeError(method: string, detail: string): Error {
   return Object.assign(new Error(`${method} refused: ${detail}`), { code: 'too_large' })
 }
 
+// Mirrors Orca's Zod v4 z.json() validation: rejects undefined object properties,
+// non-finite numbers, sparse/undefined array items, functions, symbols, bigints,
+// non-plain objects (Date, Map, Set, class instances, etc.), and cycles.
+function findNonJsonPath(value: unknown, path = '$', seen = new WeakSet<object>()): string | null {
+  if (value === null) return null
+  const t = typeof value
+  if (t === 'boolean' || t === 'string') return null
+  if (t === 'number') return Number.isFinite(value) ? null : `${path} (non-finite number)`
+  if (t !== 'object') return `${path} (${t})`
+  if (seen.has(value as object)) return `${path} (circular reference)`
+  seen.add(value as object)
+  try {
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i += 1) {
+        if (!(i in value)) return `${path}[${i}] (hole)`
+        const bad = findNonJsonPath(value[i], `${path}[${i}]`, seen)
+        if (bad) return bad
+      }
+      return null
+    }
+    const proto = Object.getPrototypeOf(value)
+    if (proto !== Object.prototype && proto !== null) {
+      return `${path} (non-plain object)`
+    }
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      const bad = findNonJsonPath(v, `${path}.${k}`, seen)
+      if (bad) return bad
+    }
+    return null
+  } finally {
+    seen.delete(value as object)
+  }
+}
+
 export interface HostCallRecord {
   method: string
   params: unknown
@@ -108,6 +142,11 @@ export async function mountTestWorker(
       if (method === 'agent.launch') return { terminalId: 'term-mock-1' }
       if (method === 'storage.get') return { value: store.storage[String(p.key)] ?? null }
       if (method === 'storage.set') {
+        const badJson = findNonJsonPath(p.value)
+        if (badJson) {
+          refusals.push({ method: 'storage.set', code: 'non_json' })
+          throw Object.assign(new Error(`storage.set refused: non-JSON value at ${badJson}`), { code: 'invalid_input' })
+        }
         const serializedBytes = measureJsonBytes(p.value)
         if (serializedBytes > STORAGE_HOST_MAX_BYTES) {
           refusals.push({ method: 'storage.set', code: 'too_large' })
@@ -124,6 +163,15 @@ export async function mountTestWorker(
       if (method === 'storage.keys') return { keys: Object.keys(store.storage) }
       if (method === 'settings.get') return { settings: { ...store.settings } }
       if (method === 'settings.set') {
+        const badJson = findNonJsonPath(p.value)
+        if (badJson) {
+          refusals.push({ method: 'settings.set', code: 'non_json' })
+          throw Object.assign(new Error(`settings.set refused: non-JSON value at ${badJson}`), { code: 'invalid_input' })
+        }
+        if (typeof p.value === 'string' && p.value.length > 10_000) {
+          refusals.push({ method: 'settings.set', code: 'invalid_input' })
+          throw Object.assign(new Error(`${String(p.key)} must be at most 10000 characters`), { code: 'invalid_input' })
+        }
         store.settings[String(p.key)] = p.value
         for (const fn of settingsListeners) fn({ key: String(p.key) })
         return { ok: true }
@@ -170,16 +218,23 @@ export async function mountTestWorker(
         return { dispose: () => { handlers.delete(name) } }
       },
       post: (event: string, payload: unknown) => {
-        const postBytes = measurePanelPostBytes(event, payload, PANEL_POST_HOST_MAX_BYTES)
+        const normalized = payload ?? null
+        const badJson = findNonJsonPath(normalized)
+        if (badJson) {
+          refusals.push({ method: 'panels.post', code: 'non_json' })
+          logs.push(`orca.panels.post("${event}") dropped: non-JSON value at ${badJson}`)
+          return
+        }
+        const postBytes = measurePanelPostBytes(event, normalized, PANEL_POST_HOST_MAX_BYTES)
         if (postBytes > PANEL_POST_HOST_MAX_BYTES) {
           refusals.push({ method: 'panels.post', code: 'too_large' })
           return
         }
-        if (countJsonObjects({ event, payload }, PANEL_HOST_MAX_OBJECTS) > PANEL_HOST_MAX_OBJECTS) {
+        if (countJsonObjects({ event, payload: normalized }, PANEL_HOST_MAX_OBJECTS) > PANEL_HOST_MAX_OBJECTS) {
           refusals.push({ method: 'panels.post', code: 'too_large' })
           return
         }
-        posts.push({ event, payload: structuredClone(payload) })
+        posts.push({ event, payload: structuredClone(normalized) })
       }
     },
     storage: {
@@ -230,16 +285,22 @@ export async function mountTestWorker(
         panel: { id: 'inbox' },
         signal: options?.signal ?? new AbortController().signal
       })) as T
-      const resultBytes = measureStructuredCloneBytes(result, PANEL_RESULT_HOST_MAX_BYTES)
+      const normalized = result ?? null
+      const resultBytes = measureStructuredCloneBytes(normalized, PANEL_RESULT_HOST_MAX_BYTES)
       if (resultBytes > PANEL_RESULT_HOST_MAX_BYTES) {
         refusals.push({ method: 'request', code: 'too_large' })
         throw tooLargeError('plugin.request', `answer is ${resultBytes} bytes > ${PANEL_RESULT_HOST_MAX_BYTES}`)
       }
-      if (countJsonObjects(result, PANEL_HOST_MAX_OBJECTS) > PANEL_HOST_MAX_OBJECTS) {
+      if (countJsonObjects(normalized, PANEL_HOST_MAX_OBJECTS) > PANEL_HOST_MAX_OBJECTS) {
         refusals.push({ method: 'request', code: 'too_large' })
         throw tooLargeError('plugin.request', `answer has more than ${PANEL_HOST_MAX_OBJECTS} objects`)
       }
-      return result
+      const badJson = findNonJsonPath(normalized)
+      if (badJson) {
+        refusals.push({ method: 'request', code: 'non_json' })
+        throw Object.assign(new Error(`${name} answered with a non-JSON value`), { code: 'action_failed' })
+      }
+      return normalized as T
     },
     command: async <T = unknown>(id: string, args?: unknown): Promise<T> => {
       const fn = commands.get(id)

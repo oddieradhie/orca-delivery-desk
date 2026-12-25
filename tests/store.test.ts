@@ -16,6 +16,7 @@ import {
   measureJsonBytes,
   measurePanelPostBytes,
   measureStructuredCloneBytes,
+  toJsonSafe,
   trimForPersistence
 } from '../src/core/store'
 
@@ -180,8 +181,8 @@ describe('storage and panel payload bounds', () => {
   test('boundSnapshotForResult stays under 1 MiB and object cap including links/notifications', () => {
     const state = makeHugeState()
     const snapshot: AppSnapshot = {
-      version: '0.2.2',
-      versionLabel: 'v0.2.2',
+      version: '0.2.3',
+      versionLabel: 'v0.2.3',
       brand: 'Delivery Desk',
       mode: 'live',
       revision: 1,
@@ -275,5 +276,25 @@ describe('storage and panel payload bounds', () => {
     assert.ok(measureStructuredCloneBytes(boundedChats) <= PANEL_RESULT_MAX_BYTES)
     assert.ok(measureStructuredCloneBytes(boundedChats) <= 1024 * 1024)
     assert.ok(countJsonObjects(boundedChats) <= PANEL_MAX_OBJECTS)
+  })
+
+  test('toJsonSafe omits undefined properties and normalizes non-JSON values', () => {
+    const circ: Record<string, unknown> = { ok: true, undef: undefined, badNum: Number.NaN, inf: Number.POSITIVE_INFINITY }
+    circ.self = circ
+    const out = toJsonSafe({
+      root: circ,
+      arr: [1, undefined, Number.NaN, new Date('2026-12-25T00:00:00.000Z'), new Map([['a', 1]])],
+      fn: () => 'x',
+      nested: { keep: 'yes', drop: undefined }
+    }) as Record<string, unknown>
+    const root = out.root as Record<string, unknown>
+    assert.equal('undef' in root, false)
+    assert.equal(root.badNum, null)
+    assert.equal(root.inf, null)
+    assert.equal(root.self, null)
+    assert.equal('fn' in out, false)
+    assert.deepEqual(out.nested, { keep: 'yes' })
+    assert.deepEqual(out.arr, [1, null, null, '2026-12-25T00:00:00.000Z', null])
+    assert.equal(toJsonSafe(undefined), null)
   })
 })

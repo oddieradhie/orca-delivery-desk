@@ -68,6 +68,45 @@ export function measureJsonBytes(value: unknown): number {
   return serialized === undefined ? 0 : ENCODER.encode(serialized).byteLength
 }
 
+// Convert any value into a strict JSON value (matching Zod z.json()):
+// - omits object properties whose value is undefined, function, or symbol
+// - turns undefined, non-finite numbers, invalid Dates, non-plain objects, and cycles into null
+// - converts valid Dates to ISO strings
+export function toJsonSafe<T>(value: T): T {
+  const convert = (cur: unknown, seen: WeakSet<object>): unknown => {
+    if (cur === null || cur === undefined) return null
+    const t = typeof cur
+    if (t === 'boolean' || t === 'string') return cur
+    if (t === 'number') return Number.isFinite(cur) ? cur : null
+    if (t !== 'object') return null
+    if (cur instanceof Date) return Number.isNaN(cur.getTime()) ? null : cur.toISOString()
+    if (seen.has(cur as object)) return null
+    seen.add(cur as object)
+    try {
+      if (Array.isArray(cur)) {
+        const out = new Array(cur.length)
+        for (let i = 0; i < cur.length; i += 1) {
+          out[i] = convert(cur[i], seen)
+        }
+        return out
+      }
+      const proto = Object.getPrototypeOf(cur)
+      if (proto !== Object.prototype && proto !== null) {
+        return null
+      }
+      const out: Record<string, unknown> = {}
+      for (const [k, v] of Object.entries(cur as Record<string, unknown>)) {
+        if (v === undefined || typeof v === 'function' || typeof v === 'symbol') continue
+        out[k] = convert(v, seen)
+      }
+      return out
+    } finally {
+      seen.delete(cur as object)
+    }
+  }
+  return convert(value, new WeakSet<object>()) as T
+}
+
 export function countJsonObjects(value: unknown, maxObjects = Number.MAX_SAFE_INTEGER): number {
   let count = 0
   const stack: unknown[] = [value]

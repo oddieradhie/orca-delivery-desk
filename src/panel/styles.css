@@ -191,6 +191,7 @@ html.light #app .demo {
   grid-template-columns: minmax(252px, 38%) minmax(0, 1fr);
   flex: 1;
   min-height: 0;
+  overflow: hidden;
 }
 aside {
   border-right: 1px solid var(--line);
@@ -549,6 +550,8 @@ html.light #app .btn:hover, html.light #app .search .icon:hover { background: #d
   box-shadow: -16px 0 50px #0004;
   display: flex;
   flex-direction: column;
+}
+.drawer.drawer-enter {
   animation: slide 0.16s ease-out;
 }
 .drawer h3 { font-size: 16px; letter-spacing: -0.35px; }

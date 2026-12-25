@@ -70,12 +70,12 @@ describe('worker integration', () => {
     await second.deactivate()
   })
 
-  test('enforces version v0.2.2, live/demo isolation, and statusBar updates', async () => {
+  test('enforces version v0.2.3, live/demo isolation, and statusBar updates', async () => {
     const worker = await mountTestWorker(workerModule, { secretProtection: 'os-keyring' })
 
     const liveSnap = await worker.request<AppSnapshot>('delivery.getState')
-    assert.equal(liveSnap.version, '0.2.2')
-    assert.equal(liveSnap.versionLabel, 'v0.2.2')
+    assert.equal(liveSnap.version, '0.2.3')
+    assert.equal(liveSnap.versionLabel, 'v0.2.3')
     assert.equal(liveSnap.mode, 'live')
     assert.equal(liveSnap.events.length, 0)
 
@@ -149,7 +149,7 @@ describe('worker integration', () => {
     assert.ok(toggleOut.includes('paused'))
 
     const statusOut = await worker.command<string>('delivery-desk.status')
-    assert.ok(statusOut.includes('v0.2.2'))
+    assert.ok(statusOut.includes('v0.2.3'))
 
     assert.deepEqual(worker.refusals, [])
     await worker.deactivate()
@@ -2071,7 +2071,7 @@ describe('worker integration', () => {
     try {
       const c1 = await first.request<AppSnapshot>('delivery.pollNow')
       assert.equal(c1.providers.gitlab.state, 'ok')
-      assert.match(c1.providers.gitlab.notice ?? '', /team\/backend.*group:team\/backend/)
+      assert.match(c1.providers.gitlab.notice ?? '', /No GitLab project or group "team\/backend" was found/)
       assert.equal(c1.events.some((e) => e.repo === 'good/app' && e.mrIid === 10 && e.unread), false, 'initial baseline is read')
 
       // New MR on healthy good/app while team/backend is still 404 MUST notify!
@@ -3227,5 +3227,223 @@ describe('worker integration', () => {
     } finally {
       globalThis.fetch = origFetch
     }
+  })
+
+  test('all six providers return strict JSON-safe panel answers with optional fields omitted', async () => {
+    const origFetch = globalThis.fetch
+    const nowIso = new Date().toISOString()
+    globalThis.fetch = (async (url, init) => {
+      const u = String(url)
+      if (u.includes('kerjan.example.invalid')) {
+        const body = init?.body ? JSON.parse(String(init.body)) : null
+        if (body?.method === 'initialize') {
+          return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26', capabilities: {}, serverInfo: { name: 'k', version: '1' } } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        if (body?.method === 'tools/list') {
+          return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { tools: [{ name: 'list_tickets', inputSchema: { type: 'object', properties: {} } }] } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        if (body?.method === 'tools/call') {
+          // Optional url/repo/description omitted -> produces undefined fields inside raw objects before boundary.
+          return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { content: [{ type: 'text', text: JSON.stringify({ tickets: [{ key: 'DEMO-1', title: 'Minimal', status: 'To Do', updated_at: nowIso }] }) }] } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        return new Response('', { status: 202 })
+      }
+      if (u.includes('gitlab.example.invalid')) {
+        if (u.includes('/approvals')) return new Response('{}', { status: 200 })
+        if (u.includes('/notes')) return new Response('[]', { status: 200 })
+        return new Response(JSON.stringify([{ id: 1, iid: 1, title: 'MR', state: 'opened', target_branch: 'main' }]), { status: 200 })
+      }
+      if (u.includes('jenkins.example.invalid')) {
+        return new Response(JSON.stringify({ name: 'job-a', lastBuild: { number: 7, result: 'SUCCESS', timestamp: Date.now() } }), { status: 200 })
+      }
+      if (u.includes('site.atlassian.net')) {
+        if (u.includes('/myself')) return new Response(JSON.stringify({ accountId: 'acc-1' }), { status: 200 })
+        return new Response(JSON.stringify({ issues: [{ key: 'SYN-1', fields: { summary: 'Jira minimal', status: { name: 'To Do' }, updated: nowIso } }] }), { status: 200 })
+      }
+      if (u.includes('api.linear.app')) {
+        return new Response(JSON.stringify({ data: { issues: { nodes: [{ id: 'l1', identifier: 'ENG-1', title: 'Linear minimal', state: { name: 'Todo' }, updatedAt: nowIso }], pageInfo: { hasNextPage: false, endCursor: null } } } }), { status: 200 })
+      }
+      if (u.includes('api.github.com')) {
+        if (u.includes('/issues')) {
+          return new Response(JSON.stringify([{ id: 1, number: 1, title: 'GH minimal', state: 'open', updated_at: nowIso }]), { status: 200 })
+        }
+        return new Response('[]', { status: 200 })
+      }
+      return new Response('[]', { status: 200 })
+    }) as typeof fetch
+
+    const worker = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: {
+        demoMode: false,
+        kerjanEnabled: true, kerjanUrl: 'https://kerjan.example.invalid/mcp',
+        gitlabEnabled: true, gitlabUrl: 'https://gitlab.example.invalid', gitlabProjects: 'team/app',
+        jenkinsEnabled: true, jenkinsUrl: 'https://jenkins.example.invalid', jenkinsJobs: 'job-a',
+        jiraEnabled: true, jiraUrl: 'https://site.atlassian.net', jiraEmail: 'r@example.invalid', jiraProjects: 'SYN',
+        linearEnabled: true, linearTeams: 'ENG',
+        githubEnabled: true, githubRepos: 'example/app', githubIssuesEnabled: true
+      },
+      secrets: {
+        'kerjan.token': 'k-tok', 'gitlab.token': 'g-tok', 'jenkins.token': 'j-tok',
+        'jira.token': 'jr-tok', 'linear.token': 'l-tok', 'github.token': 'gh-tok'
+      }
+    })
+    try {
+      for (const p of PROVIDER_IDS) {
+        const res = await worker.request<{ ok: boolean; snapshot: AppSnapshot }>('delivery.pollProvider', { provider: p })
+        assert.equal(res.ok, true, `${p} pollProvider must return JSON-safe ok result`)
+        const snap = await worker.request<AppSnapshot>('delivery.getState')
+        assert.equal(snap.providers[p].state, 'ok', `${p} state ok after strict JSON check`)
+      }
+      const upd = await worker.request<SettingsUpdateResult>('delivery.updateSettings', { pollIntervalSec: 180 })
+      assert.equal(upd.ok, true)
+      assert.equal(worker.data().settings.pollIntervalSec, 180)
+      assert.equal(worker.refusals.some((r) => r.code === 'non_json'), false, 'zero non-JSON refusals across all answers/posts/storage')
+    } finally {
+      await worker.deactivate()
+      globalThis.fetch = origFetch
+    }
+  })
+
+  test('updateSettings fails visibly when orca.settings.set refuses a long gitlabProjects string', async () => {
+    const worker = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: {
+        demoMode: false,
+        gitlabEnabled: true,
+        gitlabUrl: 'https://gitlab.example.invalid',
+        gitlabProjects: 'team/original'
+      },
+      secrets: { 'gitlab.token': 'gl-tok' }
+    })
+    try {
+      const longScope = Array.from({ length: 450 }, (_, i) => `group-name/project-service-${i}`).join(', ')
+      assert.ok(longScope.length > 10_000)
+      const res = await worker.request<SettingsUpdateResult>('delivery.updateSettings', { gitlabProjects: longScope })
+      assert.equal(res.ok, false)
+      assert.match(res.message ?? '', /gitlabProjects/)
+      assert.match(res.message ?? '', /group:/)
+      assert.equal(res.snapshot.settings.gitlabProjects, 'team/original', 'refused setting must not mutate in-memory settings')
+      assert.equal(worker.data().settings.gitlabProjects, 'team/original')
+    } finally {
+      await worker.deactivate()
+    }
+  })
+
+  test('keyring protection recovers without restart and legacy user with no saved token clears keyring error on null', async () => {
+    let prot: 'os-keyring' | 'unavailable' = 'unavailable'
+    let throwOnRead = true
+    const w = await mountTestWorker(workerModule, {
+      secretProtection: 'unavailable',
+      settings: {
+        demoMode: false,
+        gitlabEnabled: true,
+        gitlabUrl: 'https://gitlab.example.invalid',
+        gitlabProjects: 'team/app'
+      },
+      storage: {
+        [LIVE_STORAGE_KEY]: {
+          ...createEmptyModeState(),
+          baselineDone: []
+        }
+      },
+      getSecret: async () => {
+        if (throwOnRead) throw new Error('keyring locked')
+        return null
+      }
+    })
+    // Intercept secrets.protection on the mock host? Use a custom host option by mounting a clean helper worker below:
+    await w.deactivate()
+
+    // Direct test of protection flip + legacy no-token error clearing:
+    const listeners: Array<() => void> = []
+    let secretProt: 'os-keyring' | 'unavailable' = 'unavailable'
+    let readThrows = true
+    const savedStorage: Record<string, unknown> = {
+      [LIVE_STORAGE_KEY]: (() => {
+        const s = createEmptyModeState()
+        delete (s as { secretBindings?: unknown }).secretBindings
+        delete (s as { secretKnown?: unknown }).secretKnown
+        return s
+      })()
+    }
+    const savedSecrets: Record<string, string> = {}
+    const handlers = new Map<string, (input: unknown, ctx: unknown) => unknown>()
+    await workerModule.default({
+      api: { major: 1, minor: 10 },
+      host: {
+        has: () => true,
+        call: async (method: string, params?: unknown) => {
+          const p = (params ?? {}) as Record<string, unknown>
+          if (method === 'secrets.protection') return { status: secretProt }
+          if (method === 'secrets.get') {
+            if (readThrows) throw new Error('keyring locked')
+            return { value: savedSecrets[String(p.key)] ?? null }
+          }
+          if (method === 'secrets.set') {
+            if (secretProt !== 'os-keyring') throw new Error('unavailable')
+            savedSecrets[String(p.key)] = String(p.value)
+            return { ok: true }
+          }
+          if (method === 'storage.get') return { value: savedStorage[String(p.key)] ?? null }
+          if (method === 'storage.set') { savedStorage[String(p.key)] = p.value; return { ok: true } }
+          if (method === 'settings.get') return { settings: { demoMode: false, gitlabEnabled: true, gitlabUrl: 'https://gitlab.example.invalid', gitlabProjects: 'team/app' } }
+          if (method === 'settings.set') return { ok: true }
+          return { ok: true }
+        }
+      },
+      grantedCapabilities: ['storage:own', 'secrets:own', 'settings:own', 'workspace:read', 'agent:launch', 'notifications:show'],
+      log: () => {},
+      commands: { register: () => ({ dispose: () => {} }) },
+      events: { on: () => ({ dispose: () => {} }) },
+      hooks: { on: () => ({ dispose: () => {} }) },
+      panels: {
+        handle: (name: string, fn: (input: unknown, ctx: unknown) => unknown) => { handlers.set(name, fn); return { dispose: () => {} } },
+        post: () => {}
+      },
+      storage: {
+        get: async (k: string) => savedStorage[k] ?? null,
+        set: async (k: string, v: unknown) => { savedStorage[k] = v },
+        delete: async (k: string) => { delete savedStorage[k] },
+        keys: async () => Object.keys(savedStorage),
+        onDidChange: () => ({ dispose: () => {} })
+      },
+      settings: {
+        get: async () => ({ demoMode: false, gitlabEnabled: true, gitlabUrl: 'https://gitlab.example.invalid', gitlabProjects: 'team/app' }),
+        set: async () => {},
+        onDidChange: (fn: () => void) => { listeners.push(fn); return { dispose: () => {} } }
+      },
+      secrets: {
+        get: async (k: string) => { if (readThrows) throw new Error('keyring locked'); return savedSecrets[k] ?? null },
+        set: async (k: string, v: string) => { if (secretProt !== 'os-keyring') throw new Error('unavailable'); savedSecrets[k] = v },
+        delete: async (k: string) => { delete savedSecrets[k] }
+      }
+    } as unknown as Parameters<typeof workerModule.default>[0])
+
+    try {
+      const getState = () => handlers.get('delivery.getState')!(undefined, { panel: { id: 'inbox' }, signal: new AbortController().signal }) as Promise<AppSnapshot>
+      const saveSecret = (token: string) => handlers.get('delivery.saveSecret')!({ provider: 'gitlab', token }, { panel: { id: 'inbox' }, signal: new AbortController().signal }) as Promise<SecretSaveResult>
+
+      // Initially unavailable + keyring read throws -> keyring error shown, saveSecret refused.
+      const s0 = await getState()
+      assert.equal(s0.secretStatus.protection, 'unavailable')
+      assert.equal(s0.providers.gitlab.lastError, 'The OS keyring could not be read. Retrying automatically.')
+      const refused = await saveSecret('should-not-save')
+      assert.equal(refused.ok, false)
+
+      // Keyring returns (protection ok, get returns null for user who NEVER saved a token):
+      // getState recovers protection AND clears fake keyring error to "not saved"!
+      secretProt = 'os-keyring'
+      readThrows = false
+      const s1 = await getState()
+      assert.equal(s1.secretStatus.protection, 'os-keyring')
+      assert.match(s1.providers.gitlab.lastError ?? '', /token is not saved/i)
+      const okSave = await saveSecret('gl-recovered')
+      assert.equal(okSave.ok, true)
+    } finally {
+      if (workerModule.deactivate) await workerModule.deactivate()
+    }
+    void prot
+    void throwOnRead
   })
 })
