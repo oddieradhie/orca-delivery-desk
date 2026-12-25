@@ -59,6 +59,8 @@ export interface PersistedModeState {
   tickets: TicketRecord[]
   links: Record<string, TicketOrcaLink[]>
   secretBindings?: Partial<Record<ProviderId, string>>
+  pendingLegacyBindings?: Partial<Record<ProviderId, string>>
+  secretKnown?: ProviderId[]
 }
 
 export function measureJsonBytes(value: unknown): number {
@@ -257,6 +259,20 @@ export function normalizeLoadedState(raw: unknown): PersistedModeState {
     }
   }
 
+  const pendingLegacyBindings: Partial<Record<ProviderId, string>> = {}
+  if (obj.pendingLegacyBindings && typeof obj.pendingLegacyBindings === 'object') {
+    for (const p of PROVIDER_IDS) {
+      const val = (obj.pendingLegacyBindings as Record<string, unknown>)[p]
+      if (typeof val === 'string' && val.trim()) {
+        pendingLegacyBindings[p] = val.trim().slice(0, 300)
+      }
+    }
+  }
+
+  const secretKnown = Array.isArray(obj.secretKnown)
+    ? Array.from(new Set(obj.secretKnown.filter((x): x is ProviderId => (PROVIDER_IDS as readonly string[]).includes(x))))
+    : undefined
+
   return {
     version: 1,
     ...(typeof obj.datasetVersion === 'number' ? { datasetVersion: obj.datasetVersion } : {}),
@@ -272,7 +288,9 @@ export function normalizeLoadedState(raw: unknown): PersistedModeState {
     events,
     tickets,
     links,
-    ...(secretBindings !== undefined ? { secretBindings } : {})
+    ...(secretBindings !== undefined ? { secretBindings } : {}),
+    ...(Object.keys(pendingLegacyBindings).length > 0 ? { pendingLegacyBindings } : {}),
+    ...(secretKnown !== undefined ? { secretKnown } : {})
   }
 }
 
@@ -398,6 +416,12 @@ export function trimForPersistence(state: PersistedModeState, maxBytes = STORAGE
     links,
     ...(state.secretBindings !== undefined
       ? { secretBindings: { ...state.secretBindings } }
+      : {}),
+    ...(state.pendingLegacyBindings && Object.keys(state.pendingLegacyBindings).length > 0
+      ? { pendingLegacyBindings: { ...state.pendingLegacyBindings } }
+      : {}),
+    ...(state.secretKnown !== undefined
+      ? { secretKnown: Array.from(new Set(state.secretKnown)) }
       : {})
   })
   const fits = (candidate: PersistedModeState) => measureJsonBytes(candidate) <= maxBytes

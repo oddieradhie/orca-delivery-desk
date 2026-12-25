@@ -172,6 +172,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   const githubCache = new GitHubRepoCache()
   const KEYRING_READ_ERROR = 'The OS keyring could not be read. Retrying automatically.'
   const secretCache = Object.fromEntries(PROVIDER_IDS.map((p) => [p, null])) as Record<ProviderId, string | null>
+  const secretGen = Object.fromEntries(PROVIDER_IDS.map((p) => [p, 0])) as Record<ProviderId, number>
   const secretReadState = Object.fromEntries(
     PROVIDER_IDS.map((p) => [p, 'missing'])
   ) as Record<ProviderId, 'loaded' | 'missing' | 'error'>
@@ -195,6 +196,33 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }
 
+  const promotePendingLegacyBindings = (): boolean => {
+    const pending = liveState.pendingLegacyBindings
+    if (!pending) return false
+    let changed = false
+    for (const p of PROVIDER_IDS) {
+      const url = pending[p]
+      if (!url || !secretCache[p] || secretReadState[p] !== 'loaded') continue
+      liveState.secretBindings = liveState.secretBindings ?? {}
+      if (!liveState.secretBindings[p]) {
+        liveState.secretBindings[p] = url
+      }
+      delete pending[p]
+      changed = true
+    }
+    if (Object.keys(pending).length === 0) {
+      delete liveState.pendingLegacyBindings
+    }
+    return changed
+  }
+
+  const markSecretKnown = (p: ProviderId): boolean => {
+    if (!liveState.secretKnown) return false
+    if (liveState.secretKnown.includes(p)) return false
+    liveState.secretKnown = [...liveState.secretKnown, p]
+    return true
+  }
+
   const refreshSecrets = async (targetProviders: readonly ProviderId[] = PROVIDER_IDS): Promise<boolean> => {
     try {
       if (orca.host.has('secrets.protection')) {
@@ -210,8 +238,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     let recovered = false
     for (const p of targetProviders) {
       const hadToken = Boolean(secretCache[p])
+      const startGen = secretGen[p]
       try {
         const val = await orca.secrets.get(SECRET_KEYS[p])
+        if (secretGen[p] !== startGen) continue
         if (typeof val === 'string' && val.trim()) {
           secretCache[p] = val.trim()
           secretReadState[p] = 'loaded'
@@ -221,6 +251,7 @@ export default function activate(orca: OrcaWorkerApi): void {
           secretReadState[p] = 'missing'
         }
       } catch {
+        if (secretGen[p] !== startGen) continue
         secretCache[p] = null
         secretReadState[p] = 'error'
       }
@@ -232,8 +263,19 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (secretCache[p]) return false
     if (secretReadState[p] === 'error') return true
     if (liveState.secretBindings?.[p]) return true
-    const h = liveState.providerHealth[p]
-    return h.lastSuccessAt !== null || liveState.baselineDone.includes(p)
+    if (liveState.pendingLegacyBindings?.[p]) return true
+    return Boolean(liveState.secretKnown?.includes(p))
+  }
+
+  const reconcileRecoveredSecrets = async (targetProviders: readonly ProviderId[]): Promise<void> => {
+    let stateChanged = promotePendingLegacyBindings()
+    for (const p of targetProviders) {
+      if (secretCache[p] && markSecretKnown(p)) stateChanged = true
+    }
+    if (stateChanged) {
+      await persistModeState('live')
+    }
+    syncProviderHealth()
   }
 
   const retryUnreadSecrets = async (targetProviders: readonly ProviderId[]): Promise<void> => {
@@ -241,7 +283,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (toRetry.length === 0) return
     const recovered = await refreshSecrets(toRetry)
     if (recovered) {
-      syncProviderHealth()
+      await reconcileRecoveredSecrets(toRetry)
     }
   }
 
@@ -587,6 +629,25 @@ export default function activate(orca: OrcaWorkerApi): void {
 
     await retryUnreadSecrets(PROVIDER_IDS)
 
+    // Re-check lifecycle, mode, pause, and single-flight after awaiting keyring reads.
+    if (disposed) return buildSnapshot()
+    if (settings.demoMode) {
+      scheduleNextPoll()
+      return buildSnapshot()
+    }
+    if (!manual && currentModeState().paused) {
+      scheduleNextPoll()
+      return buildSnapshot()
+    }
+    if (poller.isRunning()) {
+      if (activePollKind === 'single' && !disposed) {
+        queuedFullPoll = { manual: Boolean(queuedFullPoll?.manual || manual), epoch: modeEpoch }
+      } else {
+        scheduleNextPoll()
+      }
+      return buildSnapshot()
+    }
+
     activePollKind = 'full'
     try {
       const res = await poller.runOnce({
@@ -812,27 +873,55 @@ export default function activate(orca: OrcaWorkerApi): void {
       ensureDemoSeeded()
     }
 
+    // Initialize secretKnown once for legacy states lacking the field.
+    let liveDirty = false
+    if (liveState.secretKnown === undefined) {
+      const known = new Set<ProviderId>()
+      for (const p of PROVIDER_IDS) {
+        if (
+          secretReadState[p] === 'loaded' ||
+          Boolean(liveState.secretBindings?.[p]) ||
+          liveState.providerHealth[p].lastSuccessAt !== null ||
+          liveState.baselineDone.includes(p)
+        ) {
+          known.add(p)
+        }
+      }
+      liveState.secretKnown = Array.from(known)
+      liveDirty = true
+    } else {
+      for (const p of PROVIDER_IDS) {
+        if (secretReadState[p] === 'loaded' && markSecretKnown(p)) liveDirty = true
+      }
+    }
+
     // One-time legacy migration: bind pre-existing saved tokens ONLY when secretBindings has never
     // been present on the loaded state. Never delete existing bindings during load (only deleteSecret
-    // removes a binding), and never bind tokens when secrets.get failed or returned null.
+    // removes a binding). If keyring read failed or returned null at upgrade time, snapshot the
+    // loaded URL into pendingLegacyBindings so later URL changes never bind the old token.
     if (liveState.secretBindings === undefined) {
       const nextBindings: Partial<Record<ProviderId, string>> = {}
-      let anyReadError = false
+      const pendingBindings: Partial<Record<ProviderId, string>> = {}
       for (const p of PROVIDER_IDS) {
         if (!isConfigurableUrlProvider(p)) continue
-        if (secretReadState[p] === 'error') {
-          anyReadError = true
-          continue
-        }
+        const curUrl = normalizeBindingUrl(settings, p)
         if (secretReadState[p] === 'loaded' && secretCache[p]) {
-          const curUrl = normalizeBindingUrl(settings, p)
           if (curUrl) nextBindings[p] = curUrl
+        } else if (curUrl && (secretReadState[p] === 'error' || liveState.secretKnown?.includes(p))) {
+          pendingBindings[p] = curUrl
         }
       }
-      if (!anyReadError) {
-        liveState.secretBindings = nextBindings
-        await persistModeState('live')
+      liveState.secretBindings = nextBindings
+      if (Object.keys(pendingBindings).length > 0) {
+        liveState.pendingLegacyBindings = pendingBindings
       }
+      liveDirty = true
+    } else if (promotePendingLegacyBindings()) {
+      liveDirty = true
+    }
+
+    if (liveDirty) {
+      await persistModeState('live')
     }
 
     syncProviderHealth()
@@ -933,6 +1022,36 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
     }
     await retryUnreadSecrets([provider])
+    // Re-check lifecycle, mode, single-flight, and enablement after awaiting keyring read.
+    if (disposed) {
+      return { ok: false, code: 'failed', message: 'Worker stopped.', snapshot: buildSnapshot() }
+    }
+    if (settings.demoMode) {
+      drainQueuedOrSchedule()
+      return {
+        ok: true,
+        code: 'demo',
+        message: `Demo mode: ${PROVIDER_NAMES[provider]} check simulated locally. No real server was contacted.`,
+        snapshot: buildSnapshot()
+      }
+    }
+    if (poller.isRunning()) {
+      return {
+        ok: false,
+        code: 'busy',
+        message: 'A check is already in progress. Wait for it to finish.',
+        snapshot: buildSnapshot()
+      }
+    }
+    if (!runner.isEnabled(settings)) {
+      drainQueuedOrSchedule()
+      return {
+        ok: false,
+        code: 'disabled',
+        message: `${PROVIDER_NAMES[provider]} is disabled. Turn it on and save settings first.`,
+        snapshot: buildSnapshot()
+      }
+    }
     const cfg = runner.isConfigured(settings, Boolean(secretCache[provider]))
     if (!cfg.ok) {
       const reason = !secretCache[provider] && needsSecretRetry(provider)
@@ -1316,7 +1435,10 @@ export default function activate(orca: OrcaWorkerApi): void {
       return { ok: false, code: 'invalid_input', message: 'Token must not be empty.' }
     }
 
-    await refreshSecrets()
+    const recovered = await refreshSecrets()
+    if (recovered) {
+      await reconcileRecoveredSecrets(PROVIDER_IDS)
+    }
     if (secretProtection !== 'os-keyring') {
       return {
         ok: false,
@@ -1369,8 +1491,14 @@ export default function activate(orca: OrcaWorkerApi): void {
 
     try {
       await orca.secrets.set(SECRET_KEYS[provider], token)
+      secretGen[provider] += 1
       secretCache[provider] = token
       secretReadState[provider] = 'loaded'
+      liveState.secretKnown = Array.from(new Set([...(liveState.secretKnown ?? []), provider]))
+      if (liveState.pendingLegacyBindings) {
+        delete liveState.pendingLegacyBindings[provider]
+        if (Object.keys(liveState.pendingLegacyBindings).length === 0) delete liveState.pendingLegacyBindings
+      }
       if (isConfigurableUrlProvider(provider)) {
         liveState.secretBindings = liveState.secretBindings ?? {}
         if (bindingUrl) liveState.secretBindings[provider] = bindingUrl
@@ -1403,8 +1531,16 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
     try {
       await orca.secrets.delete(SECRET_KEYS[provider])
+      secretGen[provider] += 1
       secretCache[provider] = null
       secretReadState[provider] = 'missing'
+      if (liveState.secretKnown) {
+        liveState.secretKnown = liveState.secretKnown.filter((p) => p !== provider)
+      }
+      if (liveState.pendingLegacyBindings) {
+        delete liveState.pendingLegacyBindings[provider]
+        if (Object.keys(liveState.pendingLegacyBindings).length === 0) delete liveState.pendingLegacyBindings
+      }
       if (liveState.secretBindings) {
         delete liveState.secretBindings[provider]
       }

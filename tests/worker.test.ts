@@ -2808,4 +2808,424 @@ describe('worker integration', () => {
       globalThis.fetch = origFetch
     }
   })
+
+  test('secretGen discards stale secrets.get after saveSecret/deleteSecret (URL & non-URL), demo switch, and pause', async () => {
+    const origFetch = globalThis.fetch
+    const origSetTimeout = globalThis.setTimeout
+    const timers: Array<{ fn: () => void; ms: number }> = []
+    globalThis.setTimeout = ((fn: (...args: unknown[]) => void, ms?: number, ...rest: unknown[]) => {
+      const delay = Number(ms ?? 0)
+      if (delay >= 30_000) {
+        timers.push({ fn: () => fn(...rest), ms: delay })
+        return { unref() {} } as unknown as ReturnType<typeof setTimeout>
+      }
+      return origSetTimeout(fn, ms, ...rest)
+    }) as typeof setTimeout
+
+    const seenAuths: string[] = []
+    globalThis.fetch = (async (url, init) => {
+      const h = new Headers(init?.headers)
+      seenAuths.push(`${String(url)}|${h.get('private-token') ?? h.get('authorization') ?? ''}`)
+      if (String(url).includes('api.linear.app')) {
+        return new Response(JSON.stringify({ data: { issues: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }) as typeof fetch
+
+    const gate: { release: (() => void) | null } = { release: null }
+    let holdKey: string | null = null
+    let holdReturn: string | null = null
+    let initialThrow = true
+
+    const worker = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: {
+        pollIntervalSec: 30,
+        gitlabEnabled: true, gitlabUrl: 'https://gitlab.example.invalid', gitlabProjects: 'good/app',
+        linearEnabled: true, linearTeams: 'ENG'
+      },
+      storage: {
+        [LIVE_STORAGE_KEY]: {
+          ...createEmptyModeState(),
+          secretBindings: { gitlab: 'https://gitlab.example.invalid' },
+          secretKnown: ['gitlab', 'linear']
+        }
+      },
+      getSecret: async (key) => {
+        if (initialThrow) throw new Error('keyring locked on start')
+        if (holdKey === key) {
+          holdKey = null
+          const ret = holdReturn
+          await new Promise<void>((resolve) => { gate.release = resolve })
+          return ret
+        }
+        return null
+      }
+    })
+
+    try {
+      await worker.request<AppSnapshot>('delivery.getState')
+      initialThrow = false
+
+      // Repro A1: GitLab (URL-bound) saveSecret while stale secrets.get is held -> old token discarded, new token sent!
+      seenAuths.length = 0
+      holdKey = 'gitlab.token'
+      holdReturn = 'gl-STALE-OLD'
+      const p1 = worker.request<AppSnapshot>('delivery.pollNow')
+      await new Promise((r) => origSetTimeout(r, 20))
+      await worker.request<SecretSaveResult>('delivery.saveSecret', { provider: 'gitlab', token: 'gl-FRESH-NEW' })
+      gate.release?.()
+      await p1
+      assert.equal(seenAuths.some((s) => s.includes('gl-STALE-OLD')), false, 'stale GitLab token must NEVER be sent')
+      await worker.request<AppSnapshot>('delivery.pollNow')
+      assert.equal(seenAuths.some((s) => s.includes('gl-FRESH-NEW')), true, 'new GitLab token must stay active')
+    } finally {
+      gate.release?.()
+      await worker.deactivate()
+    }
+
+    // Repro A1b, A2, A2b, Repro B, and pause mid-read on a clean second worker.
+    let initialThrow2 = true
+    const gate2: { release: (() => void) | null } = { release: null }
+    let holdKey2: string | null = null
+    let holdReturn2: string | null = null
+    const w2 = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: {
+        pollIntervalSec: 30,
+        gitlabEnabled: true, gitlabUrl: 'https://gitlab.example.invalid', gitlabProjects: 'good/app',
+        linearEnabled: true, linearTeams: 'ENG'
+      },
+      storage: {
+        [LIVE_STORAGE_KEY]: {
+          ...createEmptyModeState(),
+          secretBindings: { gitlab: 'https://gitlab.example.invalid' },
+          secretKnown: ['gitlab', 'linear']
+        }
+      },
+      getSecret: async (key) => {
+        if (initialThrow2) throw new Error('locked')
+        if (holdKey2 === key) {
+          holdKey2 = null
+          const ret = holdReturn2
+          await new Promise<void>((resolve) => { gate2.release = resolve })
+          return ret
+        }
+        return null
+      }
+    })
+    try {
+      await w2.request<AppSnapshot>('delivery.getState')
+      initialThrow2 = false
+
+      // Repro A1b (saveSecret while held read would return old Linear/non-URL token)
+      seenAuths.length = 0
+      holdKey2 = 'linear.token'
+      holdReturn2 = 'lin-STALE-OLD'
+      const pLinSave = w2.request<AppSnapshot>('delivery.pollNow')
+      await new Promise((r) => origSetTimeout(r, 20))
+      await w2.request<SecretSaveResult>('delivery.saveSecret', { provider: 'linear', token: 'lin-FRESH-NEW' })
+      gate2.release?.()
+      await pLinSave
+      assert.equal(seenAuths.some((s) => s.includes('lin-STALE-OLD')), false, 'stale Linear token must NEVER be sent')
+      await w2.request<AppSnapshot>('delivery.pollNow')
+      assert.equal(seenAuths.some((s) => s.includes('lin-FRESH-NEW')), true, 'new Linear token must stay active')
+    } finally {
+      gate2.release?.()
+      await w2.deactivate()
+    }
+
+    let initialThrow3 = true
+    const gate3: { release: (() => void) | null } = { release: null }
+    let holdKey3: string | null = null
+    let holdReturn3: string | null = null
+    const w3 = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: {
+        pollIntervalSec: 30,
+        gitlabEnabled: true, gitlabUrl: 'https://gitlab.example.invalid', gitlabProjects: 'good/app',
+        linearEnabled: true, linearTeams: 'ENG'
+      },
+      storage: {
+        [LIVE_STORAGE_KEY]: {
+          ...createEmptyModeState(),
+          secretBindings: { gitlab: 'https://gitlab.example.invalid' },
+          secretKnown: ['gitlab', 'linear']
+        }
+      },
+      getSecret: async (key) => {
+        if (initialThrow3) throw new Error('locked')
+        if (holdKey3 === key) {
+          holdKey3 = null
+          const ret = holdReturn3
+          await new Promise<void>((resolve) => { gate3.release = resolve })
+          return ret
+        }
+        return null
+      }
+    })
+    try {
+      await w3.request<AppSnapshot>('delivery.getState')
+      initialThrow3 = false
+
+      // Repro A2 (deleteSecret while held read would return old Linear token)
+      seenAuths.length = 0
+      holdKey3 = 'linear.token'
+      holdReturn3 = 'lin-RESURRECTED'
+      const pDel = w3.request<AppSnapshot>('delivery.pollNow')
+      await new Promise((r) => origSetTimeout(r, 20))
+      await w3.request<SecretSaveResult>('delivery.deleteSecret', { provider: 'linear' })
+      gate3.release?.()
+      await pDel
+      const afterDel = await w3.request<AppSnapshot>('delivery.getState')
+      assert.equal(afterDel.secretStatus.configured.linear, false, 'deleted Linear token must not resurrect')
+      assert.equal(seenAuths.some((s) => s.includes('lin-RESURRECTED')), false)
+
+      // Repro A2b (deleteSecret while held read would return old GitLab/URL-bound token)
+      seenAuths.length = 0
+      holdKey3 = 'gitlab.token'
+      holdReturn3 = 'gl-RESURRECTED'
+      const pDelGl = w3.request<AppSnapshot>('delivery.pollNow')
+      await new Promise((r) => origSetTimeout(r, 20))
+      await w3.request<SecretSaveResult>('delivery.deleteSecret', { provider: 'gitlab' })
+      gate3.release?.()
+      await pDelGl
+      const afterDelGl = await w3.request<AppSnapshot>('delivery.getState')
+      assert.equal(afterDelGl.secretStatus.configured.gitlab, false, 'deleted GitLab token must not resurrect')
+      assert.equal(seenAuths.some((s) => s.includes('gl-RESURRECTED')), false)
+    } finally {
+      gate3.release?.()
+      await w3.deactivate()
+    }
+
+    let initialThrow4 = true
+    const gate4: { release: (() => void) | null } = { release: null }
+    let holdKey4: string | null = null
+    let holdReturn4: string | null = null
+    const w4 = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: {
+        pollIntervalSec: 30,
+        gitlabEnabled: true, gitlabUrl: 'https://gitlab.example.invalid', gitlabProjects: 'good/app',
+        linearEnabled: true, linearTeams: 'ENG'
+      },
+      storage: {
+        [LIVE_STORAGE_KEY]: {
+          ...createEmptyModeState(),
+          secretBindings: { gitlab: 'https://gitlab.example.invalid' },
+          secretKnown: ['gitlab', 'linear']
+        }
+      },
+      getSecret: async (key) => {
+        if (initialThrow4) throw new Error('locked')
+        if (holdKey4 === key) {
+          holdKey4 = null
+          const ret = holdReturn4
+          await new Promise<void>((resolve) => { gate4.release = resolve })
+          return ret
+        }
+        return null
+      }
+    })
+    try {
+      await w4.request<AppSnapshot>('delivery.getState')
+      initialThrow4 = false
+
+      // Repro B: switch to demoMode while secrets.get is held -> live poll must NOT run in demo mode!
+      seenAuths.length = 0
+      holdKey4 = 'gitlab.token'
+      holdReturn4 = 'gl-DEMO-LEAK'
+      const pDemo = w4.request<AppSnapshot>('delivery.pollNow')
+      await new Promise((r) => origSetTimeout(r, 20))
+      await w4.request<SettingsUpdateResult>('delivery.updateSettings', { demoMode: true })
+      gate4.release?.()
+      await pDemo
+      assert.equal(seenAuths.length, 0, 'live poll must NOT run after switching to demoMode mid-read')
+    } finally {
+      gate4.release?.()
+      await w4.deactivate()
+    }
+
+    // Pause during held auto-timer read on a clean worker (gitlab unread) -> live poll must NOT run!
+    let initialThrow5 = true
+    const gate5: { release: (() => void) | null } = { release: null }
+    let holdKey5: string | null = null
+    let holdReturn5: string | null = null
+    const w5 = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: {
+        pollIntervalSec: 30,
+        gitlabEnabled: true, gitlabUrl: 'https://gitlab.example.invalid', gitlabProjects: 'good/app',
+        linearEnabled: true, linearTeams: 'ENG'
+      },
+      storage: {
+        [LIVE_STORAGE_KEY]: {
+          ...createEmptyModeState(),
+          secretBindings: { gitlab: 'https://gitlab.example.invalid' },
+          secretKnown: ['gitlab', 'linear']
+        }
+      },
+      getSecret: async (key) => {
+        if (initialThrow5) throw new Error('locked')
+        if (holdKey5 === key) {
+          holdKey5 = null
+          const ret = holdReturn5
+          await new Promise<void>((resolve) => { gate5.release = resolve })
+          return ret
+        }
+        return null
+      }
+    })
+    try {
+      await w5.request<AppSnapshot>('delivery.getState')
+      initialThrow5 = false
+      await w5.request<AppSnapshot>('delivery.setInterval', { intervalSec: 30 })
+      seenAuths.length = 0
+      holdKey5 = 'gitlab.token'
+      holdReturn5 = 'gl-PAUSE-LEAK'
+      timers[timers.length - 1].fn()
+      await new Promise((r) => origSetTimeout(r, 20))
+      await w5.request<AppSnapshot>('delivery.setPaused', { paused: true })
+      gate5.release?.()
+      await new Promise((r) => origSetTimeout(r, 50))
+      assert.equal(seenAuths.length, 0, 'auto poll must NOT run after pausing mid-read')
+    } finally {
+      gate5.release?.()
+      await w5.deactivate()
+      globalThis.setTimeout = origSetTimeout
+      globalThis.fetch = origFetch
+    }
+  })
+
+  test('legacy migration completes after keyring recovery (error or null) bound to upgrade-time URL, and deleteSecret stops keyring retries across restart', async () => {
+    const origFetch = globalThis.fetch
+    const calledUrls: string[] = []
+    globalThis.fetch = (async (url) => {
+      calledUrls.push(String(url))
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }) as typeof fetch
+
+    try {
+      // 1. Legacy state (no secretBindings field) + keyring throw -> recovery with URL unchanged succeeds without re-entering token!
+      let unlocked = false
+      const legacyState = {
+        ...createEmptyModeState(),
+        baselineDone: ['gitlab']
+      }
+      delete (legacyState as { secretBindings?: unknown }).secretBindings
+      delete (legacyState as { secretKnown?: unknown }).secretKnown
+
+      const w1 = await mountTestWorker(workerModule, {
+        secretProtection: 'os-keyring',
+        settings: { gitlabEnabled: true, gitlabUrl: 'https://gitlab-orig.example.invalid', gitlabProjects: 'good/app' },
+        storage: { [LIVE_STORAGE_KEY]: legacyState },
+        getSecret: async (key) => {
+          if (!unlocked) throw new Error('locked')
+          return key === 'gitlab.token' ? 'gl-legacy-ok' : null
+        }
+      })
+      try {
+        const s0 = await w1.request<AppSnapshot>('delivery.getState')
+        assert.equal(s0.providers.gitlab.lastError, 'The OS keyring could not be read. Retrying automatically.')
+        unlocked = true
+        const s1 = await w1.request<AppSnapshot>('delivery.pollNow')
+        assert.equal(s1.providers.gitlab.state, 'ok', 'legacy migration must complete seamlessly once keyring recovers')
+        assert.equal(
+          (w1.data().storage[LIVE_STORAGE_KEY] as { secretBindings?: Record<string, string> }).secretBindings?.gitlab,
+          'https://gitlab-orig.example.invalid'
+        )
+      } finally {
+        await w1.deactivate()
+      }
+
+      // 2. Legacy state + keyring returning null -> URL changed from A to B BEFORE unlock -> binds to A (NOT B), never sends to B!
+      let unlocked2 = false
+      const w2 = await mountTestWorker(workerModule, {
+        secretProtection: 'os-keyring',
+        settings: { gitlabEnabled: true, gitlabUrl: 'https://gitlab-a.example.invalid', gitlabProjects: 'good/app' },
+        storage: { [LIVE_STORAGE_KEY]: legacyState },
+        getSecret: async (key) => {
+          if (!unlocked2) return null
+          return key === 'gitlab.token' ? 'gl-legacy-a' : null
+        }
+      })
+      try {
+        await w2.request<AppSnapshot>('delivery.getState')
+        await w2.request<SettingsUpdateResult>('delivery.updateSettings', { gitlabUrl: 'https://gitlab-b.example.invalid' })
+        calledUrls.length = 0
+        unlocked2 = true
+        const s2 = await w2.request<AppSnapshot>('delivery.pollNow')
+        assert.match(s2.providers.gitlab.lastError ?? '', /bound to https:\/\/gitlab-a\.example\.invalid/i)
+        assert.equal(calledUrls.some((u) => u.includes('gitlab-b.example.invalid')), false, 'old legacy token must NEVER be sent to URL B')
+      } finally {
+        await w2.deactivate()
+      }
+
+      // 3. All 6 sources after deleteSecret and restart show "not saved" (NOT keyring error) and do NOT retry secrets.get!
+      let secretReads = 0
+      const allSettings = {
+        kerjanEnabled: true, kerjanUrl: 'https://kerjan.example.invalid/mcp',
+        gitlabEnabled: true, gitlabUrl: 'https://gitlab.example.invalid', gitlabProjects: 'good/app',
+        jenkinsEnabled: true, jenkinsUrl: 'https://jenkins.example.invalid', jenkinsJobs: 'job-a',
+        jiraEnabled: true, jiraUrl: 'https://site.atlassian.net', jiraEmail: 'r@example.invalid', jiraProjects: 'SYN',
+        linearEnabled: true, linearTeams: 'ENG',
+        githubEnabled: true, githubRepos: 'example/all', githubIssuesEnabled: true
+      }
+      const wDel1 = await mountTestWorker(workerModule, {
+        secretProtection: 'os-keyring',
+        settings: allSettings,
+        storage: {
+          [LIVE_STORAGE_KEY]: {
+            ...createEmptyModeState(),
+            baselineDone: [...PROVIDER_IDS],
+            secretBindings: {
+              kerjan: 'https://kerjan.example.invalid/mcp',
+              gitlab: 'https://gitlab.example.invalid',
+              jenkins: 'https://jenkins.example.invalid',
+              jira: 'https://site.atlassian.net'
+            },
+            secretKnown: [...PROVIDER_IDS]
+          }
+        },
+        secrets: {
+          'kerjan.token': 'k', 'gitlab.token': 'g', 'jenkins.token': 'j',
+          'jira.token': 'jr', 'linear.token': 'l', 'github.token': 'gh'
+        }
+      })
+      for (const p of PROVIDER_IDS) {
+        const res = await wDel1.request<SecretSaveResult>('delivery.deleteSecret', { provider: p })
+        assert.equal(res.ok, true)
+      }
+      const afterAllDel = wDel1.data()
+      await wDel1.deactivate()
+
+      const wDel2 = await mountTestWorker(workerModule, {
+        secretProtection: 'os-keyring',
+        settings: allSettings,
+        storage: afterAllDel.storage,
+        getSecret: async () => {
+          secretReads += 1
+          return null
+        }
+      })
+      try {
+        const afterRestart = await wDel2.request<AppSnapshot>('delivery.getState')
+        const readsAfterLoad = secretReads
+        await wDel2.request<AppSnapshot>('delivery.pollNow')
+        assert.equal(secretReads, readsAfterLoad, 'deleted tokens must NOT be retried on poll after restart')
+        for (const p of PROVIDER_IDS) {
+          assert.equal(afterRestart.providers[p].state, 'unconfigured')
+          assert.equal(
+            (afterRestart.providers[p].lastError ?? '').includes('OS keyring could not be read'),
+            false,
+            `${p} must show token missing, NOT keyring read error`
+          )
+        }
+      } finally {
+        await wDel2.deactivate()
+      }
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
 })
