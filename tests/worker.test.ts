@@ -4,14 +4,17 @@ import * as workerModule from '../src/worker'
 import { mergeTicketLink } from '../src/worker'
 import {
   DEFAULT_SETTINGS,
+  PROVIDER_IDS,
   type ActivityEvent,
   type AppSnapshot,
   type OrcaDestinations,
+  type ProviderId,
   type SecretSaveResult,
   type SendToOrcaResult,
   type SettingsUpdateResult,
   type TicketOrcaLink
 } from '../src/protocol'
+import { PollingCoordinator } from '../src/core/poller'
 import {
   DEMO_STORAGE_KEY,
   LIVE_STORAGE_KEY,
@@ -1310,5 +1313,254 @@ describe('worker integration', () => {
       globalThis.fetch = origFetch
       await first.deactivate().catch(() => undefined)
     }
+  })
+
+  test('GitHub scope shrink preserves active repos outside batch 1, token replacement clears old data', async () => {
+    const origFetch = globalThis.fetch
+    const nowIso = new Date().toISOString()
+    const repos = Array.from({ length: 7 }, (_, i) => `example/shrink-${i + 1}`)
+    let activeToken = 'ghp_tok_old'
+
+    globalThis.fetch = (async (url: string | URL) => {
+      const m = /\/repos\/(example\/shrink-\d+)\/issues/.exec(String(url))
+      if (!m || String(url).includes('/comments')) return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+      const repo = m[1]
+      const num = Number(repo.split('-')[1])
+      return new Response(
+        JSON.stringify([
+          {
+            number: num,
+            title: `${activeToken} repo ${num}`,
+            state: 'open',
+            updated_at: nowIso,
+            html_url: `https://github.com/${repo}/issues/${num}`,
+            user: { login: 'dev' }
+          }
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    }) as typeof fetch
+
+    const worker = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: { githubEnabled: true, githubRepos: repos.join(', '), githubIssuesEnabled: true },
+      secrets: { 'github.token': activeToken }
+    })
+    try {
+      // Poll twice to populate all 7 repos.
+      await worker.request<AppSnapshot>('delivery.pollNow')
+      const full = await worker.request<AppSnapshot>('delivery.pollNow')
+      assert.equal(full.tickets.filter((t) => t.key.startsWith('GH:')).length, 7)
+
+      // Shrink from 7 -> 6 repos: next poll fetches batch 1 (repos 1..5); repo-6 MUST stay visible, repo-7 MUST disappear!
+      await worker.request<SettingsUpdateResult>('delivery.updateSettings', {
+        githubRepos: repos.slice(0, 6).join(', ')
+      })
+      const shrunk = await worker.request<AppSnapshot>('delivery.pollNow')
+      assert.equal(shrunk.tickets.some((t) => t.key === 'GH:example/shrink-7#7'), false, 'removed repo-7 must disappear')
+      assert.equal(shrunk.tickets.some((t) => t.key === 'GH:example/shrink-6#6'), true, 'active repo-6 outside batch 1 must stay visible')
+      assert.equal(shrunk.tickets.filter((t) => t.key.startsWith('GH:')).length, 6)
+
+      // Replacing token clears cached data from the old token immediately.
+      activeToken = 'ghp_tok_new'
+      await worker.request<SecretSaveResult>('delivery.saveSecret', { provider: 'github', token: activeToken })
+      const afterToken = await worker.request<AppSnapshot>('delivery.pollNow')
+      assert.equal(afterToken.tickets.some((t) => t.title.includes('ghp_tok_old')), false, 'old token data must be cleared on token replacement')
+    } finally {
+      globalThis.fetch = origFetch
+      await worker.deactivate()
+    }
+  })
+
+  test('GitHub per-repo/feature baseline prevents flood on 403 recovery, lets healthy repos notify during persistent 500, and survives restart', async () => {
+    const origFetch = globalThis.fetch
+    const now = Date.now()
+    const nowIso = new Date(now - 60_000).toISOString()
+    const olderIso = new Date(now - 3 * 24 * 60 * 60 * 1000).toISOString()
+    let repo1IssuesStatus = 403
+    let repo1IssueSeq = 1
+    let repo2Status = 500
+    let repo1PrSeq = 1
+    let repo1Recovered = false
+
+    globalThis.fetch = (async (url: string | URL) => {
+      const u = String(url)
+      if (u.includes('/comments') || u.includes('/reviews')) return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+      if (u.includes('/example/repo-a/issues')) {
+        if (repo1IssuesStatus !== 200) return new Response('forbidden', { status: repo1IssuesStatus })
+        const items = repo1Recovered
+          ? [{ number: 10, title: 'Old issue before grant', state: 'open', updated_at: olderIso, html_url: 'https://github.com/example/repo-a/issues/10', user: { login: 'dev' } }]
+          : Array.from({ length: repo1IssueSeq }, (_, i) => ({
+              number: 10 + i,
+              title: `Repo A issue ${i}`,
+              state: 'open',
+              updated_at: nowIso,
+              html_url: `https://github.com/example/repo-a/issues/${10 + i}`,
+              user: { login: 'dev' }
+            }))
+        return new Response(JSON.stringify(items), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (u.includes('/example/repo-a/pulls')) {
+        const items = Array.from({ length: repo1PrSeq }, (_, i) => ({
+          number: 20 + i,
+          title: `PR ${i}`,
+          state: 'open',
+          updated_at: nowIso,
+          html_url: `https://github.com/example/repo-a/pull/${20 + i}`,
+          user: { login: 'dev' },
+          head: { ref: 'main', sha: `aaa000${i}bbb` },
+          base: { ref: 'main' }
+        }))
+        return new Response(JSON.stringify(items), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (u.includes('/example/repo-b/')) {
+        if (repo2Status !== 200) return new Response('server error', { status: repo2Status })
+        return new Response(
+          JSON.stringify([
+            { number: 30, title: 'Old repo-b issue', state: 'open', updated_at: olderIso, html_url: 'https://github.com/example/repo-b/issues/30', user: { login: 'dev' } }
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }) as typeof fetch
+
+    const first = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: {
+        githubEnabled: true,
+        githubRepos: 'example/repo-a, example/repo-b',
+        githubIssuesEnabled: true,
+        githubPullsEnabled: true,
+        githubActionsEnabled: false
+      },
+      secrets: { 'github.token': 'ghp_synth_baseline_test' }
+    })
+    try {
+      // Cycle 1: repo-a Pulls 200 succeeds, repo-a Issues 403, repo-b 500.
+      const c1 = await first.request<AppSnapshot>('delivery.pollNow')
+      assert.equal(c1.events.some((e) => e.repo === 'example/repo-a' && e.kind === 'mr' && e.unread), false, 'initial Pulls baseline is silent')
+
+      // Cycle 2: repo-a gets a NEW PR while repo-a Issues is STILL 403 and repo-b is STILL 500 -> healthy repo-a Pulls MUST notify!
+      repo1PrSeq = 2
+      const c2 = await first.request<AppSnapshot>('delivery.pollNow')
+      assert.equal(
+        c2.events.some((e) => e.repo === 'example/repo-a' && e.kind === 'mr' && e.mrIid === 21 && e.unread),
+        true,
+        'healthy repo-a Pulls must notify even while other repo/feature keeps failing'
+      )
+
+      // Restart worker! Per-scope baseline must survive restart.
+      const saved = first.data()
+      await first.deactivate()
+
+      const second = await mountTestWorker(workerModule, {
+        secretProtection: 'os-keyring',
+        storage: saved.storage,
+        settings: saved.settings,
+        secrets: saved.secrets
+      })
+      try {
+        // Grant Issues on repo-a AND recover repo-b: BOTH old items MUST be silent baseline (unread: false)!
+        repo1IssuesStatus = 200
+        repo1Recovered = true
+        repo2Status = 200
+        const afterRecover = await second.request<AppSnapshot>('delivery.pollNow')
+        const repoAOldIssue = afterRecover.events.find((e) => e.repo === 'example/repo-a' && e.kind === 'ticket')
+        const repoBOldIssue = afterRecover.events.find((e) => e.repo === 'example/repo-b' && e.kind === 'ticket')
+        assert.ok(repoAOldIssue)
+        assert.equal(repoAOldIssue.unread, false, 'first Issues success after 403 must be baselined without unread flood')
+        assert.ok(repoBOldIssue)
+        assert.equal(repoBOldIssue.unread, false, 'first repo-b success after 500 must be baselined without unread flood')
+
+        // Now a brand-new issue on repo-a notifies!
+        repo1Recovered = false
+        repo1IssueSeq = 2
+        const afterNew = await second.request<AppSnapshot>('delivery.pollNow')
+        assert.equal(
+          afterNew.events.some((e) => e.repo === 'example/repo-a' && e.kind === 'ticket' && e.ticketKey === 'GH:example/repo-a#11' && e.unread),
+          true,
+          'new issue after Issues baseline must be unread'
+        )
+      } finally {
+        await second.deactivate()
+      }
+    } finally {
+      globalThis.fetch = origFetch
+      await first.deactivate().catch(() => undefined)
+    }
+  })
+
+  test('poller evicts cached items older than 7 days when a feature keeps failing while preserving notice', async () => {
+    const DAY = 24 * 60 * 60 * 1000
+    const poller = new PollingCoordinator()
+    const state = createEmptyModeState()
+    const baseNow = Date.parse('2026-12-25T10:00:00Z')
+    let failIssues = false
+
+    const runners = Object.fromEntries(
+      PROVIDER_IDS.map((id) => [
+        id,
+        {
+          id,
+          isEnabled: () => id === 'github',
+          isConfigured: () => ({ ok: true }),
+          fetch: async () => {
+            if (!failIssues) {
+              return {
+                tickets: [{ key: 'GH:example/app#1', title: 'Old ticket', state: 'Open', tone: 'blue' as const, repo: 'example/app', updatedAt: baseNow }],
+                events: [
+                  {
+                    id: 'gh-issue-old',
+                    provider: 'github' as const,
+                    ticketKey: 'GH:example/app#1',
+                    kind: 'ticket' as const,
+                    title: 'Old issue',
+                    author: 'dev',
+                    subtitle: 'example/app · #1',
+                    body: 'old',
+                    repo: 'example/app',
+                    timestamp: baseNow
+                  }
+                ],
+                activeRepos: ['example/app'],
+                completedScopes: ['github:example/app:issues']
+              }
+            }
+            return {
+              tickets: [],
+              events: [],
+              activeRepos: ['example/app'],
+              failedFeatures: [{ repo: 'example/app', kinds: ['ticket', 'comment'] }],
+              completedScopes: [],
+              notice: 'Issues failed for example/app (HTTP 500); kept previous cached items.'
+            }
+          }
+        }
+      ])
+    ) as unknown as Parameters<PollingCoordinator['runOnce']>[0]['runners']
+
+    const opts = {
+      settings: { ...DEFAULT_SETTINGS, githubEnabled: true, githubRepos: 'example/app' },
+      hasSecret: Object.fromEntries(PROVIDER_IDS.map((id) => [id, id === 'github'])) as Record<ProviderId, boolean>,
+      runners,
+      state
+    }
+
+    await poller.runOnce({ ...opts, manual: true, now: baseNow })
+    assert.equal(state.events.length, 1)
+
+    // After 2 days of Issues 500, item is still within 7-day window -> kept with notice.
+    failIssues = true
+    await poller.runOnce({ ...opts, manual: true, now: baseNow + 2 * DAY })
+    assert.equal(state.events.length, 1)
+    assert.equal(state.tickets.length, 1)
+    assert.match(state.providerHealth.github.notice ?? '', /HTTP 500/)
+
+    // After 8 days of Issues 500, item exceeds LOOKBACK_DAYS -> evicted while notice remains!
+    await poller.runOnce({ ...opts, manual: true, now: baseNow + 8 * DAY })
+    assert.equal(state.events.length, 0)
+    assert.equal(state.tickets.length, 0)
+    assert.match(state.providerHealth.github.notice ?? '', /HTTP 500/)
   })
 })

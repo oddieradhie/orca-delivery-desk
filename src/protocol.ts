@@ -235,6 +235,7 @@ export interface ProviderFetchResult {
   polledRepos?: string[]
   activeRepos?: string[]
   failedFeatures?: Array<{ repo: string; kinds: ActivityEvent['kind'][] }>
+  completedScopes?: string[]
   baselineComplete?: boolean
   notice?: string | null
 }

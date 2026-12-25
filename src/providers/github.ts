@@ -527,6 +527,7 @@ export async function fetchGitHub(options: GitHubProviderOptions): Promise<Provi
   const activeRepos = resolved.repos.map((r) => r.fullName)
   const polledRepos: string[] = []
   const baselineReadyRepos: string[] = []
+  const completedScopes: string[] = []
   const failedFeatures: Array<{ repo: string; kinds: ActivityEvent['kind'][] }> = []
   const notices: string[] = []
   if (partial) {
@@ -543,24 +544,27 @@ export async function fetchGitHub(options: GitHubProviderOptions): Promise<Provi
     Number(Boolean(options.settings.githubPullsEnabled)) +
     Number(Boolean(options.settings.githubActionsEnabled))
 
+  let reposWithHardErrorOnly = 0
+  let lastBatchHardError: unknown = null
+
   for (const repoObj of selectedRepos) {
     const repo = repoObj.fullName
     polledRepos.push(repo)
     let featureFailures = 0
-    let hardFailures = 0
     let lastHardError: unknown = null
 
     if (options.settings.githubIssuesEnabled) {
       try {
         await fetchIssuesForRepo(repo, since, headers, extraSecrets, now, timeoutMs, options.fetchImpl, tickets, events)
+        completedScopes.push(`github:${repo.toLowerCase()}:issues`)
       } catch (err) {
         if (isRateLimitError(err)) throw err
         featureFailures += 1
         if (err instanceof ProviderHttpError && (err.status === 403 || err.status === 404)) {
           notices.push(`Issues permission missing for ${repo}; grant Issues: Read-only to your GitHub token.`)
         } else {
-          hardFailures += 1
           lastHardError = err
+          lastBatchHardError = err
           failedFeatures.push({ repo, kinds: ['ticket', 'comment'] })
           notices.push(`Issues failed for ${repo} (${describeFeatureError(err)}); kept previous cached items.`)
         }
@@ -570,14 +574,15 @@ export async function fetchGitHub(options: GitHubProviderOptions): Promise<Provi
     if (options.settings.githubPullsEnabled) {
       try {
         await fetchPullsForRepo(repo, cutoffMs, headers, extraSecrets, now, timeoutMs, options.fetchImpl, events, notices)
+        completedScopes.push(`github:${repo.toLowerCase()}:pulls`)
       } catch (err) {
         if (isRateLimitError(err)) throw err
         featureFailures += 1
         if (err instanceof ProviderHttpError && (err.status === 403 || err.status === 404)) {
           notices.push(`Pull requests permission missing for ${repo}; grant Pull requests: Read-only to your GitHub token.`)
         } else {
-          hardFailures += 1
           lastHardError = err
+          lastBatchHardError = err
           failedFeatures.push({ repo, kinds: ['mr', 'note'] })
           notices.push(`Pull requests failed for ${repo} (${describeFeatureError(err)}); kept previous cached items.`)
         }
@@ -587,14 +592,15 @@ export async function fetchGitHub(options: GitHubProviderOptions): Promise<Provi
     if (options.settings.githubActionsEnabled) {
       try {
         await fetchActionsForRepo(repo, cutoffMs, headers, extraSecrets, now, timeoutMs, options.fetchImpl, events)
+        completedScopes.push(`github:${repo.toLowerCase()}:actions`)
       } catch (err) {
         if (isRateLimitError(err)) throw err
         featureFailures += 1
         if (err instanceof ProviderHttpError && (err.status === 403 || err.status === 404)) {
           notices.push(`Actions permission missing for ${repo}; grant Actions: Read-only to your GitHub token.`)
         } else {
-          hardFailures += 1
           lastHardError = err
+          lastBatchHardError = err
           failedFeatures.push({ repo, kinds: ['build'] })
           notices.push(`Actions failed for ${repo} (${describeFeatureError(err)}); kept previous cached items.`)
         }
@@ -602,18 +608,22 @@ export async function fetchGitHub(options: GitHubProviderOptions): Promise<Provi
     }
 
     if (lastHardError && featureFailures === enabledCount) {
-      throw lastHardError
+      reposWithHardErrorOnly += 1
     }
-    if (hardFailures === 0) {
+    if (featureFailures === 0) {
       baselineReadyRepos.push(repo)
     }
+  }
+
+  if (lastBatchHardError && reposWithHardErrorOnly === selectedRepos.length) {
+    throw lastBatchHardError
   }
 
   let baselineComplete = true
   if (options.cache) {
     options.cache.markBaselinePolled(token, resolved.scopeKey, baselineReadyRepos)
     baselineComplete = options.cache.isBaselineComplete(token, resolved.scopeKey, activeRepos)
-  } else if (partial || failedFeatures.length > 0) {
+  } else if (partial || failedFeatures.length > 0 || completedScopes.length < selectedRepos.length * enabledCount) {
     baselineComplete = false
   }
 
@@ -624,6 +634,7 @@ export async function fetchGitHub(options: GitHubProviderOptions): Promise<Provi
     polledRepos,
     activeRepos,
     failedFeatures: failedFeatures.length > 0 ? failedFeatures : undefined,
+    completedScopes,
     baselineComplete,
     notice: notices.length > 0 ? Array.from(new Set(notices)).join(' ') : null
   }
@@ -690,7 +701,7 @@ async function fetchPullsForRepo(
   for (const pr of pulls) {
     if (!pr || typeof pr.number !== 'number') continue
     // Filter and timestamp by updated_at so older merged PRs with recent activity/reviews remain visible.
-    const updatedAt = pickTimestamp(pr.updated_at ?? pr.merged_at, now)
+    const updatedAt = pickTimestamp(pr.updated_at ?? pr.merged_at ?? undefined, now)
     if ((pr.updated_at || pr.merged_at) && updatedAt < cutoffMs) continue
 
     const sha = pr.head?.sha

@@ -275,7 +275,7 @@ function collectIssue(
 
   const rawComments = Array.isArray(fields.comment?.comments) ? fields.comment!.comments! : []
   const comments = rawComments
-    .filter((c): c is JiraComment => Boolean(c && c.id))
+    .filter((c): c is JiraComment & { id: string } => Boolean(c && typeof c.id === 'string' && c.id))
     .slice()
     .sort((a, b) => pickTimestamp(b.created ?? b.updated, 0) - pickTimestamp(a.created ?? a.updated, 0))
     .slice(0, COMMENTS_PER_ISSUE)

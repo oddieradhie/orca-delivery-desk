@@ -914,7 +914,6 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
     if (githubCacheInvalidated) {
       githubCache.clear()
-      poller.resetProvider('github')
       liveState.providerHealth.github.notice = null
     }
 
@@ -1166,6 +1165,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         githubCache.clear()
         poller.resetProvider('github')
         liveState.providerHealth.github.notice = null
+        liveState.baselineScopes = (liveState.baselineScopes ?? []).filter((s) => !s.startsWith('github:'))
       }
       syncProviderHealth()
       await persistModeState('live')
@@ -1206,6 +1206,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         githubCache.clear()
         poller.resetProvider('github')
         liveState.providerHealth.github.notice = null
+        liveState.baselineScopes = (liveState.baselineScopes ?? []).filter((s) => !s.startsWith('github:'))
       }
       if (makeRunners()[provider].isEnabled(settings)) {
         liveState.providerHealth[provider].state = 'unconfigured'
@@ -1344,7 +1345,6 @@ export default function activate(orca: OrcaWorkerApi): void {
         }
         if (next.githubRepos !== settings.githubRepos) {
           githubCache.clear()
-          poller.resetProvider('github')
           liveState.providerHealth.github.notice = null
         }
         settings = next

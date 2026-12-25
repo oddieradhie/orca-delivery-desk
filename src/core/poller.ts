@@ -7,13 +7,15 @@ import {
   type ProviderId,
   type TicketRecord
 } from '../protocol'
-import { correlateData } from './correlate'
+import { correlateData, eventBaselineScope } from './correlate'
 import { providerOfTicketKey } from './keys'
 import { sanitizeErrorMessage } from './security'
 import type { PersistedModeState } from './store'
 
 export const BASE_BACKOFF_MS = 30_000
 export const MAX_BACKOFF_MS = 15 * 60_000
+export const FAILED_FEATURE_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
+const MAX_BASELINE_SCOPES = 500
 
 export interface ProviderRunner {
   id: ProviderId
@@ -128,6 +130,8 @@ export class PollingCoordinator {
     }
 
     const baselineBefore = new Set<ProviderId>(state.baselineDone)
+    const baselineScopesBefore = new Set<string>(state.baselineScopes ?? [])
+    const usesScopedBaseline = new Set<ProviderId>()
     const newlyDiscovered: ActivityEvent[] = []
     let changed = false
 
@@ -170,6 +174,9 @@ export class PollingCoordinator {
 
         try {
           const result = await runner.fetch()
+          if (Array.isArray(result.completedScopes)) {
+            usesScopedBaseline.add(p)
+          }
           const failedByRepo = new Map<string, Set<ActivityEvent['kind']>>()
           for (const ff of result.failedFeatures ?? []) {
             const key = ff.repo.toLowerCase()
@@ -180,6 +187,7 @@ export class PollingCoordinator {
             }
             for (const kind of ff.kinds) set.add(kind)
           }
+          const failedCutoffMs = now - FAILED_FEATURE_CACHE_MAX_AGE_MS
 
           if (result.partial && result.polledRepos) {
             const polled = new Set(result.polledRepos.map((r) => r.toLowerCase()))
@@ -189,14 +197,14 @@ export class PollingCoordinator {
               const repoLower = e.repo.toLowerCase()
               if (active && !active.has(repoLower)) return false
               if (!polled.has(repoLower)) return true
-              return Boolean(failedByRepo.get(repoLower)?.has(e.kind))
+              return Boolean(failedByRepo.get(repoLower)?.has(e.kind)) && e.timestamp >= failedCutoffMs
             })
             const keptTickets = this.lastRawTickets[p].filter((t) => {
               if (!t.repo) return false
               const repoLower = t.repo.toLowerCase()
               if (active && !active.has(repoLower)) return false
               if (!polled.has(repoLower)) return true
-              return Boolean(failedByRepo.get(repoLower)?.has('ticket'))
+              return Boolean(failedByRepo.get(repoLower)?.has('ticket')) && t.updatedAt >= failedCutoffMs
             })
             this.lastRawEvents[p] = [...result.events, ...keptEvents]
             this.lastRawTickets[p] = [...result.tickets, ...keptTickets]
@@ -206,19 +214,25 @@ export class PollingCoordinator {
               if (!e.repo) return false
               const repoLower = e.repo.toLowerCase()
               if (active && !active.has(repoLower)) return false
-              return Boolean(failedByRepo.get(repoLower)?.has(e.kind))
+              return Boolean(failedByRepo.get(repoLower)?.has(e.kind)) && e.timestamp >= failedCutoffMs
             })
             const keptTickets = this.lastRawTickets[p].filter((t) => {
               if (!t.repo) return false
               const repoLower = t.repo.toLowerCase()
               if (active && !active.has(repoLower)) return false
-              return Boolean(failedByRepo.get(repoLower)?.has('ticket'))
+              return Boolean(failedByRepo.get(repoLower)?.has('ticket')) && t.updatedAt >= failedCutoffMs
             })
             this.lastRawEvents[p] = [...result.events, ...keptEvents]
             this.lastRawTickets[p] = [...result.tickets, ...keptTickets]
           } else {
             this.lastRawTickets[p] = result.tickets
             this.lastRawEvents[p] = result.events
+          }
+
+          if (result.completedScopes && result.completedScopes.length > 0) {
+            const nextScopes = new Set(state.baselineScopes ?? [])
+            for (const s of result.completedScopes) nextScopes.add(s)
+            state.baselineScopes = Array.from(nextScopes).slice(-MAX_BASELINE_SCOPES)
           }
 
           health.state = 'ok'
@@ -270,7 +284,9 @@ export class PollingCoordinator {
       rawEvents: Array.from(dedupMap.values()),
       followedKeys: new Set(state.followedKeys),
       existingUnreadById: previousUnreadById,
-      baselineDone: baselineBefore
+      baselineDone: baselineBefore,
+      baselineScopes: baselineScopesBefore,
+      scopedBaselineProviders: usesScopedBaseline
     })
 
     // Record seen IDs and collect truly new post-baseline events only for targeted providers
@@ -281,7 +297,9 @@ export class PollingCoordinator {
         if (ev.provider !== p) continue
         if (!seenSet.has(ev.id)) {
           seenSet.add(ev.id)
-          if (baselineBefore.has(p)) {
+          const scopeKey = usesScopedBaseline.has(p) ? eventBaselineScope(ev) : null
+          const baselined = scopeKey !== null ? baselineScopesBefore.has(scopeKey) : baselineBefore.has(p)
+          if (baselined) {
             newlyDiscovered.push(ev)
           }
         }

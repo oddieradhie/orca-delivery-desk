@@ -51,6 +51,7 @@ export interface PersistedModeState {
   seenIds: Record<ProviderId, string[]>
   unreadIds: string[]
   baselineDone: ProviderId[]
+  baselineScopes?: string[]
   providerHealth: Record<ProviderId, ProviderHealth>
   events: ActivityEvent[]
   tickets: TicketRecord[]
@@ -229,6 +230,9 @@ export function normalizeLoadedState(raw: unknown): PersistedModeState {
   const baselineDone = Array.isArray(obj.baselineDone)
     ? obj.baselineDone.filter((x): x is ProviderId => (PROVIDER_IDS as readonly string[]).includes(x))
     : []
+  const baselineScopes = Array.isArray(obj.baselineScopes)
+    ? Array.from(new Set(obj.baselineScopes.filter((x): x is string => typeof x === 'string' && x.length > 0))).slice(-500)
+    : []
 
   const rawLinks: Record<string, TicketOrcaLink[]> = {}
   if (obj.links && typeof obj.links === 'object') {
@@ -260,6 +264,7 @@ export function normalizeLoadedState(raw: unknown): PersistedModeState {
     seenIds,
     unreadIds,
     baselineDone,
+    ...(baselineScopes.length > 0 ? { baselineScopes } : {}),
     providerHealth,
     events,
     tickets,
@@ -380,6 +385,9 @@ export function trimForPersistence(state: PersistedModeState, maxBytes = STORAGE
     seenIds,
     unreadIds: events.filter((e) => e.unread).map((e) => e.id).slice(0, MAX_EVENTS),
     baselineDone: Array.from(new Set(state.baselineDone)),
+    ...(state.baselineScopes && state.baselineScopes.length > 0
+      ? { baselineScopes: Array.from(new Set(state.baselineScopes)).slice(-500) }
+      : {}),
     providerHealth,
     events,
     tickets,

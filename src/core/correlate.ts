@@ -121,12 +121,20 @@ export function repoMatches(
   return compareRepos(a, b, knownNamespacedPaths) === 'match'
 }
 
+export function eventBaselineScope(ev: Pick<ActivityEvent, 'provider' | 'repo' | 'kind'>): string | null {
+  if (ev.provider !== 'github' || !ev.repo) return null
+  const feature = ev.kind === 'mr' || ev.kind === 'note' ? 'pulls' : ev.kind === 'build' ? 'actions' : 'issues'
+  return `github:${ev.repo.toLowerCase()}:${feature}`
+}
+
 export interface CorrelateInput {
   rawTickets: Omit<TicketRecord, 'follow' | 'correlation'>[]
   rawEvents: Omit<ActivityEvent, 'unread' | 'isBaseline' | 'correlation'>[]
   followedKeys: ReadonlySet<string>
   existingUnreadById: ReadonlyMap<string, boolean>
   baselineDone: ReadonlySet<string>
+  baselineScopes?: ReadonlySet<string>
+  scopedBaselineProviders?: ReadonlySet<ProviderId>
 }
 
 export interface CorrelateOutput {
@@ -410,15 +418,20 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
     }
 
     const isKnownUnread = input.existingUnreadById.has(rawEv.id)
+    const scopeKey = input.scopedBaselineProviders?.has(rawEv.provider) ? eventBaselineScope(rawEv) : null
+    const providerBaselined =
+      scopeKey !== null && input.baselineScopes
+        ? input.baselineScopes.has(scopeKey)
+        : input.baselineDone.has(rawEv.provider)
     const unread = isKnownUnread
       ? Boolean(input.existingUnreadById.get(rawEv.id))
-      : input.baselineDone.has(rawEv.provider)
+      : providerBaselined
 
     correlatedEvents.push({
       ...rawEv,
       ticketKey: resolvedKey,
       unread,
-      isBaseline: !isKnownUnread && !input.baselineDone.has(rawEv.provider),
+      isBaseline: !isKnownUnread && !providerBaselined,
       correlation
     })
   }
