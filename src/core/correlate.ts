@@ -122,9 +122,15 @@ export function repoMatches(
 }
 
 export function eventBaselineScope(ev: Pick<ActivityEvent, 'provider' | 'repo' | 'kind'>): string | null {
-  if (ev.provider !== 'github' || !ev.repo) return null
-  const feature = ev.kind === 'mr' || ev.kind === 'note' ? 'pulls' : ev.kind === 'build' ? 'actions' : 'issues'
-  return `github:${ev.repo.toLowerCase()}:${feature}`
+  if (!ev.repo) return null
+  if (ev.provider === 'github') {
+    const feature = ev.kind === 'mr' || ev.kind === 'note' ? 'pulls' : ev.kind === 'build' ? 'actions' : 'issues'
+    return `github:${ev.repo.toLowerCase()}:${feature}`
+  }
+  if (ev.provider === 'gitlab') {
+    return `gitlab:${ev.repo.toLowerCase()}:mr`
+  }
+  return null
 }
 
 export interface CorrelateInput {

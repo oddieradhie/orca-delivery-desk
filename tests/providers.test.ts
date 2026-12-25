@@ -1148,4 +1148,100 @@ describe('providers (synthetic fixtures)', () => {
     assert.deepEqual(fallbackCalls, [{ key: 'DEMO-9' }])
     assert.equal(fallbackRes.events.some((e) => e.kind === 'comment' && e.body === 'Fallback comment'), true)
   })
+
+  test('GitLab isolates 403/404 per project or group, rejects all-404 with clear text, and keeps 401/429 fatal', async () => {
+    const baseSettings = {
+      ...DEFAULT_SETTINGS,
+      gitlabEnabled: true,
+      gitlabUrl: 'https://gitlab.example.invalid',
+      gitlabProjects: 'good/app, team/backend'
+    }
+    const mrResponse = (iid: number) =>
+      new Response(JSON.stringify([{ id: iid, iid, title: `MR ${iid}`, state: 'opened', target_branch: 'main', sha: '1112223', author: { name: 'Ben' } }]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      })
+
+    // 1. One project 404 + one healthy project -> succeeds with healthy MR and clear notice.
+    const mixedFetch: typeof fetch = async (url) => {
+      const u = String(url)
+      if (u.includes('team%2Fbackend')) {
+        return new Response('{"message":"404 Project Not Found"}', { status: 404, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (u.includes('/approvals')) return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } })
+      if (u.includes('/notes')) return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+      return mrResponse(10)
+    }
+    const mixed = await fetchGitLab({ settings: baseSettings, token: 'gl-synth-mixed', fetchImpl: mixedFetch })
+    assert.equal(mixed.events.some((e) => e.repo === 'good/app' && e.mrIid === 10), true)
+    assert.deepEqual(mixed.completedScopes, ['gitlab:good/app:mr'])
+    assert.deepEqual(mixed.failedFeatures, [{ repo: 'team/backend', kinds: ['mr', 'note'] }])
+    assert.match(mixed.notice ?? '', /GitLab project "team\/backend" was not found.*group:team\/backend/)
+    assert.equal((mixed.notice ?? '').includes('404 Project Not Found'), false)
+
+    // 2. Group 404 alongside healthy project -> discover and fetch both keep healthy project + group notice.
+    const groupFetch: typeof fetch = async (url) => {
+      const u = String(url)
+      if (u.includes('/groups/missing-group/projects')) {
+        return new Response('{"message":"404 Group Not Found"}', { status: 404, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (u.includes('/approvals')) return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } })
+      if (u.includes('/notes')) return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+      return mrResponse(11)
+    }
+    const groupSettings = { ...baseSettings, gitlabProjects: 'good/app, group:missing-group' }
+    const disc = await discoverGitLabProjects({ settings: groupSettings, token: 'gl-synth-grp', fetchImpl: groupFetch })
+    assert.equal(disc.ok, true)
+    assert.deepEqual(disc.projects.map((p) => p.pathWithNamespace), ['good/app'])
+    assert.match(disc.message, /GitLab group "missing-group" was not found/)
+
+    const groupOnlyDisc = await discoverGitLabProjects({
+      settings: { ...baseSettings, gitlabProjects: 'group:missing-group' },
+      token: 'gl-synth-grp',
+      fetchImpl: groupFetch
+    })
+    assert.equal(groupOnlyDisc.ok, false)
+    assert.match(groupOnlyDisc.message, /GitLab group "missing-group" was not found/)
+    assert.equal(groupOnlyDisc.message.includes('404 Group Not Found'), false)
+
+    // 3. All projects 404 -> throws clean English message (not raw JSON).
+    await assert.rejects(
+      () =>
+        fetchGitLab({
+          settings: { ...baseSettings, gitlabProjects: 'team/backend' },
+          token: 'gl-synth-404',
+          fetchImpl: async () => new Response('{"message":"404 Project Not Found"}', { status: 404 })
+        }),
+      (err: unknown) =>
+        err instanceof Error &&
+        /GitLab project "team\/backend" was not found.*group:team\/backend/.test(err.message) &&
+        !err.message.includes('{"message"')
+    )
+
+    // 4. 401 and 429 still fail the entire provider immediately.
+    for (const fatalStatus of [401, 429]) {
+      await assert.rejects(
+        () =>
+          fetchGitLab({
+            settings: baseSettings,
+            token: 'gl-synth-fatal',
+            fetchImpl: async (url) =>
+              String(url).includes('team%2Fbackend')
+                ? new Response('fatal', { status: fatalStatus })
+                : mrResponse(12)
+          }),
+        (err: unknown) => err instanceof Error && new RegExp(`HTTP ${fatalStatus}`).test(err.message)
+      )
+    }
+
+    // 5. testGitLabConnection returns clear 404 message (not raw JSON).
+    const test404 = await testGitLabConnection({
+      settings: baseSettings,
+      token: 'gl-synth-404',
+      fetchImpl: async () => new Response('{"message":"404 Not Found"}', { status: 404 })
+    })
+    assert.equal(test404.ok, false)
+    assert.match(test404.message, /HTTP 404.*group:<path>/)
+    assert.equal(test404.message.includes('{"message"'), false)
+  })
 })

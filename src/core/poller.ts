@@ -230,12 +230,13 @@ export class PollingCoordinator {
 
           if (Array.isArray(result.completedScopes)) {
             const nextScopes = new Set(state.baselineScopes ?? [])
-            if (p === 'github' && result.activeRepos) {
+            if ((p === 'github' || p === 'gitlab') && result.activeRepos) {
+              const prefix = `${p}:`
               const activeSet = new Set(result.activeRepos.map((r) => r.toLowerCase()))
               for (const s of Array.from(nextScopes)) {
-                if (!s.startsWith('github:')) continue
+                if (!s.startsWith(prefix)) continue
                 const lastColon = s.lastIndexOf(':')
-                const repo = lastColon > 'github:'.length ? s.slice('github:'.length, lastColon).toLowerCase() : ''
+                const repo = lastColon > prefix.length ? s.slice(prefix.length, lastColon).toLowerCase() : ''
                 if (!activeSet.has(repo)) nextScopes.delete(s)
               }
             }

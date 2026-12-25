@@ -81,11 +81,24 @@ interface GitLabApprovals {
   approved_by?: Array<{ user?: { name?: string; username?: string } }>
 }
 
+function gitLabProjectAccessMessage(ref: string): string {
+  return `GitLab project "${ref}" was not found or the token cannot access it. If it is a group, use group:${ref}.`
+}
+
+function gitLabGroupAccessMessage(ref: string): string {
+  return `GitLab group "${ref}" was not found or the token cannot access it.`
+}
+
+function isAccessError(err: unknown): err is ProviderHttpError {
+  return err instanceof ProviderHttpError && (err.status === 403 || err.status === 404)
+}
+
 interface CachedProjectList {
   at: number
   projects: GitLabProjectSummary[]
   truncated: boolean
   source: 'membership' | 'scope'
+  notices?: string[]
 }
 
 function hashToken(token: string): string {
@@ -367,7 +380,7 @@ async function resolveProjects(options: {
   cache?: GitLabProjectCache
   refresh?: boolean
   now: number
-}): Promise<{ projects: GitLabProjectSummary[]; truncated: boolean; source: 'membership' | 'scope'; fromCache: boolean; scopeKey: string }> {
+}): Promise<{ projects: GitLabProjectSummary[]; truncated: boolean; source: 'membership' | 'scope'; fromCache: boolean; scopeKey: string; notices: string[] }> {
   const parsedScope = parseGitLabScope(options.scopeRaw)
   if (!parsedScope.ok) {
     throw new Error(parsedScope.error)
@@ -378,11 +391,12 @@ async function resolveProjects(options: {
   if (!options.refresh && options.cache) {
     const cached = options.cache.get(options.baseUrl, options.token, parsedScope.normalizedKey, options.now)
     if (cached) {
-      return { ...cached, fromCache: true, scopeKey: parsedScope.normalizedKey }
+      return { ...cached, fromCache: true, scopeKey: parsedScope.normalizedKey, notices: cached.notices ?? [] }
     }
   }
 
   const collected: GitLabProjectSummary[] = []
+  const notices: string[] = []
   let truncated = false
 
   if (parsedScope.entries.length === 0) {
@@ -405,20 +419,28 @@ async function resolveProjects(options: {
     for (const entry of parsedScope.entries) {
       if (entry.kind === 'group') {
         const encoded = encodeURIComponent(entry.ref)
-        const res = await fetchPaginatedProjects(
-          (page) =>
-            `${options.baseUrl}/api/v4/groups/${encoded}/projects?include_subgroups=true&with_shared=false&archived=false&simple=true&order_by=last_activity_at&sort=desc&per_page=${GITLAB_PER_PAGE}&page=${page}`,
-          {
-            headers: options.headers,
-            origin: options.origin,
-            timeoutMs: options.timeoutMs,
-            extraSecrets,
-            fetchImpl: options.fetchImpl,
-            maxPages: options.maxDiscoveryPages
+        try {
+          const res = await fetchPaginatedProjects(
+            (page) =>
+              `${options.baseUrl}/api/v4/groups/${encoded}/projects?include_subgroups=true&with_shared=false&archived=false&simple=true&order_by=last_activity_at&sort=desc&per_page=${GITLAB_PER_PAGE}&page=${page}`,
+            {
+              headers: options.headers,
+              origin: options.origin,
+              timeoutMs: options.timeoutMs,
+              extraSecrets,
+              fetchImpl: options.fetchImpl,
+              maxPages: options.maxDiscoveryPages
+            }
+          )
+          collected.push(...res.projects)
+          truncated = truncated || res.truncated
+        } catch (err) {
+          if (isAccessError(err)) {
+            notices.push(gitLabGroupAccessMessage(entry.ref))
+            continue
           }
-        )
-        collected.push(...res.projects)
-        truncated = truncated || res.truncated
+          throw err
+        }
       } else {
         // Explicit project path or numeric project ID: preserve directly without extra lookup.
         const isNumeric = /^\d+$/.test(entry.ref)
@@ -432,16 +454,19 @@ async function resolveProjects(options: {
   }
 
   const unique = dedupProjects(collected)
+  if (unique.length === 0 && notices.length > 0) {
+    throw new Error(notices.join(' '))
+  }
   if (options.cache) {
     options.cache.set(
       options.baseUrl,
       options.token,
       parsedScope.normalizedKey,
-      { projects: unique, truncated, source },
+      { projects: unique, truncated, source, notices },
       options.now
     )
   }
-  return { projects: unique, truncated, source, fromCache: false, scopeKey: parsedScope.normalizedKey }
+  return { projects: unique, truncated, source, fromCache: false, scopeKey: parsedScope.normalizedKey, notices }
 }
 
 function classifyGitLabError(err: unknown, extraSecrets: readonly string[]): {
@@ -459,6 +484,12 @@ function classifyGitLabError(err: unknown, extraSecrets: readonly string[]): {
       return {
         code: 'forbidden',
         message: 'GitLab denied access (HTTP 403). Make sure the token has the read_api scope and access to the requested group or projects.'
+      }
+    }
+    if (err.status === 404) {
+      return {
+        code: 'failed',
+        message: 'GitLab returned HTTP 404. Check the base URL, project/group path, and token access (if it is a group, use group:<path>).'
       }
     }
     if (err.status === 429) {
@@ -562,6 +593,9 @@ export async function discoverGitLabProjects(options: {
     if (resolved.truncated) {
       parts.push('Discovery reached the page limit; narrow your scope to see every project.')
     }
+    if (resolved.notices.length > 0) {
+      parts.push(...resolved.notices)
+    }
     return {
       ok: true,
       source: resolved.source,
@@ -624,7 +658,7 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
       }
   const activeRepos = resolved.projects.map((p) => p.pathWithNamespace)
 
-  const notices: string[] = []
+  const notices: string[] = [...resolved.notices]
   if (partial) {
     notices.push(`Polling ${selectedProjects.length} of ${resolved.projects.length} GitLab projects per cycle (rotating).`)
   }
@@ -634,22 +668,42 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
 
   const events: Omit<ActivityEvent, 'unread' | 'isBaseline' | 'correlation'>[] = []
   const polledRepos: string[] = []
+  const succeededRepos: string[] = []
+  const completedScopes: string[] = []
+  const failedFeatures: Array<{ repo: string; kinds: ActivityEvent['kind'][] }> = []
+  const failedProjectNotices: string[] = []
+  let accessFailures = 0
 
   for (const project of selectedProjects) {
     const projectRef = project.pathWithNamespace
     polledRepos.push(projectRef)
     const encodedProject = encodeURIComponent(projectRef)
     const mrUrl = `${urlCheck.url}/api/v4/projects/${encodedProject}/merge_requests?state=all&order_by=updated_at&sort=desc&per_page=${limit}`
-    const mrRes = await safeFetchText(mrUrl, {
-      headers,
-      expectedOrigin: urlCheck.origin,
-      timeoutMs: options.timeoutMs ?? 12_000,
-      extraSecrets,
-      fetchImpl: options.fetchImpl
-    })
+    let mrRes
+    try {
+      mrRes = await safeFetchText(mrUrl, {
+        headers,
+        expectedOrigin: urlCheck.origin,
+        timeoutMs: options.timeoutMs ?? 12_000,
+        extraSecrets,
+        fetchImpl: options.fetchImpl
+      })
+    } catch (err) {
+      if (isAccessError(err)) {
+        accessFailures += 1
+        const msg = gitLabProjectAccessMessage(projectRef)
+        failedProjectNotices.push(msg)
+        notices.push(msg)
+        failedFeatures.push({ repo: projectRef, kinds: ['mr', 'note'] })
+        continue
+      }
+      throw err
+    }
 
     const mrs = JSON.parse(mrRes.text) as GitLabMergeRequest[]
     if (!Array.isArray(mrs)) continue
+    succeededRepos.push(projectRef)
+    completedScopes.push(`gitlab:${projectRef.toLowerCase()}:mr`)
 
     for (const mr of mrs) {
       if (!mr || typeof mr.iid !== 'number') continue
@@ -761,11 +815,15 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
     }
   }
 
+  if (succeededRepos.length === 0 && (accessFailures > 0 || resolved.notices.length > 0)) {
+    throw new Error(Array.from(new Set([...resolved.notices, ...failedProjectNotices])).join(' '))
+  }
+
   let baselineComplete = true
   if (options.cache) {
-    options.cache.markBaselinePolled(urlCheck.url, token, resolved.scopeKey, polledRepos)
+    options.cache.markBaselinePolled(urlCheck.url, token, resolved.scopeKey, succeededRepos)
     baselineComplete = options.cache.isBaselineComplete(urlCheck.url, token, resolved.scopeKey, activeRepos)
-  } else if (partial) {
+  } else if (partial || failedFeatures.length > 0) {
     baselineComplete = false
   }
 
@@ -775,7 +833,9 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
     partial,
     polledRepos,
     activeRepos,
+    failedFeatures: failedFeatures.length > 0 ? failedFeatures : undefined,
+    completedScopes,
     baselineComplete,
-    notice: notices.length > 0 ? notices.join(' ') : null
+    notice: notices.length > 0 ? Array.from(new Set(notices)).join(' ') : null
   }
 }

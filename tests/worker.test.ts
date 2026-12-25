@@ -2021,4 +2021,144 @@ describe('worker integration', () => {
       await worker.deactivate()
     }
   })
+
+  test('GitLab mixed 404 + healthy scope stays ok with notice across restart, notifies healthy, baselines recovered without flood', async () => {
+    const origFetch = globalThis.fetch
+    const now = Date.now()
+    const nowIso = new Date(now - 60_000).toISOString()
+    const oldIso = new Date(now - 3 * 24 * 60 * 60 * 1000).toISOString()
+    let backend404 = true
+    let goodSeq = 1
+
+    globalThis.fetch = (async (url: string | URL) => {
+      const u = String(url)
+      if (u.includes('/approvals')) return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } })
+      if (u.includes('/notes')) return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+      if (u.includes('team%2Fbackend')) {
+        if (backend404) {
+          return new Response('{"message":"404 Project Not Found"}', { status: 404, headers: { 'Content-Type': 'application/json' } })
+        }
+        return new Response(
+          JSON.stringify([{ id: 90, iid: 90, title: 'Old backend MR', state: 'opened', target_branch: 'main', sha: 'aaa9991', updated_at: oldIso, author: { name: 'Ben' } }]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+      if (u.includes('good%2Fapp')) {
+        const items = Array.from({ length: goodSeq }, (_, i) => ({
+          id: 10 + i,
+          iid: 10 + i,
+          title: `Good MR ${10 + i}`,
+          state: 'opened',
+          target_branch: 'main',
+          sha: `bbb000${i}`,
+          updated_at: nowIso,
+          author: { name: 'Dana' }
+        }))
+        return new Response(JSON.stringify(items), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }) as typeof fetch
+
+    const first = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: {
+        gitlabEnabled: true,
+        gitlabUrl: 'https://gitlab.example.invalid',
+        gitlabProjects: 'good/app, team/backend'
+      },
+      secrets: { 'gitlab.token': 'gl-synth-mixed-worker' }
+    })
+    try {
+      const c1 = await first.request<AppSnapshot>('delivery.pollNow')
+      assert.equal(c1.providers.gitlab.state, 'ok')
+      assert.match(c1.providers.gitlab.notice ?? '', /team\/backend.*group:team\/backend/)
+      assert.equal(c1.events.some((e) => e.repo === 'good/app' && e.mrIid === 10 && e.unread), false, 'initial baseline is read')
+
+      // New MR on healthy good/app while team/backend is still 404 MUST notify!
+      goodSeq = 2
+      const c2 = await first.request<AppSnapshot>('delivery.pollNow')
+      assert.equal(c2.events.some((e) => e.repo === 'good/app' && e.mrIid === 11 && e.unread), true, 'healthy project notifies despite 404 sibling')
+
+      // Restart with mixed scope: stays ok with notice, good/app remains baselined.
+      const saved = first.data()
+      await first.deactivate()
+
+      const second = await mountTestWorker(workerModule, {
+        secretProtection: 'os-keyring',
+        storage: saved.storage,
+        settings: saved.settings,
+        secrets: saved.secrets
+      })
+      try {
+        const afterRestart = await second.request<AppSnapshot>('delivery.pollNow')
+        assert.equal(afterRestart.providers.gitlab.state, 'ok')
+        assert.match(afterRestart.providers.gitlab.notice ?? '', /team\/backend/)
+
+        // team/backend recovers -> old MR is silent baseline (no notification flood!).
+        backend404 = false
+        const recovered = await second.request<AppSnapshot>('delivery.pollNow')
+        assert.equal(recovered.providers.gitlab.state, 'ok')
+        assert.equal(recovered.providers.gitlab.notice, null)
+        assert.equal(recovered.events.some((e) => e.repo === 'team/backend' && e.mrIid === 90 && e.unread), false, 'recovered project must be silently baselined')
+      } finally {
+        await second.deactivate()
+      }
+    } finally {
+      globalThis.fetch = origFetch
+      await first.deactivate().catch(() => undefined)
+    }
+  })
+
+  test('changing connection config resets provider health from ok to ready without affecting other providers (all 6 sources)', async () => {
+    const seeded = createEmptyModeState()
+    const now = Date.now()
+    for (const p of PROVIDER_IDS) {
+      seeded.providerHealth[p] = {
+        ...seeded.providerHealth[p],
+        state: 'ok',
+        lastAttemptAt: now,
+        lastSuccessAt: now,
+        consecutiveErrors: 0,
+        lastError: null
+      }
+    }
+    const worker = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: {
+        kerjanEnabled: true, kerjanUrl: 'https://kerjan.example.invalid/mcp', kerjanProject: 'A',
+        gitlabEnabled: true, gitlabUrl: 'https://gitlab.example.invalid', gitlabProjects: 'team/a',
+        jenkinsEnabled: true, jenkinsUrl: 'https://jenkins.example.invalid', jenkinsJobs: 'job-a',
+        jiraEnabled: true, jiraUrl: 'https://site.atlassian.net', jiraEmail: 'r@example.invalid', jiraProjects: 'SYN',
+        linearEnabled: true, linearTeams: 'ENG',
+        githubEnabled: true, githubRepos: 'example/a'
+      },
+      storage: { [LIVE_STORAGE_KEY]: seeded },
+      secrets: {
+        'kerjan.token': 'kj-1', 'gitlab.token': 'gl-1', 'jenkins.token': 'jn-1',
+        'jira.token': 'jr-1', 'linear.token': 'ln-1', 'github.token': 'gh-1'
+      }
+    })
+    try {
+      const patches: Array<[ProviderId, Record<string, unknown>]> = [
+        ['kerjan', { kerjanProject: 'B' }],
+        ['gitlab', { gitlabProjects: 'team/b' }],
+        ['jenkins', { jenkinsJobs: 'job-b' }],
+        ['jira', { jiraProjects: 'LAY' }],
+        ['linear', { linearTeams: 'PRD' }],
+        ['github', { githubRepos: 'example/b' }]
+      ]
+      for (const [target, patch] of patches) {
+        const res = await worker.request<SettingsUpdateResult>('delivery.updateSettings', patch)
+        assert.equal(res.ok, true)
+        assert.equal(res.snapshot.providers[target].state, 'ready', `${target} must reset to ready after config change`)
+        for (const other of PROVIDER_IDS) {
+          if (patches.findIndex(([p]) => p === other) > patches.findIndex(([p]) => p === target)) {
+            assert.equal(res.snapshot.providers[other].state, 'ok', `${other} must stay ok when ${target} changes`)
+          }
+        }
+      }
+    } finally {
+      await worker.deactivate()
+    }
+  })
 })

@@ -584,6 +584,67 @@ export default function activate(orca: OrcaWorkerApi): void {
     return buildSnapshot()
   }
 
+  const markProviderNeedsCheck = (p: ProviderId): void => {
+    const h = liveState.providerHealth[p]
+    h.lastSuccessAt = null
+    h.nextRetryAt = null
+    h.consecutiveErrors = 0
+    h.lastError = null
+    h.notice = null
+    if (h.state === 'ok' || h.state === 'backoff' || h.state === 'error') {
+      h.state = 'ready'
+    }
+  }
+
+  const changedConnectionProviders = (prev: DeliverySettings, next: DeliverySettings): ProviderId[] => {
+    const httpFlagsChanged =
+      next.allowLocalHttp !== prev.allowLocalHttp || next.allowPrivateHttp !== prev.allowPrivateHttp
+    const isHttp = (u: string) => u.trim().toLowerCase().startsWith('http://')
+    const out: ProviderId[] = []
+    if (
+      next.kerjanUrl !== prev.kerjanUrl ||
+      next.kerjanProject !== prev.kerjanProject ||
+      (httpFlagsChanged && (isHttp(next.kerjanUrl) || isHttp(prev.kerjanUrl)))
+    ) {
+      out.push('kerjan')
+    }
+    if (
+      next.gitlabUrl !== prev.gitlabUrl ||
+      next.gitlabProjects !== prev.gitlabProjects ||
+      (httpFlagsChanged && (isHttp(next.gitlabUrl) || isHttp(prev.gitlabUrl)))
+    ) {
+      out.push('gitlab')
+    }
+    if (
+      next.jenkinsUrl !== prev.jenkinsUrl ||
+      next.jenkinsJobs !== prev.jenkinsJobs ||
+      next.jenkinsUsername !== prev.jenkinsUsername ||
+      next.fetchBuildLogs !== prev.fetchBuildLogs ||
+      (httpFlagsChanged && (isHttp(next.jenkinsUrl) || isHttp(prev.jenkinsUrl)))
+    ) {
+      out.push('jenkins')
+    }
+    if (
+      next.jiraUrl !== prev.jiraUrl ||
+      next.jiraEmail !== prev.jiraEmail ||
+      next.jiraProjects !== prev.jiraProjects
+    ) {
+      out.push('jira')
+    }
+    if (next.linearTeams !== prev.linearTeams) {
+      out.push('linear')
+    }
+    if (
+      next.githubRepos !== prev.githubRepos ||
+      next.githubIssuesEnabled !== prev.githubIssuesEnabled ||
+      next.githubPullsEnabled !== prev.githubPullsEnabled ||
+      next.githubActionsEnabled !== prev.githubActionsEnabled
+    ) {
+      out.push('github')
+    }
+    return out
+  }
+
   const syncProviderHealth = (runners = makeRunners()): boolean => {
     let needsHttpsNotice = false
     for (const p of PROVIDER_IDS) {
@@ -638,6 +699,25 @@ export default function activate(orca: OrcaWorkerApi): void {
         await persistModeState('live')
       } else {
         liveState.baselineScopes = []
+      }
+    }
+    // One-time upgrade for legacy GitLab baselineDone stores without per-project gitlab:* scopes:
+    // seed only repos that already produced GitLab events so healthy repos keep notifying while
+    // inaccessible or newly recovered projects are silently baselined without flooding.
+    if (
+      liveState.baselineDone.includes('gitlab') &&
+      !liveState.baselineScopes.some((s) => s.startsWith('gitlab:'))
+    ) {
+      const seenRepos = new Set<string>()
+      for (const ev of liveState.events) {
+        if (ev.provider === 'gitlab' && ev.repo) seenRepos.add(ev.repo.toLowerCase())
+      }
+      if (seenRepos.size > 0) {
+        liveState.baselineScopes = [
+          ...liveState.baselineScopes,
+          ...Array.from(seenRepos).map((r) => `gitlab:${r}:mr`)
+        ]
+        await persistModeState('live')
       }
     }
 
@@ -972,6 +1052,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       next.allowPrivateHttp !== settings.allowPrivateHttp
     const githubCacheInvalidated = next.githubRepos !== settings.githubRepos
 
+    const changedProviders = changedConnectionProviders(settings, next)
     const modeChanged = next.demoMode !== settings.demoMode
     if (modeChanged) {
       queuedFullPoll = null
@@ -979,6 +1060,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
     settings = next
 
+    for (const p of changedProviders) {
+      markProviderNeedsCheck(p)
+    }
     if (gitlabCacheInvalidated) {
       gitlabCache.clear()
       poller.resetProvider('gitlab')
@@ -1231,12 +1315,12 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (provider === 'gitlab') {
         gitlabCache.clear()
         poller.resetProvider('gitlab')
-        liveState.providerHealth.gitlab.notice = null
+        liveState.baselineScopes = (liveState.baselineScopes ?? []).filter((s) => !s.startsWith('gitlab:'))
+        liveState.baselineDone = liveState.baselineDone.filter((p) => p !== 'gitlab')
       }
       if (provider === 'github') {
         githubCache.clear()
         poller.resetProvider('github')
-        liveState.providerHealth.github.notice = null
         liveState.providerHealth.github.itemCount = 0
         liveState.baselineScopes = (liveState.baselineScopes ?? []).filter((s) => !s.startsWith('github:'))
         liveState.events = liveState.events.filter((e) => e.provider !== 'github')
@@ -1245,6 +1329,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         liveState.seenIds.github = []
         recentNotifications = recentNotifications.filter((e) => e.provider !== 'github')
       }
+      markProviderNeedsCheck(provider)
       syncProviderHealth()
       await persistModeState('live')
       await broadcastState()
@@ -1278,12 +1363,12 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (provider === 'gitlab') {
         gitlabCache.clear()
         poller.resetProvider('gitlab')
-        liveState.providerHealth.gitlab.notice = null
+        liveState.baselineScopes = (liveState.baselineScopes ?? []).filter((s) => !s.startsWith('gitlab:'))
+        liveState.baselineDone = liveState.baselineDone.filter((p) => p !== 'gitlab')
       }
       if (provider === 'github') {
         githubCache.clear()
         poller.resetProvider('github')
-        liveState.providerHealth.github.notice = null
         liveState.providerHealth.github.itemCount = 0
         liveState.baselineScopes = (liveState.baselineScopes ?? []).filter((s) => !s.startsWith('github:'))
         liveState.events = liveState.events.filter((e) => e.provider !== 'github')
@@ -1292,6 +1377,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         liveState.seenIds.github = []
         recentNotifications = recentNotifications.filter((e) => e.provider !== 'github')
       }
+      markProviderNeedsCheck(provider)
       if (makeRunners()[provider].isEnabled(settings)) {
         liveState.providerHealth[provider].state = 'unconfigured'
         liveState.providerHealth[provider].lastError = `The ${provider} token is not saved in Orca secrets.`
@@ -1417,6 +1503,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       try {
         const raw = await orca.settings.get()
         const next = coerceSettings(raw as Record<string, unknown>)
+        const changedProviders = changedConnectionProviders(settings, next)
         if (
           next.gitlabUrl !== settings.gitlabUrl ||
           next.gitlabProjects !== settings.gitlabProjects ||
@@ -1436,6 +1523,9 @@ export default function activate(orca: OrcaWorkerApi): void {
           modeEpoch += 1
         }
         settings = next
+        for (const p of changedProviders) {
+          markProviderNeedsCheck(p)
+        }
         if (settings.demoMode) ensureDemoSeeded()
         syncProviderHealth()
         scheduleNextPoll()
