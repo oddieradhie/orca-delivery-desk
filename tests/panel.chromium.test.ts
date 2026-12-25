@@ -1788,6 +1788,46 @@ window.__handlers['delivery.deleteSecret'] = async function (input) {
 
       await click(page, '[data-action="open-settings"]')
       await waitFor(page, 'document.querySelectorAll("#layer .provider-card [data-provider-mark]").length === 6')
+      const expectedColors = {
+        dark: {
+          kerjan: { bg: 'rgb(48, 42, 82)', fg: 'rgb(203, 184, 255)' },
+          gitlab: { bg: 'rgb(66, 43, 31)', fg: 'rgb(255, 176, 120)' },
+          jenkins: { bg: 'rgb(31, 52, 71)', fg: 'rgb(133, 203, 255)' },
+          jira: { bg: 'rgb(27, 54, 58)', fg: 'rgb(108, 227, 227)' },
+          linear: { bg: 'rgb(41, 48, 82)', fg: 'rgb(179, 194, 255)' },
+          github: { bg: 'rgb(31, 56, 43)', fg: 'rgb(124, 227, 171)' }
+        },
+        light: {
+          kerjan: { bg: 'rgb(238, 234, 255)', fg: 'rgb(86, 58, 176)' },
+          gitlab: { bg: 'rgb(255, 240, 229)', fg: 'rgb(184, 69, 15)' },
+          jenkins: { bg: 'rgb(229, 243, 255)', fg: 'rgb(14, 90, 158)' },
+          jira: { bg: 'rgb(226, 247, 247)', fg: 'rgb(10, 104, 110)' },
+          linear: { bg: 'rgb(232, 236, 255)', fg: 'rgb(52, 68, 176)' },
+          github: { bg: 'rgb(229, 247, 237)', fg: 'rgb(20, 107, 63)' }
+        }
+      } as const
+      for (const theme of ['dark', 'light'] as const) {
+        await page.evaluate(`(() => {
+          document.documentElement.classList.remove('dark', 'light');
+          document.documentElement.classList.add('${theme}');
+        })()`)
+        const computed = await page.evaluate<Record<string, { bg: string; fg: string }>>(`(() => {
+          const out = {};
+          for (const el of document.querySelectorAll('#layer .provider-card [data-provider-mark]')) {
+            const p = el.getAttribute('data-provider-mark');
+            const cs = getComputedStyle(el);
+            out[p] = { bg: cs.backgroundColor, fg: cs.color };
+          }
+          return out;
+        })()`)
+        const uniqueFg = new Set(Object.values(computed).map((c) => c.fg))
+        const uniqueBg = new Set(Object.values(computed).map((c) => c.bg))
+        assert.equal(uniqueFg.size, 6, `all six icon foregrounds must be distinct in ${theme}`)
+        assert.equal(uniqueBg.size, 6, `all six icon backgrounds must be distinct in ${theme}`)
+        for (const p of ['kerjan', 'gitlab', 'jenkins', 'jira', 'linear', 'github'] as const) {
+          assert.deepEqual(computed[p], expectedColors[theme][p], `${p} computed color in ${theme}`)
+        }
+      }
       const settingOverflow = await page.evaluate<boolean>(
         'document.querySelector(".drawer").scrollWidth > document.querySelector(".drawer").clientWidth + 1'
       )

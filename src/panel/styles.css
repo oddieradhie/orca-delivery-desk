@@ -304,8 +304,8 @@ html.light #app .unread { background: #4f5bd5; }
   height: 29px;
   flex: none;
   border-radius: 8px;
-  background: #302a52;
-  color: #cbb8ff;
+  background: var(--prov-bg, #302a52);
+  color: var(--prov-fg, #cbb8ff);
   margin-top: 1px;
 }
 .prov-kerjan { --prov-bg: #302a52; --prov-fg: #cbb8ff; }
@@ -320,7 +320,6 @@ html.light #app .prov-jenkins { --prov-bg: #e5f3ff; --prov-fg: #0e5a9e; }
 html.light #app .prov-jira { --prov-bg: #e2f7f7; --prov-fg: #0a686e; }
 html.light #app .prov-linear { --prov-bg: #e8ecff; --prov-fg: #3444b0; }
 html.light #app .prov-github { --prov-bg: #e5f7ed; --prov-fg: #146b3f; }
-.mark[class*="prov-"] { background: var(--prov-bg); color: var(--prov-fg); }
 .prov-mini {
   display: inline-flex;
   align-items: center;
@@ -329,7 +328,7 @@ html.light #app .prov-github { --prov-bg: #e5f7ed; --prov-fg: #146b3f; }
   flex: none;
 }
 .prov-foot-item { gap: 4px; }
-html.light #app .mark { background: #eeeaff; color: #563ab0; }
+html.light #app .mark:not([class*="prov-"]) { background: #eeeaff; color: #563ab0; }
 
 .tag {
   font-weight: 500;
