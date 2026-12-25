@@ -170,6 +170,17 @@ export class PollingCoordinator {
 
         try {
           const result = await runner.fetch()
+          const failedByRepo = new Map<string, Set<ActivityEvent['kind']>>()
+          for (const ff of result.failedFeatures ?? []) {
+            const key = ff.repo.toLowerCase()
+            let set = failedByRepo.get(key)
+            if (!set) {
+              set = new Set<ActivityEvent['kind']>()
+              failedByRepo.set(key, set)
+            }
+            for (const kind of ff.kinds) set.add(kind)
+          }
+
           if (result.partial && result.polledRepos) {
             const polled = new Set(result.polledRepos.map((r) => r.toLowerCase()))
             const active = result.activeRepos ? new Set(result.activeRepos.map((r) => r.toLowerCase())) : null
@@ -177,10 +188,34 @@ export class PollingCoordinator {
               if (!e.repo) return false
               const repoLower = e.repo.toLowerCase()
               if (active && !active.has(repoLower)) return false
-              return !polled.has(repoLower)
+              if (!polled.has(repoLower)) return true
+              return Boolean(failedByRepo.get(repoLower)?.has(e.kind))
+            })
+            const keptTickets = this.lastRawTickets[p].filter((t) => {
+              if (!t.repo) return false
+              const repoLower = t.repo.toLowerCase()
+              if (active && !active.has(repoLower)) return false
+              if (!polled.has(repoLower)) return true
+              return Boolean(failedByRepo.get(repoLower)?.has('ticket'))
             })
             this.lastRawEvents[p] = [...result.events, ...keptEvents]
-            this.lastRawTickets[p] = result.tickets.length > 0 ? result.tickets : this.lastRawTickets[p]
+            this.lastRawTickets[p] = [...result.tickets, ...keptTickets]
+          } else if (failedByRepo.size > 0) {
+            const active = result.activeRepos ? new Set(result.activeRepos.map((r) => r.toLowerCase())) : null
+            const keptEvents = this.lastRawEvents[p].filter((e) => {
+              if (!e.repo) return false
+              const repoLower = e.repo.toLowerCase()
+              if (active && !active.has(repoLower)) return false
+              return Boolean(failedByRepo.get(repoLower)?.has(e.kind))
+            })
+            const keptTickets = this.lastRawTickets[p].filter((t) => {
+              if (!t.repo) return false
+              const repoLower = t.repo.toLowerCase()
+              if (active && !active.has(repoLower)) return false
+              return Boolean(failedByRepo.get(repoLower)?.has('ticket'))
+            })
+            this.lastRawEvents[p] = [...result.events, ...keptEvents]
+            this.lastRawTickets[p] = [...result.tickets, ...keptTickets]
           } else {
             this.lastRawTickets[p] = result.tickets
             this.lastRawEvents[p] = result.events

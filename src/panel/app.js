@@ -493,6 +493,10 @@
           ? '<div class="corr-banner">' + icon('warn', 16) + '<span><b>Correlation ambiguous:</b> ' + esc(corr.reason) + '</span></div>'
           : '';
 
+    const mrProvider = ticket && ticket.mr ? (ticket.mr.provider || 'gitlab') : 'gitlab';
+    const mrIsGitHub = mrProvider === 'github';
+    const buildProvider = ticket && ticket.build ? (ticket.build.provider || 'jenkins') : 'jenkins';
+    const buildIsGitHub = buildProvider === 'github';
     const timeline = ticket
       ? (
         '<div class="spread"><b class="section">Ticket activity</b>' +
@@ -500,16 +504,18 @@
         '<div class="track">' +
         renderStep(primaryTracker, PROVIDER_NAMES[primaryTracker], primaryKeyText + ' · ' + primaryCommentCount + ' comments', tag(ticket.state, ticket.tone), ticket.url) +
         renderStep(
-          'gitlab',
-          'GitLab' + (ticket.mr ? ' · !' + ticket.mr.iid : ''),
+          mrProvider,
+          (mrIsGitHub ? 'GitHub PR' : 'GitLab') + (ticket.mr ? (mrIsGitHub ? ' · #' : ' · !') + ticket.mr.iid : ''),
           ticket.mr ? ticket.mr.repo + ' → ' + ticket.mr.targetBranch : 'No merge request yet',
           ticket.mr ? tag(ticket.mr.reviewLabel, ticket.mr.reviewTone) : '',
           ticket.mr && ticket.mr.url
         ) +
         renderStep(
-          'jenkins',
-          'Jenkins' + (ticket.build ? ' · #' + ticket.build.number : ''),
-          ticket.build ? ticket.build.jobName : 'No build yet',
+          buildProvider,
+          (buildIsGitHub ? 'GitHub Actions' : 'Jenkins') + (ticket.build ? ' · #' + ticket.build.number : ''),
+          ticket.build
+            ? (ticket.build.jobName + (ticket.build.branch && !ticket.build.jobName.includes(ticket.build.branch) ? ' · ' + ticket.build.branch : ''))
+            : 'No build yet',
           ticket.build ? tag(ticket.build.resultLabel, ticket.build.resultTone) : '',
           ticket.build && ticket.build.url
         ) +
@@ -1414,8 +1420,8 @@
       '</select></label>' +
       '<div class="group"><span class="label">Context included</span><div class="checks">' +
       '<span class="line s">' + icon('check', 13) + 'Ticket & activity</span>' +
-      (ticket && ticket.mr ? '<label class="check"><input type="checkbox" data-draft-check="includeMr"' + (d.includeMr ? ' checked' : '') + '> MR !' + ticket.mr.iid + '</label>' : '') +
-      (ticket && ticket.build ? '<label class="check"><input type="checkbox" data-draft-check="includeBuild"' + (d.includeBuild ? ' checked' : '') + '> Build #' + ticket.build.number + '</label>' : '') +
+      (ticket && ticket.mr ? '<label class="check"><input type="checkbox" data-draft-check="includeMr"' + (d.includeMr ? ' checked' : '') + '> ' + (ticket.mr.provider === 'github' ? 'PR #' : 'MR !') + ticket.mr.iid + '</label>' : '') +
+      (ticket && ticket.build ? '<label class="check"><input type="checkbox" data-draft-check="includeBuild"' + (d.includeBuild ? ' checked' : '') + '> ' + (ticket.build.provider === 'github' ? 'Run #' : 'Build #') + ticket.build.number + '</label>' : '') +
       (ev.logSnippet ? '<label class="check"><input type="checkbox" data-draft-check="includeLog"' + (d.includeLog ? ' checked' : '') + '> Redacted log excerpt (opt-in)</label>' : '') +
       '</div></div>' +
       capNotes +
@@ -1438,8 +1444,12 @@
       ticket ? ticket.key + ' · ' + ticket.title : (ev.ticketKey ? ev.ticketKey + ' · ' : '') + ev.title,
       PROVIDER_NAMES[ev.provider] + ' · ' + ev.title + ' · ' + ev.author,
       '“' + ev.body + '”',
-      d.includeMr && ticket && ticket.mr ? 'GitLab !' + ticket.mr.iid + ' · ' + ticket.mr.reviewLabel + (ticket.mr.sha ? ' (' + ticket.mr.sha.slice(0, 7) + ')' : '') : '',
-      d.includeBuild && ticket && ticket.build ? 'Jenkins #' + ticket.build.number + ' · ' + ticket.build.resultLabel + (ticket.build.sha ? ' (' + ticket.build.sha.slice(0, 7) + ')' : '') : '',
+      d.includeMr && ticket && ticket.mr
+        ? (ticket.mr.provider === 'github' ? 'GitHub PR #' : 'GitLab !') + ticket.mr.iid + ' · ' + ticket.mr.reviewLabel + (ticket.mr.sha ? ' (' + ticket.mr.sha.slice(0, 7) + ')' : '') + (safeHref(ticket.mr.url) ? ' · ' + safeHref(ticket.mr.url) : '')
+        : '',
+      d.includeBuild && ticket && ticket.build
+        ? (ticket.build.provider === 'github' ? 'GitHub Actions #' : 'Jenkins #') + ticket.build.number + ' · ' + ticket.build.resultLabel + (ticket.build.sha ? ' (' + ticket.build.sha.slice(0, 7) + ')' : '') + (safeHref(ticket.build.url) ? ' · ' + safeHref(ticket.build.url) : '')
+        : '',
       d.includeLog && ev.logSnippet ? '\n[Redacted log excerpt]\n' + ev.logSnippet : '',
       task ? '\n' + task : ''
     ].filter(Boolean);

@@ -287,6 +287,20 @@ function isRateLimitError(err: unknown): boolean {
   return err instanceof ProviderHttpError && (err.status === 429 || (err.status === 403 && err.retryAfterMs !== undefined))
 }
 
+// Sanitized summary for per-feature notices: never echoes tokens or HTTP response bodies.
+function describeFeatureError(err: unknown): string {
+  if (err instanceof ProviderHttpError) {
+    if (err.status === 401) return 'HTTP 401 — check that your GitHub token is valid and not expired'
+    if (err.status > 0) return `HTTP ${err.status}`
+    if (/timed out/i.test(err.message)) return 'request timed out'
+    if (/cancelled/i.test(err.message)) return 'request cancelled'
+    if (/exceeds the safe limit/i.test(err.message)) return 'response exceeded the safe size limit'
+    return 'network error'
+  }
+  if (err instanceof SyntaxError) return 'invalid JSON response'
+  return 'unexpected error'
+}
+
 function classifyGitHubError(err: unknown, extraSecrets: readonly string[]): {
   code: 'unauthorized' | 'forbidden' | 'rate_limited' | 'failed'
   message: string
@@ -512,6 +526,8 @@ export async function fetchGitHub(options: GitHubProviderOptions): Promise<Provi
       }
   const activeRepos = resolved.repos.map((r) => r.fullName)
   const polledRepos: string[] = []
+  const baselineReadyRepos: string[] = []
+  const failedFeatures: Array<{ repo: string; kinds: ActivityEvent['kind'][] }> = []
   const notices: string[] = []
   if (partial) {
     notices.push(`Polling ${selectedRepos.length} of ${resolved.repos.length} GitHub repositories per cycle (rotating).`)
@@ -531,6 +547,7 @@ export async function fetchGitHub(options: GitHubProviderOptions): Promise<Provi
     const repo = repoObj.fullName
     polledRepos.push(repo)
     let featureFailures = 0
+    let hardFailures = 0
     let lastHardError: unknown = null
 
     if (options.settings.githubIssuesEnabled) {
@@ -538,27 +555,31 @@ export async function fetchGitHub(options: GitHubProviderOptions): Promise<Provi
         await fetchIssuesForRepo(repo, since, headers, extraSecrets, now, timeoutMs, options.fetchImpl, tickets, events)
       } catch (err) {
         if (isRateLimitError(err)) throw err
+        featureFailures += 1
         if (err instanceof ProviderHttpError && (err.status === 403 || err.status === 404)) {
-          featureFailures += 1
           notices.push(`Issues permission missing for ${repo}; grant Issues: Read-only to your GitHub token.`)
         } else {
-          featureFailures += 1
+          hardFailures += 1
           lastHardError = err
+          failedFeatures.push({ repo, kinds: ['ticket', 'comment'] })
+          notices.push(`Issues failed for ${repo} (${describeFeatureError(err)}); kept previous cached items.`)
         }
       }
     }
 
     if (options.settings.githubPullsEnabled) {
       try {
-        await fetchPullsForRepo(repo, cutoffMs, headers, extraSecrets, now, timeoutMs, options.fetchImpl, events)
+        await fetchPullsForRepo(repo, cutoffMs, headers, extraSecrets, now, timeoutMs, options.fetchImpl, events, notices)
       } catch (err) {
         if (isRateLimitError(err)) throw err
+        featureFailures += 1
         if (err instanceof ProviderHttpError && (err.status === 403 || err.status === 404)) {
-          featureFailures += 1
           notices.push(`Pull requests permission missing for ${repo}; grant Pull requests: Read-only to your GitHub token.`)
         } else {
-          featureFailures += 1
+          hardFailures += 1
           lastHardError = err
+          failedFeatures.push({ repo, kinds: ['mr', 'note'] })
+          notices.push(`Pull requests failed for ${repo} (${describeFeatureError(err)}); kept previous cached items.`)
         }
       }
     }
@@ -568,12 +589,14 @@ export async function fetchGitHub(options: GitHubProviderOptions): Promise<Provi
         await fetchActionsForRepo(repo, cutoffMs, headers, extraSecrets, now, timeoutMs, options.fetchImpl, events)
       } catch (err) {
         if (isRateLimitError(err)) throw err
+        featureFailures += 1
         if (err instanceof ProviderHttpError && (err.status === 403 || err.status === 404)) {
-          featureFailures += 1
           notices.push(`Actions permission missing for ${repo}; grant Actions: Read-only to your GitHub token.`)
         } else {
-          featureFailures += 1
+          hardFailures += 1
           lastHardError = err
+          failedFeatures.push({ repo, kinds: ['build'] })
+          notices.push(`Actions failed for ${repo} (${describeFeatureError(err)}); kept previous cached items.`)
         }
       }
     }
@@ -581,13 +604,16 @@ export async function fetchGitHub(options: GitHubProviderOptions): Promise<Provi
     if (lastHardError && featureFailures === enabledCount) {
       throw lastHardError
     }
+    if (hardFailures === 0) {
+      baselineReadyRepos.push(repo)
+    }
   }
 
   let baselineComplete = true
   if (options.cache) {
-    options.cache.markBaselinePolled(token, resolved.scopeKey, polledRepos)
+    options.cache.markBaselinePolled(token, resolved.scopeKey, baselineReadyRepos)
     baselineComplete = options.cache.isBaselineComplete(token, resolved.scopeKey, activeRepos)
-  } else if (partial) {
+  } else if (partial || failedFeatures.length > 0) {
     baselineComplete = false
   }
 
@@ -597,6 +623,7 @@ export async function fetchGitHub(options: GitHubProviderOptions): Promise<Provi
     partial,
     polledRepos,
     activeRepos,
+    failedFeatures: failedFeatures.length > 0 ? failedFeatures : undefined,
     baselineComplete,
     notice: notices.length > 0 ? Array.from(new Set(notices)).join(' ') : null
   }
@@ -651,7 +678,8 @@ async function fetchPullsForRepo(
   now: number,
   timeoutMs: number,
   fetchImpl: typeof fetch | undefined,
-  events: Omit<ActivityEvent, 'unread' | 'isBaseline' | 'correlation'>[]
+  events: Omit<ActivityEvent, 'unread' | 'isBaseline' | 'correlation'>[],
+  notices: string[]
 ): Promise<void> {
   const url = `${API}/repos/${repoPath(repo)}/pulls?state=all&sort=updated&direction=desc&per_page=${PR_PAGE_SIZE}&page=1`
   const res = await safeFetchText(url, { headers, expectedOrigin: API, timeoutMs, extraSecrets, fetchImpl })
@@ -661,8 +689,9 @@ async function fetchPullsForRepo(
   let reviewFetches = 0
   for (const pr of pulls) {
     if (!pr || typeof pr.number !== 'number') continue
-    const updatedAt = pickTimestamp(pr.merged_at ?? pr.updated_at, now)
-    if (pr.updated_at && updatedAt < cutoffMs) continue
+    // Filter and timestamp by updated_at so older merged PRs with recent activity/reviews remain visible.
+    const updatedAt = pickTimestamp(pr.updated_at ?? pr.merged_at, now)
+    if ((pr.updated_at || pr.merged_at) && updatedAt < cutoffMs) continue
 
     const sha = pr.head?.sha
     const targetBranch = pr.base?.ref ?? 'main'
@@ -742,7 +771,10 @@ async function fetchPullsForRepo(
       }
     } catch (err) {
       if (isRateLimitError(err)) throw err
-      // Skip optional reviews fetch if restricted; PR event stays intact.
+      if (!(err instanceof ProviderHttpError && (err.status === 403 || err.status === 404))) {
+        notices.push(`Pull request reviews failed for ${repo} #${pr.number} (${describeFeatureError(err)}).`)
+      }
+      // Keep the PR event intact if its reviews request fails.
     }
   }
 }

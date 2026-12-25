@@ -674,4 +674,175 @@ describe('GitHub discovery, PRs, reviews, Actions, and permission isolation', ()
     assert.equal(res.events.some((e) => e.body.includes('Draft ignored')), false)
     assert.equal(res.events.some((e) => e.kind === 'build' && e.stateLabel === 'Failed' && e.buildNumber === 55), true)
   })
+
+  test('surfaces sanitized per-feature notice on Issues 500/401/corrupt JSON while Pulls 200 succeeds', async () => {
+    const nowIso = new Date().toISOString()
+    const secretToken = 'ghp_synth_secret_no_echo_999'
+    const cases: Array<{ name: string; issuesRes: () => Response; match: RegExp }> = [
+      {
+        name: 'Issues 500',
+        issuesRes: () => new Response(`internal secret body ${secretToken} boom`, { status: 500 }),
+        match: /Issues failed for example\/app \(HTTP 500\)/
+      },
+      {
+        name: 'Issues 401',
+        issuesRes: () => new Response(`bad credentials ${secretToken}`, { status: 401 }),
+        match: /Issues failed for example\/app \(HTTP 401/
+      },
+      {
+        name: 'Issues corrupt JSON',
+        issuesRes: () => new Response(`{corrupt ${secretToken}`, { status: 200, headers: { 'Content-Type': 'application/json' } }),
+        match: /Issues failed for example\/app \(invalid JSON response\)/
+      }
+    ]
+
+    for (const tc of cases) {
+      const fetchImpl = (async (url: string | URL) => {
+        const u = String(url)
+        if (u.includes('/issues?')) return tc.issuesRes()
+        if (u.includes('/pulls/')) return jsonResponse([])
+        if (u.includes('/pulls?')) {
+          return jsonResponse([
+            {
+              number: 88,
+              title: 'SYN-1 PR still returned',
+              state: 'open',
+              html_url: 'https://github.com/example/app/pull/88',
+              updated_at: nowIso,
+              user: { login: 'dev' },
+              head: { ref: 'feat/SYN-1', sha: '1234567abcdef' },
+              base: { ref: 'main' }
+            }
+          ])
+        }
+        return jsonResponse([])
+      }) as typeof fetch
+
+      const res = await fetchGitHub({
+        settings: base({
+          githubEnabled: true,
+          githubRepos: 'example/app',
+          githubIssuesEnabled: true,
+          githubPullsEnabled: true,
+          githubActionsEnabled: false
+        }),
+        token: secretToken,
+        fetchImpl
+      })
+
+      assert.equal(res.events.some((e) => e.kind === 'mr' && e.mrIid === 88), true, tc.name)
+      assert.match(res.notice ?? '', tc.match, tc.name)
+      assert.equal((res.notice ?? '').includes(secretToken), false, `${tc.name} must not echo token`)
+      assert.equal((res.notice ?? '').includes('internal secret body'), false, `${tc.name} must not echo body`)
+      assert.deepEqual(res.failedFeatures, [{ repo: 'example/app', kinds: ['ticket', 'comment'] }], tc.name)
+    }
+
+    // Rate limit 429 still throws immediately so poller enters backoff.
+    await assert.rejects(
+      () =>
+        fetchGitHub({
+          settings: base({
+            githubEnabled: true,
+            githubRepos: 'example/app',
+            githubIssuesEnabled: true,
+            githubPullsEnabled: true
+          }),
+          token: secretToken,
+          fetchImpl: (async () => new Response('rate limit', { status: 429, headers: { 'retry-after': '120' } })) as typeof fetch
+        }),
+      (err: unknown) => err instanceof Error && /429/.test(err.message)
+    )
+  })
+
+  test('filters and timestamps GitHub PRs by updated_at while preserving Merged status from merged_at', async () => {
+    const now = Date.parse('2026-12-25T10:00:00Z')
+    const mergedEightDaysAgo = new Date(now - 8 * 24 * 60 * 60 * 1000).toISOString()
+    const updatedYesterday = new Date(now - 24 * 60 * 60 * 1000).toISOString()
+    const staleUpdated = new Date(now - 9 * 24 * 60 * 60 * 1000).toISOString()
+
+    const fetchImpl = (async (url: string | URL) => {
+      const u = String(url)
+      if (u.includes('/pulls/')) return jsonResponse([])
+      if (u.includes('/pulls?')) {
+        return jsonResponse([
+          {
+            number: 101,
+            title: 'SYN-1 Merged 8d ago with review yesterday',
+            state: 'closed',
+            merged_at: mergedEightDaysAgo,
+            updated_at: updatedYesterday,
+            html_url: 'https://github.com/example/app/pull/101',
+            user: { login: 'dev' },
+            head: { ref: 'feat/SYN-1', sha: 'aaa11112222' },
+            base: { ref: 'main' }
+          },
+          {
+            number: 102,
+            title: 'Truly stale merged PR',
+            state: 'closed',
+            merged_at: mergedEightDaysAgo,
+            updated_at: staleUpdated,
+            html_url: 'https://github.com/example/app/pull/102',
+            user: { login: 'dev' },
+            head: { ref: 'old', sha: 'bbb33334444' },
+            base: { ref: 'main' }
+          }
+        ])
+      }
+      if (u.includes('/actions/runs')) {
+        return jsonResponse({
+          workflow_runs: [
+            {
+              id: 500,
+              name: 'CI',
+              display_title: 'SYN-1 workflow',
+              run_number: 55,
+              status: 'completed',
+              conclusion: 'success',
+              head_branch: 'main',
+              head_sha: 'aaa11112222',
+              html_url: 'https://github.com/example/app/actions/runs/500',
+              updated_at: updatedYesterday,
+              actor: { login: 'ci-bot' }
+            }
+          ]
+        })
+      }
+      return jsonResponse([])
+    }) as typeof fetch
+
+    const res = await fetchGitHub({
+      settings: base({
+        githubEnabled: true,
+        githubRepos: 'example/app',
+        githubIssuesEnabled: false,
+        githubPullsEnabled: true,
+        githubActionsEnabled: true
+      }),
+      token: 'gh-synth-time',
+      now,
+      fetchImpl
+    })
+
+    const pr101 = res.events.find((e) => e.kind === 'mr' && e.mrIid === 101)
+    assert.ok(pr101, 'old merged PR updated yesterday must be included')
+    assert.equal(pr101.stateLabel, 'Merged')
+    assert.equal(pr101.timestamp, Date.parse(updatedYesterday))
+    assert.equal(res.events.some((e) => e.mrIid === 102), false, 'PR updated >7 days ago must stay excluded')
+
+    // End-to-end correlation with real fetchGitHub output populates ticket.mr/build with provider: 'github'.
+    const correlated = correlateData({
+      rawTickets: [{ key: 'JIRA:SYN-1', title: 'Primary Jira', state: 'In progress', tone: 'blue', repo: '', updatedAt: now - 3600_000 }],
+      rawEvents: res.events,
+      followedKeys: new Set(),
+      existingUnreadById: new Map(),
+      baselineDone: new Set()
+    })
+    assert.equal(correlated.tickets.length, 1)
+    assert.equal(correlated.tickets[0].key, 'JIRA:SYN-1')
+    assert.equal(correlated.tickets[0].mr?.provider, 'github')
+    assert.equal(correlated.tickets[0].mr?.iid, 101)
+    assert.equal(correlated.tickets[0].build?.provider, 'github')
+    assert.equal(correlated.tickets[0].build?.number, 55)
+  })
 })

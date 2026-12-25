@@ -1,8 +1,30 @@
 import { PROVIDER_NAMES, type ActivityEvent, type CorrelationInfo, type ProviderId, type TicketRecord } from '../protocol'
 import { canonicalTicketKey, nativeTrackerKey } from './keys'
 
-// Jira, Linear and GitHub events name their own ticket explicitly; they are never matched by text.
-const EXPLICIT_TRACKERS: ReadonlySet<ProviderId> = new Set<ProviderId>(['jira', 'linear', 'github'])
+// Jira and Linear events name their own ticket explicitly; GitHub only does so for issue/comment
+// events carrying a namespaced GH:owner/repo#N key. GitHub PR/review/Actions events carry a plain
+// guessed key and must resolve through nativeIndex, repo and SHA just like GitLab and Jenkins.
+const GITHUB_ISSUE_KEY_REGEX = /^GH:[^/#\s]+\/[^/#\s]+#\d+$/i
+
+function isExplicitTrackerEvent(ev: Pick<ActivityEvent, 'provider' | 'kind' | 'ticketKey'>): boolean {
+  if (ev.provider === 'jira' || ev.provider === 'linear') return true
+  if (ev.provider === 'github') {
+    return (ev.kind === 'ticket' || ev.kind === 'comment') && GITHUB_ISSUE_KEY_REGEX.test(String(ev.ticketKey ?? '').trim())
+  }
+  return false
+}
+
+function isMrEvent(ev: Pick<ActivityEvent, 'provider' | 'kind'>): boolean {
+  return (ev.provider === 'gitlab' || ev.provider === 'github') && ev.kind === 'mr'
+}
+
+function isMrOrReviewEvent(ev: Pick<ActivityEvent, 'provider' | 'kind'>): boolean {
+  return (ev.provider === 'gitlab' || ev.provider === 'github') && (ev.kind === 'mr' || ev.kind === 'note')
+}
+
+function isBuildEvent(ev: Pick<ActivityEvent, 'provider' | 'kind'>): boolean {
+  return ev.provider === 'jenkins' || (ev.provider === 'github' && ev.kind === 'build')
+}
 
 // L1: Match ticket keys case-insensitively and normalize to UPPERCASE
 const TICKET_KEY_REGEX = /\b([A-Za-z][A-Za-z0-9]{1,9}-\d{1,6})\b/g
@@ -159,6 +181,7 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
   const mrByTicket = new Map<
     string,
     {
+      provider: ProviderId
       repo: string
       sha?: string
       iid: number
@@ -172,6 +195,7 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
   const buildByTicket = new Map<
     string,
     {
+      provider: ProviderId
       sha?: string
       number: number
       jobName: string
@@ -185,7 +209,7 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
 
   const mrEventsBySha: Array<{ sha: string; repo: string; ticketKey: string }> = []
   for (const ev of input.rawEvents) {
-    if (ev.provider === 'gitlab' && ev.kind === 'mr') {
+    if (isMrEvent(ev)) {
       const keys = collectEventKeys(ev, nativeIndex)
       if (keys.length === 1 && ev.sha) {
         mrEventsBySha.push({ sha: ev.sha, repo: ev.repo ?? '', ticketKey: keys[0] })
@@ -206,7 +230,7 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
     let correlation: CorrelationInfo
     let resolvedKey: string | null = rawEv.ticketKey ? canonicalTicketKey(rawEv.ticketKey) : null
 
-    if ((rawEv.provider === 'kerjan' || EXPLICIT_TRACKERS.has(rawEv.provider)) && resolvedKey) {
+    if ((rawEv.provider === 'kerjan' || isExplicitTrackerEvent(rawEv)) && resolvedKey) {
       correlation = {
         status: 'cocok',
         reason:
@@ -248,30 +272,32 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
               )
             }
           }
-          if (rawEv.provider === 'jenkins' && ticket.mr?.sha && rawEv.sha) {
+          if (isBuildEvent(rawEv) && ticket.mr?.sha && rawEv.sha) {
+            const mrLabel = ticket.mr.provider === 'github' ? 'PR' : 'MR'
             if (shaMatches(ticket.mr.sha, rawEv.sha)) {
               matchedBy.push('sha')
             } else {
               mismatches.push(
-                `Different SHA (MR: ${normalizeSha(ticket.mr.sha).slice(0, 7)}, build: ${normalizeSha(rawEv.sha).slice(0, 7)})`
+                `Different SHA (${mrLabel}: ${normalizeSha(ticket.mr.sha).slice(0, 7)}, build: ${normalizeSha(rawEv.sha).slice(0, 7)})`
               )
             }
           }
         }
 
-        if (rawEv.provider === 'jenkins') {
+        if (isBuildEvent(rawEv)) {
           const existingMr = mrByTicket.get(resolvedKey)
           if (existingMr) {
+            const mrLabel = existingMr.provider === 'github' ? 'PR' : 'MR'
             const cmp = compareRepos(existingMr.repo, rawEv.repo, knownNamespacedPaths)
             if (cmp === 'mismatch') {
-              const msg = `Build repo (${normalizeRepoPath(rawEv.repo)}) does not match MR (${normalizeRepoPath(existingMr.repo)})`
+              const msg = `Build repo (${normalizeRepoPath(rawEv.repo)}) does not match ${mrLabel} (${normalizeRepoPath(existingMr.repo)})`
               if (!mismatches.includes(msg)) mismatches.push(msg)
             } else if (cmp === 'ambiguous') {
-              const msg = `Build repo (${normalizeRepoPath(rawEv.repo)}) is ambiguous with MR (${normalizeRepoPath(existingMr.repo)})`
+              const msg = `Build repo (${normalizeRepoPath(rawEv.repo)}) is ambiguous with ${mrLabel} (${normalizeRepoPath(existingMr.repo)})`
               if (!ambiguousReasons.includes(msg)) ambiguousReasons.push(msg)
             }
             if (existingMr.sha && rawEv.sha && !shaMatches(existingMr.sha, rawEv.sha)) {
-              const msg = `Build SHA (${normalizeSha(rawEv.sha).slice(0, 7)}) does not match MR (${normalizeSha(existingMr.sha).slice(0, 7)})`
+              const msg = `Build SHA (${normalizeSha(rawEv.sha).slice(0, 7)}) does not match ${mrLabel} (${normalizeSha(existingMr.sha).slice(0, 7)})`
               if (!mismatches.includes(msg)) mismatches.push(msg)
             }
           }
@@ -350,13 +376,14 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
       }
     }
 
-    if (resolvedKey && rawEv.provider === 'gitlab' && rawEv.mrIid) {
+    if (resolvedKey && isMrOrReviewEvent(rawEv) && rawEv.mrIid) {
       const prev = mrByTicket.get(resolvedKey)
       if (!prev || rawEv.timestamp >= prev.timestamp) {
         mrByTicket.set(resolvedKey, {
+          provider: rawEv.provider,
           iid: rawEv.mrIid,
           repo: rawEv.repo ?? '',
-          targetBranch: rawEv.branch ?? 'development',
+          targetBranch: rawEv.branch ?? (prev?.targetBranch ?? 'development'),
           reviewLabel: rawEv.stateLabel ?? (prev?.reviewLabel ?? 'Waiting for review'),
           reviewTone: rawEv.stateTone ?? (prev?.reviewTone ?? 'gray'),
           sha: rawEv.sha ?? prev?.sha,
@@ -365,10 +392,11 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
         })
       }
     }
-    if (resolvedKey && rawEv.provider === 'jenkins' && rawEv.buildNumber) {
+    if (resolvedKey && isBuildEvent(rawEv) && rawEv.buildNumber) {
       const prev = buildByTicket.get(resolvedKey)
       if (!prev || rawEv.timestamp >= prev.timestamp) {
         buildByTicket.set(resolvedKey, {
+          provider: rawEv.provider,
           number: rawEv.buildNumber,
           jobName: rawEv.repo ?? 'job',
           branch: rawEv.branch,
@@ -395,21 +423,22 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
     })
   }
 
-  // Second pass: catch Jenkins vs GitLab mismatches when MR appeared after Jenkins in input order
+  // Second pass: catch Jenkins/GitHub Actions vs GitLab/GitHub PR mismatches when MR/PR appeared after build
   for (const ev of correlatedEvents) {
-    if (ev.provider === 'jenkins' && ev.ticketKey && ev.correlation.status === 'cocok') {
+    if (isBuildEvent(ev) && ev.ticketKey && ev.correlation.status === 'cocok') {
       const mr = mrByTicket.get(ev.ticketKey)
       const mismatches: string[] = []
       const ambigs: string[] = []
       if (mr) {
+        const mrLabel = mr.provider === 'github' ? 'PR' : 'MR'
         const cmp = compareRepos(mr.repo, ev.repo, knownNamespacedPaths)
         if (cmp === 'mismatch') {
-          mismatches.push(`Build repo (${normalizeRepoPath(ev.repo)}) differs from MR (${normalizeRepoPath(mr.repo)})`)
+          mismatches.push(`Build repo (${normalizeRepoPath(ev.repo)}) differs from ${mrLabel} (${normalizeRepoPath(mr.repo)})`)
         } else if (cmp === 'ambiguous') {
-          ambigs.push(`Build repo (${normalizeRepoPath(ev.repo)}) is ambiguous against MR (${normalizeRepoPath(mr.repo)})`)
+          ambigs.push(`Build repo (${normalizeRepoPath(ev.repo)}) is ambiguous against ${mrLabel} (${normalizeRepoPath(mr.repo)})`)
         }
         if (mr.sha && ev.sha && !shaMatches(mr.sha, ev.sha)) {
-          mismatches.push(`Build SHA (${normalizeSha(ev.sha).slice(0, 7)}) differs from MR (${normalizeSha(mr.sha).slice(0, 7)})`)
+          mismatches.push(`Build SHA (${normalizeSha(ev.sha).slice(0, 7)}) differs from ${mrLabel} (${normalizeSha(mr.sha).slice(0, 7)})`)
         }
       }
       if (mismatches.length > 0) {
@@ -453,6 +482,7 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
     const build = buildByTicket.get(key)
     if (mr) {
       ticket.mr = {
+        provider: mr.provider,
         iid: mr.iid,
         repo: mr.repo,
         targetBranch: mr.targetBranch,
@@ -466,6 +496,7 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
     }
     if (build) {
       ticket.build = {
+        provider: build.provider,
         number: build.number,
         jobName: build.jobName,
         branch: build.branch,
@@ -494,7 +525,7 @@ function collectEventKeys(
   nativeIndex: ReadonlyMap<string, string[]>
 ): string[] {
   // Explicit tracker events keep their own key.
-  if (EXPLICIT_TRACKERS.has(ev.provider) && ev.ticketKey) return [canonicalTicketKey(ev.ticketKey)]
+  if (isExplicitTrackerEvent(ev) && ev.ticketKey) return [canonicalTicketKey(ev.ticketKey)]
   // Every other key, including a plain key the provider guessed (ticketKey), is resolved only through the
   // native index. A key that matches nothing adds no candidate, so no fictitious ticket is created.
   const haystack = [ev.title, ev.subtitle, ev.branch, ev.body].filter(Boolean).join(' ')

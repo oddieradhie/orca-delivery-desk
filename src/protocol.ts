@@ -78,6 +78,7 @@ export interface TicketRecord {
   url?: string
   follow: boolean
   mr?: {
+    provider?: ProviderId
     iid: number
     repo: string
     targetBranch: string
@@ -87,6 +88,7 @@ export interface TicketRecord {
     url?: string
   }
   build?: {
+    provider?: ProviderId
     number: number
     jobName: string
     branch?: string
@@ -232,6 +234,7 @@ export interface ProviderFetchResult {
   partial?: boolean
   polledRepos?: string[]
   activeRepos?: string[]
+  failedFeatures?: Array<{ repo: string; kinds: ActivityEvent['kind'][] }>
   baselineComplete?: boolean
   notice?: string | null
 }

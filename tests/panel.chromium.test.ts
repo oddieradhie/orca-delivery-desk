@@ -2026,4 +2026,110 @@ window.__handlers['delivery.toggleFollow'] = async function (input) {
       await page.close()
     }
   })
+
+  test('renders GitHub PR and GitHub Actions labels and links in ticket timeline and compose prompt', async () => {
+    const now = Date.now()
+    const prUrl = 'https://github.com/example/app/pull/24'
+    const runUrl = 'https://github.com/example/app/actions/runs/55'
+    const snap = makeSnapshot({
+      mode: 'live',
+      settings: { ...makeSnapshot().settings, demoMode: false, jiraEnabled: true, githubEnabled: true },
+      tickets: [
+        {
+          key: 'JIRA:SYN-1',
+          title: 'Add streaming CSV validation',
+          state: 'In review',
+          tone: 'blue',
+          repo: 'example/app',
+          url: 'https://example.atlassian.net/browse/SYN-1',
+          follow: false,
+          mr: {
+            provider: 'github',
+            iid: 24,
+            repo: 'example/app',
+            targetBranch: 'main',
+            reviewLabel: 'Approved',
+            reviewTone: 'green',
+            sha: 'aaa11112222',
+            url: prUrl
+          },
+          build: {
+            provider: 'github',
+            number: 55,
+            jobName: 'example/app',
+            branch: 'main',
+            resultLabel: 'Failed',
+            resultTone: 'red',
+            sha: 'aaa11112222',
+            url: runUrl
+          },
+          correlation: { status: 'cocok', reason: 'Linked through key and SHA.', matchedBy: ['key', 'sha'] },
+          updatedAt: now - 60_000
+        }
+      ],
+      events: [
+        {
+          id: 'gh-pr-24',
+          provider: 'github',
+          ticketKey: 'JIRA:SYN-1',
+          kind: 'mr',
+          title: 'PR #24 · Approved',
+          author: 'sample-dev',
+          subtitle: 'example/app → main',
+          body: 'SYN-1 PR body',
+          url: prUrl,
+          repo: 'example/app',
+          branch: 'main',
+          sha: 'aaa11112222',
+          mrIid: 24,
+          stateLabel: 'Approved',
+          stateTone: 'green',
+          timestamp: now - 60_000,
+          unread: true,
+          correlation: { status: 'cocok', reason: 'Linked through key.', matchedBy: ['key'] }
+        }
+      ]
+    })
+
+    const page = await openPage(snap, `
+window.__handlers['delivery.markRead'] = async function () { return window.__snapshot; };
+window.__handlers['delivery.listDestinations'] = async function () { return ${JSON.stringify(DESTINATIONS)}; };
+window.__handlers['delivery.listBotChats'] = async function () {
+  return {
+    ok: true,
+    canCreateNew: false,
+    chats: [
+      { id: 'chat-home', title: 'Home Chat', lastActivityAt: 100, home: true, closed: false }
+    ]
+  };
+};
+`)
+    try {
+      await click(page, '.item')
+      await waitFor(page, 'Boolean(document.querySelector(".track"))')
+      const trackText = await page.evaluate<string>('document.querySelector(".track").innerText')
+      assert.match(trackText, /GitHub PR · #24/)
+      assert.match(trackText, /GitHub Actions · #55/)
+      assert.equal(/GitLab|Jenkins/.test(trackText), false)
+      assert.equal(await page.evaluate<boolean>(`Boolean(document.querySelector('.track [data-url="${prUrl}"]'))`), true)
+      assert.equal(await page.evaluate<boolean>(`Boolean(document.querySelector('.track [data-url="${runUrl}"]'))`), true)
+
+      await openComposeReady(page)
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-draft-check="includeMr"]\'))')
+      const checksText = await page.evaluate<string>('document.querySelector(".checks").innerText')
+      assert.match(checksText, /PR #24/)
+      assert.match(checksText, /Run #55/)
+      await selectValue(page, 'composeBot', 'Delivery')
+      await waitFor(page, 'document.querySelectorAll("#composeChat option").length >= 3')
+      await selectValue(page, 'composeChat', '__home__')
+      await waitFor(page, '!document.querySelector(\'[data-action="compose-preview"]\').disabled')
+      await click(page, '[data-action="compose-preview"]')
+      await waitFor(page, 'Boolean(document.getElementById("previewMsg"))')
+      const prompt = await page.evaluate<string>('document.getElementById("previewMsg").value')
+      assert.match(prompt, new RegExp(`GitHub PR #24 · Approved \\(aaa1111\\) · ${prUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))
+      assert.match(prompt, new RegExp(`GitHub Actions #55 · Failed \\(aaa1111\\) · ${runUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))
+    } finally {
+      await page.close()
+    }
+  })
 })

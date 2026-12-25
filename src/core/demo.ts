@@ -497,39 +497,82 @@ export function createDemoBotChats(botName: string, now = Date.now()): {
 }
 
 // Synthetic demo data saved by 0.2.0 (dataset version 1) used Indonesian names and labels.
-// Version 2 is English. Upgrading renames the synthetic names inside stored keys and IDs, so
-// follows, links and read state still match, then refreshes the seeded events and tickets.
-export const DEMO_DATASET_VERSION = 2
+// Version 2 is English. Version 3 additively includes the synthetic GitHub PR #24 and Actions #55
+// events for existing non-empty demo stores without changing existing events, follows, links,
+// read state, or timestamps.
+export const DEMO_DATASET_VERSION = 3
+
+const DEMO_V3_EVENT_IDS = [
+  'demo:github:example/synthetic-service#24:pr:open',
+  'demo:github:example/synthetic-service:run:55:completed:failure'
+]
 
 export function upgradeDemoState(state: PersistedModeState, now = Date.now()): PersistedModeState {
-  if ((state.datasetVersion ?? 1) >= DEMO_DATASET_VERSION) return state
+  const version = state.datasetVersion ?? 1
+  if (version >= DEMO_DATASET_VERSION) return state
 
-  let text = JSON.stringify(state)
-  for (const [from, to] of LEGACY_NAMES) text = text.split(from).join(to)
-  for (const [from, to] of LEGACY_LABELS) text = text.split(JSON.stringify(from)).join(JSON.stringify(to))
-  const renamed = JSON.parse(text) as PersistedModeState
+  let current = state
+  if (version < 2) {
+    let text = JSON.stringify(current)
+    for (const [from, to] of LEGACY_NAMES) text = text.split(from).join(to)
+    for (const [from, to] of LEGACY_LABELS) text = text.split(JSON.stringify(from)).join(JSON.stringify(to))
+    const renamed = JSON.parse(text) as PersistedModeState
 
-  const seed = createDemoDataset(now)
-  const seedEvents = new Map<string, ActivityEvent>()
-  for (const e of seed.events) seedEvents.set(e.id, e)
-  for (let seq = 0; seq <= state.demoSeq; seq++) {
-    const followUp = createDemoFollowUpEvent(seq, now)
-    if (followUp) seedEvents.set(followUp.id, followUp)
+    const seed = createDemoDataset(now)
+    const seedEvents = new Map<string, ActivityEvent>()
+    for (const e of seed.events) seedEvents.set(e.id, e)
+    for (let seq = 0; seq <= current.demoSeq; seq++) {
+      const followUp = createDemoFollowUpEvent(seq, now)
+      if (followUp) seedEvents.set(followUp.id, followUp)
+    }
+    const seedTickets = new Map(seed.tickets.map((t) => [t.key, t]))
+
+    current = {
+      ...renamed,
+      datasetVersion: 2,
+      events: renamed.events.map((e) => {
+        const fresh = seedEvents.get(e.id)
+        return fresh ? { ...fresh, timestamp: e.timestamp, unread: e.unread } : e
+      }),
+      tickets: renamed.tickets.map((t) => {
+        const fresh = seedTickets.get(t.key)
+        return fresh
+          ? { ...t, title: fresh.title, state: fresh.state, tone: fresh.tone, repo: fresh.repo, url: fresh.url, correlation: fresh.correlation }
+          : t
+      })
+    }
   }
-  const seedTickets = new Map(seed.tickets.map((t) => [t.key, t]))
+
+  if (current.events.length === 0 && current.tickets.length === 0) {
+    return { ...current, datasetVersion: DEMO_DATASET_VERSION }
+  }
+
+  const existingIds = new Set(current.events.map((e) => e.id))
+  const seed = createDemoDataset(now)
+  const additions = seed.events.filter((e) => DEMO_V3_EVENT_IDS.includes(e.id) && !existingIds.has(e.id))
+  if (additions.length === 0) {
+    return { ...current, datasetVersion: DEMO_DATASET_VERSION }
+  }
+
+  const events = [...current.events, ...additions].sort((a, b) => b.timestamp - a.timestamp)
+  const seenGithub = new Set(current.seenIds.github)
+  for (const ev of additions) seenGithub.add(ev.id)
+  const githubCount = events.filter((e) => e.provider === 'github').length
 
   return {
-    ...renamed,
+    ...current,
     datasetVersion: DEMO_DATASET_VERSION,
-    events: renamed.events.map((e) => {
-      const fresh = seedEvents.get(e.id)
-      return fresh ? { ...fresh, timestamp: e.timestamp, unread: e.unread } : e
-    }),
-    tickets: renamed.tickets.map((t) => {
-      const fresh = seedTickets.get(t.key)
-      return fresh
-        ? { ...t, title: fresh.title, state: fresh.state, tone: fresh.tone, repo: fresh.repo, url: fresh.url, correlation: fresh.correlation }
-        : t
-    })
+    events,
+    seenIds: {
+      ...current.seenIds,
+      github: Array.from(seenGithub)
+    },
+    providerHealth: {
+      ...current.providerHealth,
+      github: {
+        ...current.providerHealth.github,
+        itemCount: githubCount
+      }
+    }
   }
 }

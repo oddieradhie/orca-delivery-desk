@@ -1088,4 +1088,122 @@ describe('worker integration', () => {
       await worker.deactivate()
     }
   })
+
+  test('partial GitHub rotation merges tickets per repo across cycles, restart, scope shrink, empty batch, and transient Issues 500', async () => {
+    const origFetch = globalThis.fetch
+    const nowIso = new Date().toISOString()
+    const repos = Array.from({ length: 7 }, (_, i) => `example/repo-${i + 1}`)
+    let failRepo1Issues = false
+    let emptyRepo6 = false
+
+    const makeFetch = (): typeof fetch => (async (url: string | URL) => {
+      const u = String(url)
+      const m = /\/repos\/(example\/repo-\d+)\/(issues|pulls|actions)/.exec(u)
+      if (!m) return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+      const [, repo, area] = m
+      const num = Number(repo.split('-')[1])
+      if (area === 'issues') {
+        if (u.includes('/comments')) return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+        if (failRepo1Issues && num === 1) return new Response('secret internal error', { status: 500 })
+        if (emptyRepo6 && num === 6) return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+        return new Response(
+          JSON.stringify([
+            {
+              number: num,
+              title: `Original title for repo ${num}`,
+              state: 'open',
+              updated_at: nowIso,
+              html_url: `https://github.com/${repo}/issues/${num}`,
+              user: { login: 'dev' }
+            }
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+      if (area === 'pulls') {
+        if (u.includes('/reviews')) return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+        return new Response(
+          JSON.stringify([
+            {
+              number: 100 + num,
+              title: `PR for repo ${num}`,
+              state: 'open',
+              updated_at: nowIso,
+              html_url: `https://github.com/${repo}/pull/${100 + num}`,
+              user: { login: 'dev' },
+              head: { ref: 'main', sha: `aaa000${num}bbb` },
+              base: { ref: 'main' }
+            }
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }) as typeof fetch
+
+    globalThis.fetch = makeFetch()
+    const first = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: {
+        githubEnabled: true,
+        githubRepos: repos.join(', '),
+        githubIssuesEnabled: true,
+        githubPullsEnabled: true,
+        githubActionsEnabled: false
+      },
+      secrets: { 'github.token': 'ghp_synth_rotate_tickets' }
+    })
+
+    try {
+      // Cycle 1 polls repos 1..5.
+      const c1 = await first.request<AppSnapshot>('delivery.pollNow')
+      assert.equal(c1.tickets.filter((t) => t.key.startsWith('GH:')).length, 5)
+
+      // Cycle 2 polls repos 6..7 and wraps to 1..3: repos 4..5 MUST retain original titles & states!
+      const c2 = await first.request<AppSnapshot>('delivery.pollNow')
+      assert.equal(c2.tickets.filter((t) => t.key.startsWith('GH:')).length, 7)
+      assert.equal(c2.tickets.find((t) => t.key === 'GH:example/repo-4#4')?.title, 'Original title for repo 4')
+      assert.equal(c2.tickets.find((t) => t.key === 'GH:example/repo-5#5')?.title, 'Original title for repo 5')
+
+      // Save and restart worker; next cycle polls repos 1..5 while repos 6..7 must remain preserved.
+      const persisted = first.data()
+      await first.deactivate()
+
+      failRepo1Issues = true
+      const second = await mountTestWorker(workerModule, {
+        secretProtection: 'os-keyring',
+        storage: persisted.storage,
+        settings: persisted.settings,
+        secrets: persisted.secrets
+      })
+      try {
+        // Restart cycle 1 polls repos 1..5 (repo-1 Issues 500 + Pulls 200); repos 6..7 stay, repo-1 ticket stays cached!
+        const r1 = await second.request<AppSnapshot>('delivery.pollNow')
+        assert.equal(r1.tickets.find((t) => t.key === 'GH:example/repo-6#6')?.title, 'Original title for repo 6')
+        assert.equal(r1.tickets.find((t) => t.key === 'GH:example/repo-7#7')?.title, 'Original title for repo 7')
+        assert.equal(r1.tickets.find((t) => t.key === 'GH:example/repo-1#1')?.title, 'Original title for repo 1', 'transient Issues 500 keeps cached ticket')
+        assert.match(r1.providers.github.notice ?? '', /Issues failed for example\/repo-1 \(HTTP 500\)/)
+        assert.equal((r1.providers.github.notice ?? '').includes('secret internal error'), false)
+
+        // Next cycle polls repo-6 with an empty successful Issues batch -> repo-6 ticket is removed.
+        failRepo1Issues = false
+        emptyRepo6 = true
+        const r2 = await second.request<AppSnapshot>('delivery.pollNow')
+        assert.equal(r2.tickets.some((t) => t.key === 'GH:example/repo-6#6'), false, 'empty successful batch clears repo ticket')
+        assert.equal(r2.tickets.some((t) => t.key === 'GH:example/repo-7#7'), true)
+
+        // Removing repo-7 from scope drops repo-7 ticket and events immediately.
+        await second.request<SettingsUpdateResult>('delivery.updateSettings', {
+          githubRepos: repos.slice(0, 6).join(', ')
+        })
+        const r3 = await second.request<AppSnapshot>('delivery.pollNow')
+        assert.equal(r3.tickets.some((t) => t.key === 'GH:example/repo-7#7'), false, 'out-of-scope repo ticket removed')
+      } finally {
+        await second.deactivate()
+      }
+    } finally {
+      globalThis.fetch = origFetch
+      await first.deactivate().catch(() => undefined)
+    }
+  })
 })

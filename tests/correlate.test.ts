@@ -229,4 +229,126 @@ describe('correlation engine', () => {
     assert.equal(build?.correlation.status, 'tidak_cocok')
     assert.ok(build?.correlation.reason.includes('team-b/api'))
   })
+
+  test('resolves GitHub PR, review, and Actions plain keys through nativeIndex without fictitious tickets', () => {
+    const res = correlateData({
+      rawTickets: [
+        { key: 'JIRA:SYN-1', title: 'Jira ticket', state: 'Open', tone: 'blue', repo: '', updatedAt: 100 },
+        { key: 'LINEAR:ENG-7', title: 'Linear ticket', state: 'Open', tone: 'blue', repo: '', updatedAt: 100 },
+        { key: 'KER-5', title: 'Kerjan ticket', state: 'Open', tone: 'blue', repo: 'owner/kerjan-app', updatedAt: 100 },
+        { key: 'JIRA:AMB-2', title: 'Jira amb', state: 'Open', tone: 'blue', repo: '', updatedAt: 100 },
+        { key: 'LINEAR:AMB-2', title: 'Linear amb', state: 'Open', tone: 'blue', repo: '', updatedAt: 100 }
+      ],
+      rawEvents: [
+        {
+          id: 'gh-issue-18', provider: 'github', ticketKey: 'GH:example/app#18', kind: 'ticket',
+          title: 'Issue updated', author: 'dev', subtitle: 'example/app · #18', body: 'Explicit GH issue',
+          repo: 'example/app', timestamp: 110
+        },
+        // Actions placed before PR to verify second-pass mismatch detection too
+        {
+          id: 'gh-run-jira', provider: 'github', ticketKey: 'SYN-1', kind: 'build',
+          title: 'CI #55 succeeded', author: 'ci', subtitle: 'example/app · main', body: 'SYN-1 run',
+          repo: 'example/app', branch: 'main', sha: 'aaa1111bbbb', buildNumber: 55,
+          stateLabel: 'Succeeded', stateTone: 'green', url: 'https://github.com/example/app/actions/runs/55', timestamp: 220
+        },
+        {
+          id: 'gh-pr-jira', provider: 'github', ticketKey: 'SYN-1', kind: 'mr',
+          title: 'PR #24 · Open', author: 'dev', subtitle: 'example/app → main', body: 'SYN-1 fix',
+          repo: 'example/app', branch: 'main', sha: 'aaa1111bbbb', mrIid: 24,
+          stateLabel: 'Open', stateTone: 'blue', url: 'https://github.com/example/app/pull/24', timestamp: 200
+        },
+        {
+          id: 'gh-rv-jira', provider: 'github', ticketKey: 'SYN-1', kind: 'note',
+          title: 'Review approved', author: 'rev', subtitle: 'rev · PR #24 · example/app', body: 'Looks good',
+          repo: 'example/app', branch: 'main', sha: 'aaa1111bbbb', mrIid: 24,
+          stateLabel: 'Approved', stateTone: 'green', url: 'https://github.com/example/app/pull/24#review-1', timestamp: 210
+        },
+        {
+          id: 'gh-pr-lin', provider: 'github', ticketKey: 'ENG-7', kind: 'mr',
+          title: 'PR #30 · Open', author: 'dev', subtitle: 'example/lin → main', body: 'ENG-7',
+          repo: 'example/lin', branch: 'main', sha: 'ccc3333dddd', mrIid: 30,
+          stateLabel: 'Open', stateTone: 'blue', timestamp: 205
+        },
+        {
+          id: 'gh-pr-ker', provider: 'github', ticketKey: 'KER-5', kind: 'mr',
+          title: 'PR #40 · Open', author: 'dev', subtitle: 'owner/kerjan-app → main', body: 'KER-5',
+          repo: 'owner/kerjan-app', branch: 'main', sha: 'ddd4444eeee', mrIid: 40,
+          stateLabel: 'Open', stateTone: 'blue', timestamp: 206
+        },
+        {
+          id: 'gh-pr-amb', provider: 'github', ticketKey: 'AMB-2', kind: 'mr',
+          title: 'PR #50 · Open', author: 'dev', subtitle: 'example/app → main', body: 'AMB-2',
+          repo: 'example/app', branch: 'main', sha: 'eee5555ffff', mrIid: 50,
+          stateLabel: 'Open', stateTone: 'blue', timestamp: 207
+        },
+        {
+          id: 'gh-pr-unk', provider: 'github', ticketKey: 'NOPE-99', kind: 'mr',
+          title: 'PR #60 · Open', author: 'dev', subtitle: 'example/app → main', body: 'NOPE-99',
+          repo: 'example/app', branch: 'main', sha: 'fff66660000', mrIid: 60,
+          stateLabel: 'Open', stateTone: 'blue', timestamp: 208
+        }
+      ],
+      followedKeys: new Set(),
+      existingUnreadById: new Map(),
+      baselineDone: new Set()
+    })
+
+    // No fictitious plain tickets created for SYN-1, ENG-7, AMB-2, or NOPE-99.
+    assert.equal(res.tickets.some((t) => ['SYN-1', 'ENG-7', 'AMB-2', 'NOPE-99'].includes(t.key)), false)
+    // Explicit GH issue stays matched directly.
+    assert.equal(res.events.find((e) => e.id === 'gh-issue-18')?.ticketKey, 'GH:example/app#18')
+    assert.equal(res.events.find((e) => e.id === 'gh-issue-18')?.correlation.status, 'cocok')
+
+    // Jira ticket gets both GitHub PR (with latest review) and GitHub Actions summaries with provider: 'github'.
+    const jira = res.tickets.find((t) => t.key === 'JIRA:SYN-1')
+    assert.ok(jira)
+    assert.equal(jira.mr?.provider, 'github')
+    assert.equal(jira.mr?.iid, 24)
+    assert.equal(jira.mr?.reviewLabel, 'Approved')
+    assert.equal(jira.build?.provider, 'github')
+    assert.equal(jira.build?.number, 55)
+    assert.equal(res.events.find((e) => e.id === 'gh-pr-jira')?.ticketKey, 'JIRA:SYN-1')
+    assert.equal(res.events.find((e) => e.id === 'gh-rv-jira')?.ticketKey, 'JIRA:SYN-1')
+    assert.equal(res.events.find((e) => e.id === 'gh-run-jira')?.ticketKey, 'JIRA:SYN-1')
+
+    assert.equal(res.events.find((e) => e.id === 'gh-pr-lin')?.ticketKey, 'LINEAR:ENG-7')
+    assert.equal(res.events.find((e) => e.id === 'gh-pr-ker')?.ticketKey, 'KER-5')
+
+    const amb = res.events.find((e) => e.id === 'gh-pr-amb')
+    assert.equal(amb?.ticketKey, null)
+    assert.equal(amb?.correlation.status, 'ambigu')
+    assert.deepEqual(amb?.correlation.candidateTicketKeys, ['JIRA:AMB-2', 'LINEAR:AMB-2'])
+
+    const unk = res.events.find((e) => e.id === 'gh-pr-unk')
+    assert.equal(unk?.ticketKey, null)
+    assert.equal(unk?.correlation.status, 'belum_terhubung')
+  })
+
+  test('flags SHA and repo mismatch between GitHub Actions and GitHub PR in either order', () => {
+    const res = correlateData({
+      rawTickets: [
+        { key: 'JIRA:SYN-9', title: 'Mismatch check', state: 'Open', tone: 'blue', repo: '', updatedAt: 100 }
+      ],
+      rawEvents: [
+        {
+          id: 'run-first', provider: 'github', ticketKey: 'SYN-9', kind: 'build',
+          title: 'CI #12 failed', author: 'ci', subtitle: 'other/repo', body: 'SYN-9',
+          repo: 'other/repo', sha: '9999999aaaa', buildNumber: 12, stateLabel: 'Failed', stateTone: 'red', timestamp: 300
+        },
+        {
+          id: 'pr-second', provider: 'github', ticketKey: 'SYN-9', kind: 'mr',
+          title: 'PR #12 · Open', author: 'dev', subtitle: 'example/repo', body: 'SYN-9',
+          repo: 'example/repo', sha: '1111111bbbb', mrIid: 12, stateLabel: 'Open', stateTone: 'blue', timestamp: 200
+        }
+      ],
+      followedKeys: new Set(),
+      existingUnreadById: new Map(),
+      baselineDone: new Set()
+    })
+    const run = res.events.find((e) => e.id === 'run-first')
+    assert.equal(run?.correlation.status, 'tidak_cocok')
+    assert.match(run?.correlation.reason ?? '', /PR/)
+    assert.equal(res.tickets.find((t) => t.key === 'JIRA:SYN-9')?.correlation.status, 'tidak_cocok')
+  })
 })
