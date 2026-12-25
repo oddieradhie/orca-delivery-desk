@@ -1644,4 +1644,73 @@ window.__handlers['delivery.updateSettings'] = async function (patch) {
       await page.close()
     }
   })
+
+  test('changing GitLab URL clears stale Test/Discover DOM immediately without losing focus, and delete token while dirty shows Token removed', async () => {
+    const scenario = `
+window.__handlers['delivery.testGitLab'] = async function () {
+  return { ok: true, username: 'synth-reader', message: 'Connected to GitLab as synth-reader (read-only check).' };
+};
+window.__handlers['delivery.discoverGitLabProjects'] = async function () {
+  return {
+    ok: true,
+    source: 'membership',
+    projects: [{ id: 1, pathWithNamespace: 'team/api', name: 'api' }],
+    truncated: false,
+    message: 'Found 1 membership project(s).'
+  };
+};
+window.__handlers['delivery.deleteSecret'] = async function (input) {
+  const configured = Object.assign({}, window.__snapshot.secretStatus.configured, { [input.provider]: false });
+  window.__snapshot = Object.assign({}, window.__snapshot, {
+    secretStatus: { protection: 'os-keyring', configured: configured }
+  });
+  return {
+    ok: true,
+    message: 'The ' + input.provider + ' token was removed from Orca secrets.',
+    secretStatus: window.__snapshot.secretStatus
+  };
+};
+`
+    const snap = makeSnapshot({
+      settings: {
+        ...DEFAULT_SETTINGS,
+        gitlabEnabled: true,
+        gitlabUrl: 'https://gitlab.example.invalid',
+        gitlabProjects: 'team/api'
+      },
+      secretStatus: {
+        protection: 'os-keyring',
+        configured: { kerjan: false, gitlab: true, jenkins: false, jira: false, linear: false, github: false }
+      }
+    })
+    const page = await openPage(snap, scenario)
+    try {
+      await click(page, '[data-action="open-settings"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="gitlab-test"]\'))')
+      await click(page, '[data-action="gitlab-test"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-gitlab-test-status="ok"]\'))')
+      await click(page, '[data-action="gitlab-discover"]')
+      await waitFor(page, 'document.querySelectorAll("[data-gitlab-project]").length === 1')
+
+      // Focus GitLab URL input and edit it: stale test/discover DOM clears immediately and input keeps focus.
+      await page.evaluate(`(() => {
+        const inp = document.querySelector('[data-setting="gitlabUrl"]');
+        inp.focus();
+        inp.value = 'https://other.example.invalid';
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`)
+      assert.equal(await page.evaluate<boolean>('Boolean(document.querySelector(\'[data-gitlab-test-status]\'))'), false)
+      assert.equal(await page.evaluate<boolean>('Boolean(document.querySelector(\'[data-gitlab-discovery]\'))'), false)
+      assert.equal(await page.evaluate<string>('document.activeElement && document.activeElement.getAttribute("data-setting")'), 'gitlabUrl')
+
+      // Delete token while draft is dirty: MUST show removed message, never "Token saved".
+      await click(page, '[data-action="delete-secret"][data-provider="gitlab"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-secret-feedback="gitlab"]\'))')
+      const fbText = await page.evaluate<string>('document.querySelector(\'[data-secret-feedback="gitlab"]\').innerText')
+      assert.match(fbText, /removed/i)
+      assert.equal(/Token saved/i.test(fbText), false)
+    } finally {
+      await page.close()
+    }
+  })
 })

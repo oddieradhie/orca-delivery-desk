@@ -225,6 +225,8 @@ export interface ProviderFetchResult {
   events: Omit<ActivityEvent, 'unread' | 'isBaseline' | 'correlation'>[]
   partial?: boolean
   polledRepos?: string[]
+  activeRepos?: string[]
+  baselineComplete?: boolean
   notice?: string | null
 }
 
@@ -352,6 +354,9 @@ export interface SendToOrcaResult {
 export interface SecretSaveInput {
   provider: ProviderId
   token: string
+  targetUrl?: string
+  allowLocalHttp?: boolean
+  allowPrivateHttp?: boolean
 }
 
 export interface SecretSaveResult {
@@ -377,8 +382,8 @@ declare module 'orca' {
     'delivery.markAllRead': { input?: undefined; output: AppSnapshot }
     'delivery.toggleFollow': { input: { ticketKey: string }; output: AppSnapshot }
     'delivery.updateSettings': { input: Partial<DeliverySettings>; output: SettingsUpdateResult }
-    'delivery.testGitLab': { input?: GitLabActionInput; output: GitLabTestResult }
-    'delivery.discoverGitLabProjects': { input?: GitLabActionInput; output: GitLabDiscoverResult }
+    'delivery.testGitLab': { input: GitLabActionInput | undefined; output: GitLabTestResult }
+    'delivery.discoverGitLabProjects': { input: GitLabActionInput | undefined; output: GitLabDiscoverResult }
     'delivery.saveSecret': { input: SecretSaveInput; output: SecretSaveResult }
     'delivery.deleteSecret': { input: { provider: ProviderId }; output: SecretSaveResult }
     'delivery.listDestinations': { input?: undefined; output: OrcaDestinations }

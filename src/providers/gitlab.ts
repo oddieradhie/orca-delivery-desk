@@ -94,26 +94,27 @@ function hashToken(token: string): string {
 
 export class GitLabProjectCache {
   private readonly ttlMs: number
-  private lastOrigin: string | null = null
+  private lastBaseUrl: string | null = null
   private lastTokenFp: string | null = null
   private entries = new Map<string, CachedProjectList>()
   private cursors = new Map<string, number>()
+  private baselineSeen = new Map<string, Set<string>>()
 
   constructor(ttlMs = DEFAULT_CACHE_TTL_MS) {
     this.ttlMs = ttlMs
   }
 
-  private ensureContext(origin: string, tokenFp: string): void {
-    if (this.lastOrigin !== origin || this.lastTokenFp !== tokenFp) {
+  private ensureContext(baseUrl: string, tokenFp: string): void {
+    if (this.lastBaseUrl !== baseUrl || this.lastTokenFp !== tokenFp) {
       this.clear()
-      this.lastOrigin = origin
+      this.lastBaseUrl = baseUrl
       this.lastTokenFp = tokenFp
     }
   }
 
-  get(origin: string, token: string, scopeKey: string, now = Date.now()): CachedProjectList | null {
+  get(baseUrl: string, token: string, scopeKey: string, now = Date.now()): CachedProjectList | null {
     const tokenFp = hashToken(token)
-    this.ensureContext(origin, tokenFp)
+    this.ensureContext(baseUrl, tokenFp)
     const entry = this.entries.get(scopeKey)
     if (!entry) return null
     if (now - entry.at >= this.ttlMs) {
@@ -123,19 +124,19 @@ export class GitLabProjectCache {
     return entry
   }
 
-  set(origin: string, token: string, scopeKey: string, value: Omit<CachedProjectList, 'at'>, now = Date.now()): void {
+  set(baseUrl: string, token: string, scopeKey: string, value: Omit<CachedProjectList, 'at'>, now = Date.now()): void {
     const tokenFp = hashToken(token)
-    this.ensureContext(origin, tokenFp)
+    this.ensureContext(baseUrl, tokenFp)
     this.entries.set(scopeKey, { ...value, at: now })
   }
 
-  takeRotationBatch<T>(origin: string, token: string, scopeKey: string, items: T[], maxPerCycle: number): {
+  takeRotationBatch<T>(baseUrl: string, token: string, scopeKey: string, items: T[], maxPerCycle: number): {
     batch: T[]
     partial: boolean
     startIndex: number
   } {
     const tokenFp = hashToken(token)
-    this.ensureContext(origin, tokenFp)
+    this.ensureContext(baseUrl, tokenFp)
     if (items.length <= maxPerCycle) {
       this.cursors.set(scopeKey, 0)
       return { batch: items, partial: false, startIndex: 0 }
@@ -149,10 +150,30 @@ export class GitLabProjectCache {
     return { batch, partial: true, startIndex }
   }
 
+  markBaselinePolled(baseUrl: string, token: string, scopeKey: string, polledRepos: readonly string[]): void {
+    const tokenFp = hashToken(token)
+    this.ensureContext(baseUrl, tokenFp)
+    let seen = this.baselineSeen.get(scopeKey)
+    if (!seen) {
+      seen = new Set<string>()
+      this.baselineSeen.set(scopeKey, seen)
+    }
+    for (const r of polledRepos) seen.add(r.toLowerCase())
+  }
+
+  isBaselineComplete(baseUrl: string, token: string, scopeKey: string, allRepos: readonly string[]): boolean {
+    const tokenFp = hashToken(token)
+    this.ensureContext(baseUrl, tokenFp)
+    const seen = this.baselineSeen.get(scopeKey)
+    if (!seen) return allRepos.length === 0
+    return allRepos.every((r) => seen.has(r.toLowerCase()))
+  }
+
   clear(): void {
     this.entries.clear()
     this.cursors.clear()
-    this.lastOrigin = null
+    this.baselineSeen.clear()
+    this.lastBaseUrl = null
     this.lastTokenFp = null
   }
 }
@@ -355,7 +376,7 @@ async function resolveProjects(options: {
   const extraSecrets = [options.token]
   const source: 'membership' | 'scope' = parsedScope.entries.length === 0 ? 'membership' : 'scope'
   if (!options.refresh && options.cache) {
-    const cached = options.cache.get(options.origin, options.token, parsedScope.normalizedKey, options.now)
+    const cached = options.cache.get(options.baseUrl, options.token, parsedScope.normalizedKey, options.now)
     if (cached) {
       return { ...cached, fromCache: true, scopeKey: parsedScope.normalizedKey }
     }
@@ -413,7 +434,7 @@ async function resolveProjects(options: {
   const unique = dedupProjects(collected)
   if (options.cache) {
     options.cache.set(
-      options.origin,
+      options.baseUrl,
       options.token,
       parsedScope.normalizedKey,
       { projects: unique, truncated, source },
@@ -596,11 +617,12 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
   })
 
   const { batch: selectedProjects, partial } = options.cache
-    ? options.cache.takeRotationBatch(urlCheck.origin, token, resolved.scopeKey, resolved.projects, maxProjectsPerCycle)
+    ? options.cache.takeRotationBatch(urlCheck.url, token, resolved.scopeKey, resolved.projects, maxProjectsPerCycle)
     : {
         batch: resolved.projects.slice(0, maxProjectsPerCycle),
         partial: resolved.projects.length > maxProjectsPerCycle
       }
+  const activeRepos = resolved.projects.map((p) => p.pathWithNamespace)
 
   const notices: string[] = []
   if (partial) {
@@ -739,11 +761,21 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
     }
   }
 
+  let baselineComplete = true
+  if (options.cache) {
+    options.cache.markBaselinePolled(urlCheck.url, token, resolved.scopeKey, polledRepos)
+    baselineComplete = options.cache.isBaselineComplete(urlCheck.url, token, resolved.scopeKey, activeRepos)
+  } else if (partial) {
+    baselineComplete = false
+  }
+
   return {
     tickets: [],
     events,
     partial,
     polledRepos,
+    activeRepos,
+    baselineComplete,
     notice: notices.length > 0 ? notices.join(' ') : null
   }
 }

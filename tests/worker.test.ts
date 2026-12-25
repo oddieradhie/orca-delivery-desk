@@ -2,14 +2,15 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import * as workerModule from '../src/worker'
 import { mergeTicketLink } from '../src/worker'
-import type {
-  ActivityEvent,
-  AppSnapshot,
-  OrcaDestinations,
-  SecretSaveResult,
-  SendToOrcaResult,
-  SettingsUpdateResult,
-  TicketOrcaLink
+import {
+  DEFAULT_SETTINGS,
+  type ActivityEvent,
+  type AppSnapshot,
+  type OrcaDestinations,
+  type SecretSaveResult,
+  type SendToOrcaResult,
+  type SettingsUpdateResult,
+  type TicketOrcaLink
 } from '../src/protocol'
 import {
   DEMO_STORAGE_KEY,
@@ -447,8 +448,13 @@ describe('worker integration', () => {
     })
     assert.equal(badJira.ok, false)
 
-    // Valid private HTTP Jenkins with :8080 and trailing slash saves cleanly.
-    await first.request<SecretSaveResult>('delivery.saveSecret', { provider: 'jenkins', token: 'jk-synth-token' })
+    // Valid private HTTP Jenkins with :8080 and trailing slash saves cleanly (token saved for that URL).
+    await first.request<SecretSaveResult>('delivery.saveSecret', {
+      provider: 'jenkins',
+      token: 'jk-synth-token',
+      targetUrl: 'http://10.0.0.10:8080/',
+      allowPrivateHttp: true
+    })
     const savedPrivate = await first.request<SettingsUpdateResult>('delivery.updateSettings', {
       allowLocalHttp: false,
       allowPrivateHttp: true,
@@ -512,12 +518,12 @@ describe('worker integration', () => {
 
   test('GitLab test/discover never send saved token to another host, isolate demo mode, and clear cache on change', async () => {
     const worker = await mountTestWorker(workerModule, { secretProtection: 'os-keyring' })
-    await worker.request<SecretSaveResult>('delivery.saveSecret', { provider: 'gitlab', token: 'gl-synth-host-bind' })
     await worker.request<SettingsUpdateResult>('delivery.updateSettings', {
       gitlabEnabled: true,
       gitlabUrl: 'https://gitlab.example.invalid',
       gitlabProjects: ''
     })
+    await worker.request<SecretSaveResult>('delivery.saveSecret', { provider: 'gitlab', token: 'gl-synth-host-bind' })
 
     const origFetch = globalThis.fetch
     const calledUrls: string[] = []
@@ -602,12 +608,6 @@ describe('worker integration', () => {
   test('changing scope across all six sources reuses saved tokens without touching secrets and survives restart', async () => {
     const first = await mountTestWorker(workerModule, { secretProtection: 'os-keyring' })
     const providers = ['kerjan', 'gitlab', 'jenkins', 'jira', 'linear', 'github'] as const
-    for (const p of providers) {
-      await first.request<SecretSaveResult>('delivery.saveSecret', { provider: p, token: `tok-synth-${p}-keep` })
-    }
-    const setsAfterInitial = first.callsOf('secrets.set').length
-    const deletesAfterInitial = first.callsOf('secrets.delete').length
-
     const saved = await first.request<SettingsUpdateResult>('delivery.updateSettings', {
       kerjanEnabled: true,
       kerjanUrl: 'https://kerjan.example.invalid/mcp',
@@ -628,6 +628,11 @@ describe('worker integration', () => {
       githubRepos: 'example/synthetic-service'
     })
     assert.equal(saved.ok, true)
+    for (const p of providers) {
+      await first.request<SecretSaveResult>('delivery.saveSecret', { provider: p, token: `tok-synth-${p}-keep` })
+    }
+    const setsAfterInitial = first.callsOf('secrets.set').length
+    const deletesAfterInitial = first.callsOf('secrets.delete').length
 
     // Change scopes again without touching any token.
     const changed = await first.request<SettingsUpdateResult>('delivery.updateSettings', {
@@ -664,5 +669,203 @@ describe('worker integration', () => {
     assert.equal(second.callsOf('secrets.set').length, 0)
     assert.equal(second.callsOf('secrets.delete').length, 0)
     await second.deactivate()
+  })
+
+  test('token-to-base-URL binding blocks sending old tokens after URL change across restart, supports Save token before Save settings, and migrates legacy tokens', async () => {
+    const first = await mountTestWorker(workerModule, { secretProtection: 'os-keyring' })
+    await first.request<SettingsUpdateResult>('delivery.updateSettings', {
+      jenkinsEnabled: true,
+      jenkinsUrl: 'https://jenkins-a.example.invalid',
+      jenkinsJobs: 'team/api',
+      gitlabEnabled: true,
+      gitlabUrl: 'https://host.example.invalid/gitlab-a',
+      gitlabProjects: ''
+    })
+    await first.request<SecretSaveResult>('delivery.saveSecret', { provider: 'jenkins', token: 'jk-tok-server-a' })
+    await first.request<SecretSaveResult>('delivery.saveSecret', { provider: 'gitlab', token: 'gl-tok-server-a' })
+
+    // Changing only scope keeps binding valid and reuses saved token.
+    const scopeOnly = await first.request<SettingsUpdateResult>('delivery.updateSettings', { jenkinsJobs: 'team/api-v2' })
+    assert.equal(scopeOnly.ok, true)
+    assert.equal(scopeOnly.snapshot.providers.jenkins.state, 'ready')
+
+    // Changing URL (even same-origin different path for GitLab!) blocks token without deleting it.
+    const deletesBefore = first.callsOf('secrets.delete').length
+    const changedUrls = await first.request<SettingsUpdateResult>('delivery.updateSettings', {
+      jenkinsUrl: 'https://jenkins-b.example.invalid',
+      gitlabUrl: 'https://host.example.invalid/gitlab-b'
+    })
+    assert.equal(changedUrls.ok, true)
+    assert.equal(first.callsOf('secrets.delete').length, deletesBefore)
+    assert.equal(changedUrls.snapshot.secretStatus.configured.jenkins, true)
+    assert.equal(changedUrls.snapshot.secretStatus.configured.gitlab, true)
+    assert.equal(changedUrls.snapshot.providers.jenkins.state, 'unconfigured')
+    assert.equal(changedUrls.snapshot.providers.gitlab.state, 'unconfigured')
+    assert.match(changedUrls.snapshot.providers.jenkins.lastError ?? '', /jenkins-a\.example\.invalid/)
+    assert.match(changedUrls.snapshot.providers.gitlab.lastError ?? '', /gitlab-a/)
+    assert.match(changedUrls.message ?? '', /replacing the saved token/i)
+
+    // Test/Discover on GitLab also rejects bound-to-different-path token and rejects explicit empty draft URL.
+    const origFetch = globalThis.fetch
+    let outbound = 0
+    globalThis.fetch = (async () => {
+      outbound += 1
+      throw new Error('must not send old token to new server')
+    }) as typeof fetch
+    try {
+      const emptyUrlTest = await first.request<{ ok: boolean; code?: string }>('delivery.testGitLab', { gitlabUrl: '' })
+      assert.equal(emptyUrlTest.ok, false)
+      assert.equal(emptyUrlTest.code, 'invalid_url')
+      const emptyUrlDisc = await first.request<{ ok: boolean; code?: string }>('delivery.discoverGitLabProjects', { gitlabUrl: '   ' })
+      assert.equal(emptyUrlDisc.ok, false)
+      assert.equal(emptyUrlDisc.code, 'invalid_url')
+
+      const mismatchTest = await first.request<{ ok: boolean; code?: string }>('delivery.testGitLab', {
+        gitlabUrl: 'https://host.example.invalid/gitlab-b'
+      })
+      assert.equal(mismatchTest.ok, false)
+      assert.equal(mismatchTest.code, 'url_changed')
+
+      await first.request<AppSnapshot>('delivery.pollNow')
+      assert.equal(outbound, 0)
+
+      // Restart preserves block!
+      const savedData = first.data()
+      await first.deactivate()
+      const restarted = await mountTestWorker(workerModule, {
+        secretProtection: 'os-keyring',
+        settings: savedData.settings,
+        storage: savedData.storage,
+        secrets: savedData.secrets
+      })
+      const afterRestart = await restarted.request<AppSnapshot>('delivery.getState')
+      assert.equal(afterRestart.providers.jenkins.state, 'unconfigured')
+      assert.equal(afterRestart.providers.gitlab.state, 'unconfigured')
+      await restarted.request<AppSnapshot>('delivery.pollNow')
+      assert.equal(outbound, 0)
+
+      // Save token BEFORE Save settings (passing draft targetUrl) authorizes the draft URL cleanly once saved!
+      await restarted.request<SecretSaveResult>('delivery.saveSecret', {
+        provider: 'jenkins',
+        token: 'jk-tok-server-c',
+        targetUrl: 'https://jenkins-c.example.invalid/'
+      })
+      const afterPreSave = await restarted.request<SettingsUpdateResult>('delivery.updateSettings', {
+        jenkinsUrl: 'https://jenkins-c.example.invalid/'
+      })
+      assert.equal(afterPreSave.ok, true)
+      assert.equal(afterPreSave.snapshot.providers.jenkins.state, 'ready')
+      await restarted.deactivate()
+
+      // Legacy migration: existing saved token without secretBindings binds once to loaded URL, then blocks URL change.
+      const legacy = await mountTestWorker(workerModule, {
+        secretProtection: 'os-keyring',
+        settings: {
+          kerjanEnabled: true,
+          kerjanUrl: 'https://kerjan-old.example.invalid/mcp'
+        },
+        secrets: { 'kerjan.token': 'kj-legacy-tok' }
+      })
+      const legSnap = await legacy.request<AppSnapshot>('delivery.getState')
+      assert.equal(legSnap.providers.kerjan.state, 'ready')
+      const legChanged = await legacy.request<SettingsUpdateResult>('delivery.updateSettings', {
+        kerjanUrl: 'https://kerjan-new.example.invalid/mcp'
+      })
+      assert.equal(legChanged.snapshot.providers.kerjan.state, 'unconfigured')
+      assert.match(legChanged.snapshot.providers.kerjan.lastError ?? '', /kerjan-old\.example\.invalid/)
+      await legacy.request<AppSnapshot>('delivery.pollNow')
+      assert.equal(outbound, 0)
+      await legacy.deactivate()
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  test('rotating GitLab polling defers baselineDone until all projects are polled and drops events for removed repos', async () => {
+    const { PollingCoordinator } = await import('../src/core/poller')
+    const { createEmptyModeState } = await import('../src/core/store')
+    const poller = new PollingCoordinator()
+    const state = createEmptyModeState()
+    let cycle = 0
+
+    const runner = {
+      id: 'gitlab' as const,
+      isEnabled: () => true,
+      isConfigured: () => ({ ok: true }),
+      fetch: async () => {
+        cycle += 1
+        if (cycle === 1) {
+          return {
+            tickets: [],
+            events: [
+              { id: 'mr-1', provider: 'gitlab' as const, ticketKey: null, kind: 'mr' as const, title: 'Old A', author: 'a', subtitle: 'a', body: 'a', repo: 'team/a', timestamp: 1 }
+            ],
+            partial: true,
+            polledRepos: ['team/a'],
+            activeRepos: ['team/a', 'team/b'],
+            baselineComplete: false
+          }
+        }
+        if (cycle === 2) {
+          return {
+            tickets: [],
+            events: [
+              { id: 'mr-2', provider: 'gitlab' as const, ticketKey: null, kind: 'mr' as const, title: 'Old B', author: 'b', subtitle: 'b', body: 'b', repo: 'team/b', timestamp: 2 }
+            ],
+            partial: true,
+            polledRepos: ['team/b'],
+            activeRepos: ['team/a', 'team/b'],
+            baselineComplete: true
+          }
+        }
+        // Cycle 3: team/a removed from discovery; team/b has a new post-baseline MR.
+        return {
+          tickets: [],
+          events: [
+            { id: 'mr-3', provider: 'gitlab' as const, ticketKey: null, kind: 'mr' as const, title: 'New B', author: 'b', subtitle: 'b', body: 'b', repo: 'team/b', timestamp: 3 }
+          ],
+          partial: true,
+          polledRepos: ['team/b'],
+          activeRepos: ['team/b'],
+          baselineComplete: true
+        }
+      }
+    }
+    const stubRunner = (id: 'kerjan' | 'jenkins' | 'jira' | 'linear' | 'github') => ({
+      id,
+      isEnabled: () => false,
+      isConfigured: () => ({ ok: false }),
+      fetch: async () => ({ tickets: [], events: [] })
+    })
+    const runners = {
+      kerjan: stubRunner('kerjan'),
+      gitlab: runner,
+      jenkins: stubRunner('jenkins'),
+      jira: stubRunner('jira'),
+      linear: stubRunner('linear'),
+      github: stubRunner('github')
+    }
+    const baseOpts = {
+      settings: { ...DEFAULT_SETTINGS, gitlabEnabled: true },
+      hasSecret: { kerjan: false, gitlab: true, jenkins: false, jira: false, linear: false, github: false },
+      runners,
+      state
+    }
+
+    const r1 = await poller.runOnce({ ...baseOpts, manual: true, now: 1_000 })
+    assert.equal(r1.newEvents.length, 0)
+    assert.equal(state.baselineDone.includes('gitlab'), false)
+    assert.equal(state.providerHealth.gitlab.baselineDone, false)
+
+    const r2 = await poller.runOnce({ ...baseOpts, manual: true, now: 2_000 })
+    assert.equal(r2.newEvents.length, 0)
+    assert.equal(state.baselineDone.includes('gitlab'), true)
+    assert.equal(state.providerHealth.gitlab.baselineDone, true)
+    assert.deepEqual(state.events.map((e) => e.id).sort(), ['mr-1', 'mr-2'])
+
+    const r3 = await poller.runOnce({ ...baseOpts, manual: true, now: 3_000 })
+    assert.deepEqual(r3.newEvents.map((e) => e.id), ['mr-3'])
+    assert.equal(state.events.some((e) => e.repo === 'team/a'), false)
+    assert.ok(state.events.some((e) => e.id === 'mr-3'))
   })
 })

@@ -168,7 +168,13 @@ export class PollingCoordinator {
           const result = await runner.fetch()
           if (result.partial && result.polledRepos) {
             const polled = new Set(result.polledRepos.map((r) => r.toLowerCase()))
-            const keptEvents = this.lastRawEvents[p].filter((e) => !e.repo || !polled.has(e.repo.toLowerCase()))
+            const active = result.activeRepos ? new Set(result.activeRepos.map((r) => r.toLowerCase())) : null
+            const keptEvents = this.lastRawEvents[p].filter((e) => {
+              if (!e.repo) return false
+              const repoLower = e.repo.toLowerCase()
+              if (active && !active.has(repoLower)) return false
+              return !polled.has(repoLower)
+            })
             this.lastRawEvents[p] = [...result.events, ...keptEvents]
             this.lastRawTickets[p] = result.tickets.length > 0 ? result.tickets : this.lastRawTickets[p]
           } else {
@@ -182,11 +188,16 @@ export class PollingCoordinator {
           health.consecutiveErrors = 0
           health.lastError = null
           health.notice = result.notice ?? null
-          health.baselineDone = true
-          health.itemCount = this.lastRawEvents[p].length
-          if (!state.baselineDone.includes(p)) {
-            state.baselineDone.push(p)
+          const isBaselineComplete = result.baselineComplete !== false
+          if (isBaselineComplete) {
+            health.baselineDone = true
+            if (!state.baselineDone.includes(p)) {
+              state.baselineDone.push(p)
+            }
+          } else if (!baselineBefore.has(p)) {
+            health.baselineDone = false
           }
+          health.itemCount = this.lastRawEvents[p].length
           changed = true
         } catch (err) {
           health.consecutiveErrors += 1

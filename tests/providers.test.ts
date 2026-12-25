@@ -678,11 +678,24 @@ describe('providers (synthetic fixtures)', () => {
     const r1 = await fetchGitLab({ settings, token: 'gl-tok-2', fetchImpl: fetchMembership, cache, maxProjectsPerCycle: 2, now: 11_000 })
     assert.equal(r1.partial, true)
     assert.deepEqual(r1.polledRepos, ['team/one', 'team/two'])
+    assert.deepEqual(r1.activeRepos, ['team/one', 'team/two', 'team/three'])
+    assert.equal(r1.baselineComplete, false)
     assert.match(r1.notice ?? '', /2 of 3/)
 
     const r2 = await fetchGitLab({ settings, token: 'gl-tok-2', fetchImpl: fetchMembership, cache, maxProjectsPerCycle: 2, now: 12_000 })
     assert.equal(r2.partial, true)
     assert.deepEqual(r2.polledRepos, ['team/three', 'team/one'])
+    assert.equal(r2.baselineComplete, true)
+
+    // Same-origin different base-URL path invalidates GitLabProjectCache immediately.
+    const pathCache = new GitLabProjectCache(60_000)
+    pathCache.set('https://host.example.invalid/gitlab-a', 'gl-tok-path', '__membership__', {
+      projects: [{ id: 1, pathWithNamespace: 'a/one', name: 'one' }],
+      truncated: false,
+      source: 'membership'
+    })
+    assert.ok(pathCache.get('https://host.example.invalid/gitlab-a', 'gl-tok-path', '__membership__'))
+    assert.equal(pathCache.get('https://host.example.invalid/gitlab-b', 'gl-tok-path', '__membership__'), null)
 
     // Truncation is surfaced explicitly when page cap is hit.
     const truncFetch: typeof fetch = async () =>

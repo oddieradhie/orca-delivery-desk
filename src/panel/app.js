@@ -797,8 +797,10 @@
   function renderProviderStatusSlot(pId, h, isDirty) {
     const fb = state.secretFeedback[pId] || null;
     let html = '';
-    if (fb && !fb.ok) {
+    if (fb && (!fb.ok || fb.kind === 'error')) {
       html += '<div class="provider-err" role="alert" data-secret-feedback="' + esc(pId) + '">' + esc(fb.message) + '</div>';
+    } else if (fb && fb.kind === 'removed') {
+      html += '<div class="provider-notice" role="status" data-secret-feedback="' + esc(pId) + '">' + esc(fb.message) + '</div>';
     } else if (fb && fb.ok) {
       if (isDirty) {
         html += '<div class="hint-box tiny" role="status" data-secret-feedback="' + esc(pId) + '">Token saved. Click Save settings to apply your changes.</div>';
@@ -825,6 +827,13 @@
       }
     }
     return html;
+  }
+
+  function updateGitLabDiscoverySlot() {
+    if (state.drawerKind !== 'settings') return;
+    const slot = document.querySelector('[data-gitlab-discovery-slot="true"]');
+    if (!slot) return;
+    slot.innerHTML = renderGitLabDiscoveryHtml(state.settingsDraft || {});
   }
 
   function updateProviderStatusSlot(pId) {
@@ -919,7 +928,7 @@
         '<label class="field"><span>Project or group scope (optional)</span><input type="text" placeholder="group/api-project, my-group, group:parent/subgroup, 42" data-setting="gitlabProjects" value="' + esc(d.gitlabProjects) + '">' +
         '<div class="tiny field-hint">Leave blank to poll all membership projects automatically (never public-only repos). Supports project paths, numeric IDs, bare group names, and <code>group:parent/subgroup</code> (comma-separated).</div>' +
         '</label>' +
-        renderGitLabDiscoveryHtml(d)
+        '<div data-gitlab-discovery-slot="true">' + renderGitLabDiscoveryHtml(d) + '</div>'
       ) +
       providerBlock('jira', 'Jira', 'Jira Cloud (read-only)',
         '<label class="field"><span>' + reqLabel('Jira Cloud URL', d.jiraEnabled) + '</span><input type="url" placeholder="https://site-name.example.invalid" data-setting="jiraUrl"' + (d.jiraEnabled ? ' aria-required="true"' : '') + ' value="' + esc(d.jiraUrl) + '"></label>' +
@@ -1596,12 +1605,22 @@
       const provider = el.getAttribute('data-provider');
       const token = (state.secretInputs[provider] || '').trim();
       if (!token) {
-        state.secretFeedback[provider] = { ok: false, message: 'Enter a token first.' };
+        state.secretFeedback[provider] = { ok: false, kind: 'error', message: 'Enter a token first.' };
         showSettingsDrawer();
         toast('Enter a token first.');
         return;
       }
-      const res = await req('delivery.saveSecret', { provider, token });
+      const urlKeyByProvider = { kerjan: 'kerjanUrl', gitlab: 'gitlabUrl', jenkins: 'jenkinsUrl', jira: 'jiraUrl' };
+      const urlKey = urlKeyByProvider[provider];
+      const payload = { provider, token };
+      if (urlKey && state.settingsDraft && typeof state.settingsDraft[urlKey] === 'string' && state.settingsDraft[urlKey].trim()) {
+        payload.targetUrl = state.settingsDraft[urlKey].trim();
+        if (provider !== 'jira') {
+          payload.allowLocalHttp = Boolean(state.settingsDraft.allowLocalHttp);
+          payload.allowPrivateHttp = Boolean(state.settingsDraft.allowPrivateHttp);
+        }
+      }
+      const res = await req('delivery.saveSecret', payload);
       if (res && res.ok) {
         state.secretInputs[provider] = '';
         if (res.secretStatus && state.snapshot) {
@@ -1612,6 +1631,7 @@
         const dirty = state.snapshot && hasUnsavedProviderChanges(provider, state.settingsDraft, state.snapshot.settings);
         state.secretFeedback[provider] = {
           ok: true,
+          kind: 'saved',
           message: dirty
             ? 'Token saved. Click Save settings to apply your changes.'
             : ((res && res.message) || 'Token saved.')
@@ -1621,7 +1641,7 @@
       } else {
         if (res && res.secretStatus && state.snapshot) state.snapshot.secretStatus = res.secretStatus;
         const errMsg = (res && res.message) || 'Failed to save the token.';
-        state.secretFeedback[provider] = { ok: false, message: errMsg };
+        state.secretFeedback[provider] = { ok: false, kind: 'error', message: errMsg };
         toast(errMsg, 6000);
       }
       showSettingsDrawer();
@@ -1638,6 +1658,7 @@
       }
       state.secretFeedback[provider] = {
         ok: Boolean(res && res.ok),
+        kind: res && res.ok ? 'removed' : 'error',
         message: (res && res.message) || (res && res.ok ? 'Token removed.' : 'Failed to remove the token.')
       };
       if (provider === 'gitlab') resetGitLabChecks(true);
@@ -1899,6 +1920,7 @@
         state.settingsDraft[settingKey] = el.value;
         if (settingKey === 'gitlabUrl') {
           resetGitLabChecks(true);
+          updateGitLabDiscoverySlot();
         }
         for (const pId of PROVIDER_IDS) {
           if ((PROVIDER_SETTING_KEYS[pId] || []).includes(settingKey)) {
@@ -1938,6 +1960,7 @@
         state.settingsDraft[settingKey] = el.checked;
         if (settingKey === 'allowLocalHttp' || settingKey === 'allowPrivateHttp') {
           resetGitLabChecks(true);
+          updateGitLabDiscoverySlot();
         }
         if (/Enabled$/.test(settingKey) && state.drawerKind === 'settings') {
           showSettingsDrawer();

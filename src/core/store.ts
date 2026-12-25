@@ -55,6 +55,7 @@ export interface PersistedModeState {
   events: ActivityEvent[]
   tickets: TicketRecord[]
   links: Record<string, TicketOrcaLink[]>
+  secretBindings?: Partial<Record<ProviderId, string>>
 }
 
 export function measureJsonBytes(value: unknown): number {
@@ -239,6 +240,16 @@ export function normalizeLoadedState(raw: unknown): PersistedModeState {
   }
   const links = canonicalLinkMap(rawLinks)
 
+  const secretBindings: Partial<Record<ProviderId, string>> = {}
+  if (obj.secretBindings && typeof obj.secretBindings === 'object') {
+    for (const p of PROVIDER_IDS) {
+      const val = (obj.secretBindings as Record<string, unknown>)[p]
+      if (typeof val === 'string' && val.trim()) {
+        secretBindings[p] = val.trim().slice(0, 300)
+      }
+    }
+  }
+
   return {
     version: 1,
     ...(typeof obj.datasetVersion === 'number' ? { datasetVersion: obj.datasetVersion } : {}),
@@ -252,7 +263,8 @@ export function normalizeLoadedState(raw: unknown): PersistedModeState {
     providerHealth,
     events,
     tickets,
-    links
+    links,
+    ...(Object.keys(secretBindings).length > 0 ? { secretBindings } : {})
   }
 }
 
@@ -371,7 +383,10 @@ export function trimForPersistence(state: PersistedModeState, maxBytes = STORAGE
     providerHealth,
     events,
     tickets,
-    links
+    links,
+    ...(state.secretBindings && Object.keys(state.secretBindings).length > 0
+      ? { secretBindings: { ...state.secretBindings } }
+      : {})
   })
   const fits = (candidate: PersistedModeState) => measureJsonBytes(candidate) <= maxBytes
   let candidate = build()
