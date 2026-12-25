@@ -10,12 +10,11 @@ import {
 import { correlateData, eventBaselineScope } from './correlate'
 import { providerOfTicketKey } from './keys'
 import { sanitizeErrorMessage } from './security'
-import type { PersistedModeState } from './store'
+import { MAX_BASELINE_SCOPES, type PersistedModeState } from './store'
 
 export const BASE_BACKOFF_MS = 30_000
 export const MAX_BACKOFF_MS = 15 * 60_000
 export const FAILED_FEATURE_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
-const MAX_BASELINE_SCOPES = 500
 
 export interface ProviderRunner {
   id: ProviderId
@@ -229,8 +228,17 @@ export class PollingCoordinator {
             this.lastRawEvents[p] = result.events
           }
 
-          if (result.completedScopes && result.completedScopes.length > 0) {
+          if (Array.isArray(result.completedScopes)) {
             const nextScopes = new Set(state.baselineScopes ?? [])
+            if (p === 'github' && result.activeRepos) {
+              const activeSet = new Set(result.activeRepos.map((r) => r.toLowerCase()))
+              for (const s of Array.from(nextScopes)) {
+                if (!s.startsWith('github:')) continue
+                const lastColon = s.lastIndexOf(':')
+                const repo = lastColon > 'github:'.length ? s.slice('github:'.length, lastColon).toLowerCase() : ''
+                if (!activeSet.has(repo)) nextScopes.delete(s)
+              }
+            }
             for (const s of result.completedScopes) nextScopes.add(s)
             state.baselineScopes = Array.from(nextScopes).slice(-MAX_BASELINE_SCOPES)
           }

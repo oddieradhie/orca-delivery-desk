@@ -22,6 +22,8 @@ export const PANEL_RESULT_MAX_BYTES = 900 * 1024
 export const PANEL_MAX_OBJECTS = 8_500
 
 const MAX_SEEN_PER_PROVIDER = 500
+// Up to 500 discovered GitHub repositories × 3 features (issues, pulls, actions).
+export const MAX_BASELINE_SCOPES = 1500
 const MAX_EVENTS = 200
 const MAX_TICKETS = 120
 const MAX_LINKS_PER_TICKET = 20
@@ -231,7 +233,7 @@ export function normalizeLoadedState(raw: unknown): PersistedModeState {
     ? obj.baselineDone.filter((x): x is ProviderId => (PROVIDER_IDS as readonly string[]).includes(x))
     : []
   const baselineScopes = Array.isArray(obj.baselineScopes)
-    ? Array.from(new Set(obj.baselineScopes.filter((x): x is string => typeof x === 'string' && x.length > 0))).slice(-500)
+    ? Array.from(new Set(obj.baselineScopes.filter((x): x is string => typeof x === 'string' && x.length > 0))).slice(-MAX_BASELINE_SCOPES)
     : []
 
   const rawLinks: Record<string, TicketOrcaLink[]> = {}
@@ -362,6 +364,9 @@ export function trimForPersistence(state: PersistedModeState, maxBytes = STORAGE
     Array.from(new Set((state.seenIds[p] ?? []).map((x) => clip(x, 300)))).slice(-MAX_SEEN_PER_PROVIDER)
   )
   let followedKeys = Array.from(new Set(state.followedKeys.map((k) => canonicalTicketKey(clip(k, 80))))).slice(0, 200)
+  let baselineScopes = Array.isArray(state.baselineScopes)
+    ? Array.from(new Set(state.baselineScopes.filter((x): x is string => typeof x === 'string' && x.length > 0))).slice(-MAX_BASELINE_SCOPES)
+    : []
   const providerHealth = providerRecord(
     (p): ProviderHealth => ({
       ...state.providerHealth[p],
@@ -385,9 +390,7 @@ export function trimForPersistence(state: PersistedModeState, maxBytes = STORAGE
     seenIds,
     unreadIds: events.filter((e) => e.unread).map((e) => e.id).slice(0, MAX_EVENTS),
     baselineDone: Array.from(new Set(state.baselineDone)),
-    ...(state.baselineScopes && state.baselineScopes.length > 0
-      ? { baselineScopes: Array.from(new Set(state.baselineScopes)).slice(-500) }
-      : {}),
+    ...(baselineScopes.length > 0 ? { baselineScopes } : {}),
     providerHealth,
     events,
     tickets,
@@ -444,8 +447,12 @@ export function trimForPersistence(state: PersistedModeState, maxBytes = STORAGE
   candidate = build()
 
   // Last resorts for dedupe bookkeeping.
-  while (!fits(candidate) && (followedKeys.length > 0 || Object.values(seenIds).some((a) => a.length > 0))) {
+  while (
+    !fits(candidate) &&
+    (followedKeys.length > 0 || baselineScopes.length > 0 || Object.values(seenIds).some((a) => a.length > 0))
+  ) {
     if (followedKeys.length > 0) followedKeys = followedKeys.slice(0, Math.floor(followedKeys.length * 0.7))
+    if (baselineScopes.length > 0) baselineScopes = baselineScopes.slice(-Math.floor(baselineScopes.length * 0.7))
     for (const p of PROVIDER_IDS) {
       if (seenIds[p].length > 0) seenIds[p] = seenIds[p].slice(-Math.floor(seenIds[p].length * 0.7))
     }
@@ -457,6 +464,7 @@ export function trimForPersistence(state: PersistedModeState, maxBytes = STORAGE
     tickets = []
     for (const key of Object.keys(links)) delete links[key]
     followedKeys = []
+    baselineScopes = []
     for (const p of PROVIDER_IDS) seenIds[p] = []
     candidate = build()
   }

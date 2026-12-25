@@ -18,11 +18,15 @@ import { PollingCoordinator } from '../src/core/poller'
 import {
   DEMO_STORAGE_KEY,
   LIVE_STORAGE_KEY,
+  MAX_BASELINE_SCOPES,
+  STORAGE_MAX_BYTES,
   createEmptyModeState,
   countJsonObjects,
   measureJsonBytes,
   measurePanelPostBytes,
   measureStructuredCloneBytes,
+  normalizeLoadedState,
+  trimForPersistence,
   PANEL_RESULT_MAX_BYTES
 } from '../src/core/store'
 import { mountTestWorker } from './helpers/mockWorker'
@@ -1562,5 +1566,106 @@ describe('worker integration', () => {
     assert.equal(state.events.length, 0)
     assert.equal(state.tickets.length, 0)
     assert.match(state.providerHealth.github.notice ?? '', /HTTP 500/)
+  })
+
+  test('baselineScopes keeps 1500 entries across save/restart within storage budget and prunes removed repos so re-add re-baselines', async () => {
+    // 1. 1500 GitHub scopes survive trimForPersistence + normalizeLoadedState and fit within STORAGE_MAX_BYTES.
+    assert.equal(MAX_BASELINE_SCOPES, 1500)
+    const manyScopes: string[] = []
+    for (let i = 0; i < 500; i++) {
+      manyScopes.push(`github:example/repo-${i}:issues`, `github:example/repo-${i}:pulls`, `github:example/repo-${i}:actions`)
+    }
+    const rawState = { ...createEmptyModeState(), baselineScopes: manyScopes }
+    const trimmed = trimForPersistence(rawState)
+    assert.equal(trimmed.baselineScopes?.length, 1500)
+    assert.ok(measureJsonBytes(trimmed) <= STORAGE_MAX_BYTES, `expected <= ${STORAGE_MAX_BYTES}, got ${measureJsonBytes(trimmed)}`)
+    const reloaded = normalizeLoadedState(trimmed)
+    assert.equal(reloaded.baselineScopes?.length, 1500)
+    assert.equal(reloaded.baselineScopes?.[0], 'github:example/repo-0:issues')
+    assert.equal(reloaded.baselineScopes?.[1499], 'github:example/repo-499:actions')
+
+    // Also prove 600 scopes survive worker persistence + restart intact (previously truncated to 500).
+    const sixHundred = manyScopes.slice(0, 600)
+    const worker = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: { githubEnabled: false },
+      storage: { [LIVE_STORAGE_KEY]: { ...createEmptyModeState(), baselineScopes: sixHundred } }
+    })
+    try {
+      await worker.request<AppSnapshot>('delivery.setPaused', { paused: true })
+      const stored = worker.data().storage[LIVE_STORAGE_KEY] as { baselineScopes?: string[] }
+      assert.equal(stored.baselineScopes?.length, 600)
+      assert.equal(stored.baselineScopes?.[0], 'github:example/repo-0:issues')
+    } finally {
+      await worker.deactivate()
+    }
+
+    // 2. Removing a repo prunes its baseline scope; re-adding it treats old items as silent baseline (no notification).
+    const poller = new PollingCoordinator()
+    const state = createEmptyModeState()
+    const now = Date.parse('2026-12-25T10:00:00Z')
+    let activeRepos = ['example/keep', 'example/temp']
+    let emitTempOld = true
+
+    const runners = Object.fromEntries(
+      PROVIDER_IDS.map((id) => [
+        id,
+        {
+          id,
+          isEnabled: () => id === 'github',
+          isConfigured: () => ({ ok: true }),
+          fetch: async () => ({
+            tickets: [],
+            events: activeRepos.flatMap((repo) =>
+              repo === 'example/temp' && emitTempOld
+                ? [
+                    {
+                      id: 'gh-temp-old-after-readd',
+                      provider: 'github' as const,
+                      ticketKey: 'GH:example/temp#1',
+                      kind: 'ticket' as const,
+                      title: 'Temp old issue',
+                      author: 'dev',
+                      subtitle: 'example/temp · #1',
+                      body: 'old',
+                      repo,
+                      timestamp: now - 3 * 24 * 60 * 60 * 1000
+                    }
+                  ]
+                : []
+            ),
+            activeRepos,
+            completedScopes: activeRepos.map((r) => `github:${r}:issues`)
+          })
+        }
+      ])
+    ) as unknown as Parameters<PollingCoordinator['runOnce']>[0]['runners']
+
+    const opts = {
+      settings: { ...DEFAULT_SETTINGS, githubEnabled: true },
+      hasSecret: Object.fromEntries(PROVIDER_IDS.map((id) => [id, id === 'github'])) as Record<ProviderId, boolean>,
+      runners,
+      state
+    }
+
+    // Initial baseline records both keep and temp.
+    await poller.runOnce({ ...opts, manual: true, now })
+    assert.ok(state.baselineScopes?.includes('github:example/keep:issues'))
+    assert.ok(state.baselineScopes?.includes('github:example/temp:issues'))
+
+    // Remove example/temp from activeRepos -> its baseline scope is pruned immediately.
+    activeRepos = ['example/keep']
+    emitTempOld = false
+    await poller.runOnce({ ...opts, manual: true, now: now + 60_000 })
+    assert.ok(state.baselineScopes?.includes('github:example/keep:issues'))
+    assert.equal(state.baselineScopes?.includes('github:example/temp:issues'), false)
+
+    // Re-add example/temp with an old item -> treated as silent baseline (unread: false, 0 newEvents)!
+    activeRepos = ['example/keep', 'example/temp']
+    emitTempOld = true
+    const readded = await poller.runOnce({ ...opts, manual: true, now: now + 120_000 })
+    assert.equal(readded.newEvents.length, 0, 're-added repo must not notify for old items')
+    assert.equal(state.events.find((e) => e.id === 'gh-temp-old-after-readd')?.unread, false)
+    assert.ok(state.baselineScopes?.includes('github:example/temp:issues'))
   })
 })
