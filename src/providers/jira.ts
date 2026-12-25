@@ -2,7 +2,7 @@ import type { ActivityEvent, BadgeTone, DeliverySettings, ProviderFetchResult, T
 import { jiraTicketKey } from '../core/keys'
 import { redactSecrets, truncateText, validateExternalLink, validateServiceUrl } from '../core/security'
 import { parseScopeList } from './gitlab'
-import { safeFetchText } from './http'
+import { ProviderHttpError, safeFetchText } from './http'
 
 // Jira Cloud only (REST API v3, enhanced search). Basic auth = account email + API token.
 const MAX_PAGES = 2
@@ -23,6 +23,7 @@ export interface JiraProviderOptions {
 interface JiraAdfNode {
   type?: string
   text?: string
+  attrs?: { text?: string; shortName?: string }
   content?: JiraAdfNode[]
 }
 
@@ -59,12 +60,28 @@ const BLOCK_TYPES = new Set(['paragraph', 'heading', 'listItem', 'codeBlock', 'b
 export function adfToText(node: unknown, depth = 0): string {
   if (depth > 25 || !node || typeof node !== 'object') return ''
   const n = node as JiraAdfNode
+  if (n.type === 'hardBreak') return '\n'
+  if (n.type === 'mention') return typeof n.attrs?.text === 'string' ? n.attrs.text : ''
+  if (n.type === 'emoji') {
+    if (typeof n.attrs?.text === 'string' && n.attrs.text) return n.attrs.text
+    if (typeof n.attrs?.shortName === 'string' && n.attrs.shortName) return n.attrs.shortName
+    return ''
+  }
   if (typeof n.text === 'string') return n.text
   const inner = Array.isArray(n.content) ? n.content.map((c) => adfToText(c, depth + 1)).join('') : ''
   return n.type && BLOCK_TYPES.has(n.type) ? inner + '\n' : inner
 }
 
 export const JIRA_CLOUD_URL_ERROR = 'The Jira URL must be a Jira Cloud address (*.atlassian.net). Jira Data Center is not supported yet.'
+const JIRA_INVALID_RESPONSE_ERROR = 'Jira: the response is not valid.'
+const JIRA_AUTH_ERROR =
+  'Jira authentication failed. Check your account email and classic unscoped API token (scoped tokens are not supported).'
+const FAILED_LOGIN_REASON = /(?:^|[,;\s])(AUTHENTICATED_FAILED|AUTHENTICATION_DENIED)(?:$|[,;\s])/i
+
+function hasFailedLoginReason(headers: Headers): boolean {
+  const reason = headers.get('x-seraph-loginreason')
+  return Boolean(reason && FAILED_LOGIN_REASON.test(reason))
+}
 
 export function validateJiraConfig(settings: DeliverySettings, hasToken: boolean): { ok: boolean; reason?: string } {
   const urlCheck = validateServiceUrl(settings.jiraUrl, { httpsOnly: true, label: 'Jira URL' })
@@ -139,6 +156,7 @@ export async function fetchJira(options: JiraProviderOptions): Promise<ProviderF
   const tickets: Omit<TicketRecord, 'follow' | 'correlation'>[] = []
   const events: Omit<ActivityEvent, 'unread' | 'isBaseline' | 'correlation'>[] = []
 
+  const timeoutMs = options.timeoutMs ?? 12_000
   let nextPageToken: string | undefined
   for (let page = 0; page < MAX_PAGES; page++) {
     const body: Record<string, unknown> = {
@@ -147,21 +165,64 @@ export async function fetchJira(options: JiraProviderOptions): Promise<ProviderF
       fields: ['summary', 'status', 'updated', 'project', 'assignee', 'comment']
     }
     if (nextPageToken) body.nextPageToken = nextPageToken
-    const res = await safeFetchText(url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      expectedOrigin: urlCheck.origin,
-      timeoutMs: options.timeoutMs ?? 12_000,
-      extraSecrets,
-      fetchImpl: options.fetchImpl
-    })
-    const parsed = JSON.parse(res.text) as JiraSearchPage
-    for (const issue of Array.isArray(parsed.issues) ? parsed.issues : []) {
+    let res
+    try {
+      res = await safeFetchText(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        expectedOrigin: urlCheck.origin,
+        timeoutMs,
+        extraSecrets,
+        fetchImpl: options.fetchImpl
+      })
+    } catch (err) {
+      if (err instanceof ProviderHttpError && (err.status === 401 || err.status === 403)) {
+        throw new Error(JIRA_AUTH_ERROR)
+      }
+      throw err
+    }
+    if (hasFailedLoginReason(res.headers)) {
+      throw new Error(JIRA_AUTH_ERROR)
+    }
+    let parsed: JiraSearchPage
+    try {
+      parsed = JSON.parse(res.text) as JiraSearchPage
+    } catch {
+      throw new Error(JIRA_INVALID_RESPONSE_ERROR)
+    }
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.issues)) {
+      throw new Error(JIRA_INVALID_RESPONSE_ERROR)
+    }
+    for (const issue of parsed.issues) {
       collectIssue(issue, urlCheck.url, extraSecrets, now, tickets, events)
     }
     if (parsed.isLast || !parsed.nextPageToken) break
     nextPageToken = parsed.nextPageToken
+  }
+
+  // Jira Cloud search/jql can respond HTTP 200 with empty issues on failed auth (JRACLOUD-82932).
+  // Verify credentials against /rest/api/3/myself on the same origin whenever zero issues come back.
+  if (tickets.length === 0) {
+    let meRes
+    try {
+      meRes = await safeFetchText(`${urlCheck.url}/rest/api/3/myself`, {
+        method: 'GET',
+        headers: { Accept: 'application/json', Authorization: auth },
+        expectedOrigin: urlCheck.origin,
+        timeoutMs,
+        extraSecrets,
+        fetchImpl: options.fetchImpl
+      })
+    } catch (err) {
+      if (err instanceof ProviderHttpError && (err.status === 401 || err.status === 403)) {
+        throw new Error(JIRA_AUTH_ERROR)
+      }
+      throw err
+    }
+    if (hasFailedLoginReason(meRes.headers)) {
+      throw new Error(JIRA_AUTH_ERROR)
+    }
   }
 
   return { tickets, events }
@@ -212,9 +273,13 @@ function collectIssue(
     timestamp: updatedAt
   })
 
-  const comments = Array.isArray(fields.comment?.comments) ? fields.comment!.comments!.slice(-COMMENTS_PER_ISSUE) : []
+  const rawComments = Array.isArray(fields.comment?.comments) ? fields.comment!.comments! : []
+  const comments = rawComments
+    .filter((c): c is JiraComment => Boolean(c && c.id))
+    .slice()
+    .sort((a, b) => pickTimestamp(b.created ?? b.updated, 0) - pickTimestamp(a.created ?? a.updated, 0))
+    .slice(0, COMMENTS_PER_ISSUE)
   for (const comment of comments) {
-    if (!comment || !comment.id) continue
     const author = redactSecrets(comment.author?.displayName ?? 'Jira user', extraSecrets)
     const text = truncateText(redactSecrets(adfToText(comment.body).trim(), extraSecrets), 900)
     if (!text) continue

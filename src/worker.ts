@@ -147,6 +147,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   let disposed = false
+  let activePollKind: 'none' | 'single' | 'full' = 'none'
+  let queuedFullPoll: { manual: boolean } | null = null
   let revision = 0
   let settings: DeliverySettings = { ...DEFAULT_SETTINGS }
   let liveState: PersistedModeState = createEmptyModeState()
@@ -492,21 +494,41 @@ export default function activate(orca: OrcaWorkerApi): void {
       return buildSnapshot()
     }
 
-    const res = await poller.runOnce({
-      manual,
-      now: Date.now(),
-      settings,
-      hasSecret: Object.fromEntries(PROVIDER_IDS.map((p) => [p, Boolean(secretCache[p])])) as Record<ProviderId, boolean>,
-      extraSecrets: Object.values(secretCache).filter((x): x is string => Boolean(x)),
-      runners: makeRunners(),
-      state: liveState
-    })
-
-    if (!res.skipped) {
-      await persistModeState('live')
-      if (res.newEvents.length > 0) {
-        await emitNotifications(res.newEvents)
+    if (poller.isRunning()) {
+      if (activePollKind === 'single' && !disposed) {
+        queuedFullPoll = { manual: Boolean(queuedFullPoll?.manual || manual) }
+      } else {
+        scheduleNextPoll()
       }
+      return buildSnapshot()
+    }
+
+    activePollKind = 'full'
+    let res
+    try {
+      res = await poller.runOnce({
+        manual,
+        now: Date.now(),
+        settings,
+        hasSecret: Object.fromEntries(PROVIDER_IDS.map((p) => [p, Boolean(secretCache[p])])) as Record<ProviderId, boolean>,
+        extraSecrets: Object.values(secretCache).filter((x): x is string => Boolean(x)),
+        runners: makeRunners(),
+        state: liveState
+      })
+    } finally {
+      activePollKind = 'none'
+    }
+
+    if (res.skipped) {
+      if (!disposed) {
+        queuedFullPoll = { manual: Boolean(queuedFullPoll?.manual || manual) }
+      }
+      return buildSnapshot()
+    }
+
+    await persistModeState('live')
+    if (res.newEvents.length > 0) {
+      await emitNotifications(res.newEvents)
     }
 
     scheduleNextPoll()
@@ -698,16 +720,22 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
     }
 
-    const res = await poller.runOnce({
-      manual: true,
-      now: Date.now(),
-      targetProviders: [provider],
-      settings,
-      hasSecret: Object.fromEntries(PROVIDER_IDS.map((p) => [p, Boolean(secretCache[p])])) as Record<ProviderId, boolean>,
-      extraSecrets: Object.values(secretCache).filter((x): x is string => Boolean(x)),
-      runners,
-      state: liveState
-    })
+    activePollKind = 'single'
+    let res
+    try {
+      res = await poller.runOnce({
+        manual: true,
+        now: Date.now(),
+        targetProviders: [provider],
+        settings,
+        hasSecret: Object.fromEntries(PROVIDER_IDS.map((p) => [p, Boolean(secretCache[p])])) as Record<ProviderId, boolean>,
+        extraSecrets: Object.values(secretCache).filter((x): x is string => Boolean(x)),
+        runners,
+        state: liveState
+      })
+    } finally {
+      activePollKind = 'none'
+    }
 
     if (res.skipped) {
       return {
@@ -725,19 +753,31 @@ export default function activate(orca: OrcaWorkerApi): void {
     await broadcastState()
 
     const h = liveState.providerHealth[provider]
-    if (h.state === 'ok') {
-      return {
-        ok: true,
-        message: `Checked ${PROVIDER_NAMES[provider]} (${h.itemCount} item(s)).`,
-        snapshot: buildSnapshot()
+    const result: ProviderPollResult =
+      h.state === 'ok'
+        ? {
+            ok: true,
+            message: `Checked ${PROVIDER_NAMES[provider]} (${h.itemCount} item(s)).`,
+            snapshot: buildSnapshot()
+          }
+        : {
+            ok: false,
+            code: 'failed',
+            message: h.lastError ?? `${PROVIDER_NAMES[provider]} check failed.`,
+            snapshot: buildSnapshot()
+          }
+
+    if (queuedFullPoll && !disposed) {
+      const pending = queuedFullPoll
+      queuedFullPoll = null
+      if (pending.manual || !currentModeState().paused) {
+        void runPoll(pending.manual)
+      } else {
+        scheduleNextPoll()
       }
     }
-    return {
-      ok: false,
-      code: 'failed',
-      message: h.lastError ?? `${PROVIDER_NAMES[provider]} check failed.`,
-      snapshot: buildSnapshot()
-    }
+
+    return result
   })
 
   orca.panels.handle('delivery.setPaused', async (input) => {
@@ -1320,6 +1360,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   activeDeactivate = () => {
     disposed = true
+    queuedFullPoll = null
     clearTimer()
     activeDeactivate = null
   }

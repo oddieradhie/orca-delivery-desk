@@ -1003,7 +1003,7 @@ describe('worker integration', () => {
 
     const origFetch = globalThis.fetch
     const calledUrls: string[] = []
-    let releaseKerjan: (() => void) | null = null
+    const kerjanGate: { release: (() => void) | null } = { release: null }
     let holdKerjan = false
 
     globalThis.fetch = (async (url, init) => {
@@ -1011,7 +1011,7 @@ describe('worker integration', () => {
       calledUrls.push(u)
       if (u.startsWith('https://kerjan.example.invalid')) {
         if (holdKerjan) {
-          await new Promise<void>((resolve) => { releaseKerjan = resolve })
+          await new Promise<void>((resolve) => { kerjanGate.release = resolve })
           holdKerjan = false
         }
         const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string; params?: { name?: string } }
@@ -1065,7 +1065,7 @@ describe('worker integration', () => {
       const busy = await worker.request<{ ok: boolean; code?: string }>('delivery.pollProvider', { provider: 'kerjan' })
       assert.equal(busy.ok, false)
       assert.equal(busy.code, 'busy')
-      if (releaseKerjan) releaseKerjan()
+      if (kerjanGate.release) kerjanGate.release()
 
       const single = await p1
       assert.equal(single.ok, true)
@@ -1084,6 +1084,111 @@ describe('worker integration', () => {
       assert.equal(demoCheck.code, 'demo')
       assert.equal(calledUrls.length, 0)
     } finally {
+      globalThis.fetch = origFetch
+      await worker.deactivate()
+    }
+  })
+
+  test('timer poll skipped during single-provider Check is queued and polls GitLab once afterwards with nextPollAt set', async () => {
+    const origFetch = globalThis.fetch
+    const origSetTimeout = globalThis.setTimeout
+    const timers: Array<{ fn: () => void; ms: number }> = []
+    globalThis.setTimeout = ((fn: (...args: unknown[]) => void, ms?: number, ...rest: unknown[]) => {
+      const delay = Number(ms ?? 0)
+      if (delay >= 30_000) {
+        timers.push({ fn: () => fn(...rest), ms: delay })
+        return { unref() {} } as unknown as ReturnType<typeof setTimeout>
+      }
+      return origSetTimeout(fn, ms, ...rest)
+    }) as typeof setTimeout
+
+    const kerjanGate: { release: (() => void) | null } = { release: null }
+    let holdKerjan = false
+    let gitlabCalls = 0
+    globalThis.fetch = (async (url, init) => {
+      const u = String(url)
+      if (u.startsWith('https://kerjan.example.invalid')) {
+        if (holdKerjan) {
+          await new Promise<void>((resolve) => { kerjanGate.release = resolve })
+          holdKerjan = false
+        }
+        const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string }
+        if (req.method === 'initialize') {
+          return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: '2025-03-26' } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        if (req.method === 'notifications/initialized') return new Response('', { status: 202 })
+        if (req.method === 'tools/list') {
+          return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { tools: [] } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        return new Response(JSON.stringify({
+          jsonrpc: '2.0', id: req.id,
+          result: { structuredContent: { tickets: [{ key: 'DEMO-1', title: 'T', status: 'Open', repo: 'svc' }] } }
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (u.startsWith('https://gitlab.example.invalid')) {
+        gitlabCalls += 1
+        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }) as typeof fetch
+
+    const worker = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: {
+        pollIntervalSec: 30,
+        kerjanEnabled: true,
+        kerjanUrl: 'https://kerjan.example.invalid/mcp',
+        gitlabEnabled: true,
+        gitlabUrl: 'https://gitlab.example.invalid',
+        gitlabProjects: 'team/api'
+      },
+      secrets: { 'kerjan.token': 'kj-q', 'gitlab.token': 'gl-q' }
+    })
+
+    try {
+      await worker.request<AppSnapshot>('delivery.pollNow')
+      gitlabCalls = 0
+      timers.length = 0
+      await worker.request<AppSnapshot>('delivery.setInterval', { intervalSec: 30 })
+      const dueTimer = timers[timers.length - 1]
+      assert.ok(dueTimer, 'scheduled automatic poll timer must exist')
+
+      // Start Check Kerjan and fire the due automatic timer while Kerjan is still in flight.
+      holdKerjan = true
+      const checkPromise = worker.request<{ ok: boolean; snapshot: AppSnapshot }>('delivery.pollProvider', { provider: 'kerjan' })
+      await new Promise((r) => origSetTimeout(r, 20))
+      dueTimer.fn()
+      await new Promise((r) => origSetTimeout(r, 20))
+      assert.equal(gitlabCalls, 0, 'GitLab must not run while Check Kerjan holds single-flight')
+
+      const beforeRelease = Date.now()
+      kerjanGate.release?.()
+      const res = await checkPromise
+      assert.equal(res.ok, true, `expected Check Kerjan ok, got: ${JSON.stringify(res)}`)
+
+      // Queued full poll runs immediately after Check Kerjan finishes and hits GitLab exactly once.
+      const deadline = Date.now() + 2_000
+      while (gitlabCalls < 1 && Date.now() < deadline) {
+        await new Promise((r) => origSetTimeout(r, 15))
+      }
+      await new Promise((r) => origSetTimeout(r, 40))
+      assert.equal(gitlabCalls, 1, 'GitLab must be polled exactly once by the queued full poll')
+      const after = await worker.request<AppSnapshot>('delivery.getState')
+      assert.ok(after.nextPollAt !== null && after.nextPollAt >= beforeRelease + 29_000, 'nextPollAt must be scheduled cleanly')
+
+      // Paused state suppresses a queued automatic timer poll.
+      gitlabCalls = 0
+      await worker.request<AppSnapshot>('delivery.setPaused', { paused: true })
+      holdKerjan = true
+      const p2 = worker.request<{ ok: boolean }>('delivery.pollProvider', { provider: 'kerjan' })
+      await new Promise((r) => origSetTimeout(r, 20))
+      dueTimer.fn()
+      kerjanGate.release?.()
+      await p2
+      await new Promise((r) => origSetTimeout(r, 50))
+      assert.equal(gitlabCalls, 0, 'paused worker must not run queued automatic timer poll')
+    } finally {
+      globalThis.setTimeout = origSetTimeout
       globalThis.fetch = origFetch
       await worker.deactivate()
     }

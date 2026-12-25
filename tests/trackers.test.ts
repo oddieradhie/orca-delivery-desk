@@ -191,13 +191,128 @@ describe('Jira Cloud fetch', () => {
   })
 
   test('stops after the page cap even when Jira keeps returning a token', async () => {
-    let calls = 0
-    const fetchImpl = (async () => {
-      calls++
-      return jsonResponse({ issues: [], nextPageToken: `t${calls}`, isLast: false })
+    let searchCalls = 0
+    let myselfCalls = 0
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const u = String(input)
+      if (u.endsWith('/rest/api/3/myself')) {
+        myselfCalls++
+        return jsonResponse({ accountId: 'acc-1', displayName: 'Reader' })
+      }
+      searchCalls++
+      return jsonResponse({ issues: [], nextPageToken: `t${searchCalls}`, isLast: false })
     }) as typeof fetch
-    await fetchJira({ settings, token: 'token-sintetis-uji', fetchImpl })
-    assert.equal(calls, 2)
+    const res = await fetchJira({ settings, token: 'token-sintetis-uji', fetchImpl })
+    assert.equal(searchCalls, 2)
+    assert.equal(myselfCalls, 1)
+    assert.deepEqual(res.tickets, [])
+  })
+
+  test('detects failed auth on HTTP 200 via X-Seraph-LoginReason and /myself fallback without echoing token or email', async () => {
+    const token = 'jira_synth_secret_999'
+    const email = 'secret-user@example.invalid'
+    const s = { ...settings, jiraEmail: email }
+
+    for (const reason of ['AUTHENTICATED_FAILED', 'AUTHENTICATION_DENIED']) {
+      const fetchImpl = (async () =>
+        jsonResponse({ issues: [], isLast: true }, 200, { 'x-seraph-loginreason': reason })) as typeof fetch
+      const err = await fetchJira({ settings: s, token, fetchImpl }).catch((e: unknown) => e) as Error
+      assert.match(err.message, /Jira authentication failed.*email.*classic unscoped API token.*scoped tokens are not supported/i)
+      assert.equal(err.message.includes(token), false)
+      assert.equal(err.message.includes(email), false)
+    }
+
+    // Empty 200 without header triggers GET /rest/api/3/myself; 401/403 becomes auth error.
+    for (const myselfStatus of [401, 403]) {
+      const seen: string[] = []
+      const fetchImpl = (async (input: RequestInfo | URL) => {
+        const u = String(input)
+        seen.push(u)
+        if (u.endsWith('/rest/api/3/myself')) return new Response(`denied ${token} ${email}`, { status: myselfStatus })
+        return jsonResponse({ issues: [], isLast: true })
+      }) as typeof fetch
+      const err = await fetchJira({ settings: s, token, fetchImpl }).catch((e: unknown) => e) as Error
+      assert.equal(seen.some((u) => u === 'https://nama-situs.atlassian.net/rest/api/3/myself'), true)
+      assert.match(err.message, /Jira authentication failed.*scoped tokens are not supported/i)
+      assert.equal(err.message.includes(token), false)
+      assert.equal(err.message.includes(email), false)
+    }
+
+    // Valid login with genuinely zero issues still succeeds cleanly.
+    const okRes = await fetchJira({
+      settings: s,
+      token,
+      fetchImpl: (async (input: RequestInfo | URL) => {
+        if (String(input).endsWith('/rest/api/3/myself')) return jsonResponse({ accountId: 'acc-ok' })
+        return jsonResponse({ issues: [], isLast: true })
+      }) as typeof fetch
+    })
+    assert.deepEqual(okRes.tickets, [])
+  })
+
+  test('rejects HTTP 200 bodies missing an issues array and HTML bodies with a controlled error', async () => {
+    const cases = [
+      () => jsonResponse({ foo: 1 }),
+      () => new Response('<html><body>Sign in</body></html>', { status: 200, headers: { 'Content-Type': 'text/html' } })
+    ]
+    for (const makeRes of cases) {
+      const err = await fetchJira({
+        settings,
+        token: 'token-sintetis-uji',
+        fetchImpl: (async () => makeRes()) as typeof fetch
+      }).catch((e: unknown) => e) as Error
+      assert.equal(err.message, 'Jira: the response is not valid.')
+    }
+  })
+
+  test('sorts comments by created descending before taking 5 newest and converts mention, emoji, and hardBreak ADF nodes', async () => {
+    const commentsNewestFirst = Array.from({ length: 8 }, (_, idx) => {
+      const num = 8 - idx // 8,7,6,5,4,3,2,1 (newest first!)
+      return {
+        id: `c${num}`,
+        author: { displayName: 'Reviewer' },
+        created: new Date(Date.parse('2026-12-20T00:00:00Z') + num * 60_000).toISOString(),
+        body: {
+          type: 'doc',
+          content: [
+            {
+              type: 'paragraph',
+              content: [
+                { type: 'text', text: `Msg ${num} ` },
+                { type: 'mention', attrs: { text: '@Alex' } },
+                { type: 'hardBreak' },
+                { type: 'emoji', attrs: { text: '✅', shortName: ':white_check_mark:' } },
+                { type: 'emoji', attrs: { shortName: ':rocket:' } }
+              ]
+            }
+          ]
+        }
+      }
+    })
+    const res = await fetchJira({
+      settings,
+      token: 'token-sintetis-uji',
+      fetchImpl: (async () =>
+        jsonResponse({
+          issues: [
+            {
+              key: 'SYN-10',
+              fields: {
+                summary: 'Order test',
+                status: { name: 'Open', statusCategory: { key: 'new' } },
+                updated: '2026-12-20T01:00:00Z',
+                project: { key: 'SYN' },
+                comment: { comments: commentsNewestFirst }
+              }
+            }
+          ],
+          isLast: true
+        })) as typeof fetch
+    })
+    const ids = res.events.filter((e) => e.kind === 'comment').map((e) => e.id.split(':').pop()).sort()
+    assert.deepEqual(ids, ['c4', 'c5', 'c6', 'c7', 'c8'], 'must keep the 5 newest comments even when returned newest-first')
+    const sample = res.events.find((e) => e.id.endsWith(':c8'))!
+    assert.equal(sample.body, 'Msg 8 @Alex\n✅:rocket:')
   })
 })
 

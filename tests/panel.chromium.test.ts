@@ -2002,7 +2002,12 @@ window.__handlers['delivery.toggleFollow'] = async function (input) {
       )
       assert.equal(await page.evaluate<number>('window.__pollProviderCalls.length'), 0)
 
-      // Check Kerjan shows Checking…, disables button against double-click, keeps GitLab draft, and updates status.
+      // Check Kerjan shows Checking…, marks aria-disabled against double-click, keeps keyboard focus on the SAME button node during and after, keeps GitLab draft, and updates status.
+      await page.evaluate(`(() => {
+        const btn = document.querySelector('[data-action="check-provider"][data-provider="kerjan"]');
+        btn.focus();
+        window.__kerjanCheckBtn = btn;
+      })()`)
       await click(page, '[data-action="check-provider"][data-provider="kerjan"]')
       await waitFor(page, 'Boolean(window.__resolveKerjanCheck)')
       assert.equal(
@@ -2010,11 +2015,21 @@ window.__handlers['delivery.toggleFollow'] = async function (input) {
         'Checking…'
       )
       assert.equal(
-        await page.evaluate<boolean>('document.querySelector(\'[data-action="check-provider"][data-provider="kerjan"]\').disabled'),
-        true
+        await page.evaluate<string>('document.querySelector(\'[data-action="check-provider"][data-provider="kerjan"]\').getAttribute("aria-disabled")'),
+        'true'
+      )
+      assert.equal(
+        await page.evaluate<boolean>('document.activeElement === window.__kerjanCheckBtn'),
+        true,
+        'keyboard focus must stay on the same Check button while checking'
       )
       await page.evaluate('window.__resolveKerjanCheck()')
       await waitFor(page, 'document.querySelector(\'[data-provider-check-feedback="kerjan"]\').innerText.includes("Checked Kerjan")')
+      assert.equal(
+        await page.evaluate<boolean>('document.activeElement === window.__kerjanCheckBtn'),
+        true,
+        'keyboard focus must remain on the same Check button after checking'
+      )
       assert.equal(await page.evaluate<string>('document.querySelector(\'[data-setting="gitlabProjects"]\').value'), 'team/unsaved')
       assert.deepEqual(await page.evaluate<string[]>('window.__pollProviderCalls'), ['kerjan'])
 

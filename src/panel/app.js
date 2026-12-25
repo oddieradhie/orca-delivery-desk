@@ -976,7 +976,7 @@
     const m = busy ? HEALTH_META.polling : (HEALTH_META[h.state] || HEALTH_META.disabled);
     return (
       '<button type="button" class="btn btn-check" data-action="check-provider" data-provider="' + esc(pId) + '" ' +
-      'aria-label="Check ' + esc(title) + '"' + (busy ? ' disabled' : '') + '>' +
+      'aria-label="Check ' + esc(title) + '"' + (busy ? ' aria-disabled="true" aria-busy="true"' : '') + '>' +
       (busy ? 'Checking…' : 'Check') +
       '</button>' +
       tag(m.label, m.cls)
@@ -1001,7 +1001,31 @@
     if (state.drawerKind !== 'settings' || !state.snapshot) return;
     const el = document.querySelector('[data-provider-head-actions="' + pId + '"]');
     if (!el) return;
-    el.innerHTML = renderProviderHeadActions(pId, state.snapshot.providers[pId]);
+    const h = state.snapshot.providers[pId];
+    const btn = el.querySelector('button[data-action="check-provider"]');
+    if (!btn) {
+      el.innerHTML = renderProviderHeadActions(pId, h);
+      return;
+    }
+    // Update the button in place with aria-disabled so keyboard focus stays on the exact same node.
+    const busy = Boolean(state.checkingProviders[pId]);
+    const title = PROVIDER_NAMES[pId] || pId;
+    const m = busy ? HEALTH_META.polling : (HEALTH_META[h.state] || HEALTH_META.disabled);
+    btn.textContent = busy ? 'Checking…' : 'Check';
+    btn.setAttribute('aria-label', 'Check ' + title);
+    if (busy) {
+      btn.setAttribute('aria-disabled', 'true');
+      btn.setAttribute('aria-busy', 'true');
+    } else {
+      btn.removeAttribute('aria-disabled');
+      btn.removeAttribute('aria-busy');
+    }
+    const existingTag = el.querySelector('.tag');
+    if (existingTag) {
+      existingTag.outerHTML = tag(m.label, m.cls);
+    } else {
+      el.insertAdjacentHTML('beforeend', tag(m.label, m.cls));
+    }
   }
 
   function updateProviderCheckSlot(pId) {
