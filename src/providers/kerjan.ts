@@ -99,7 +99,10 @@ function pickProjectArgFromSchema(schema: KerjanToolSchema | undefined, project:
 }
 
 function pickGetTicketKeyArgName(schema: KerjanToolSchema | undefined): string | null {
-  if (!schema || !schema.properties) return 'key'
+  if (!schema) return 'key'
+  if (!schema.properties) {
+    return schema.additionalProperties === false ? null : 'key'
+  }
   for (const key of GET_TICKET_KEY_CANDIDATES) {
     const prop = schema.properties[key]
     if (!prop || typeof prop !== 'object') continue
@@ -510,6 +513,11 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
     unfilteredList = matched
   }
   const rawList = unfilteredList.slice(0, options.maxTicketDetails ?? 20)
+  if (rawList.length > 0 && !schemas) {
+    const loaded = await loadSchemas()
+    listSchema = loaded.get('list_tickets')
+    getTicketSchema = loaded.get('get_ticket')
+  }
   const getTicketKeyArg = pickGetTicketKeyArgName(getTicketSchema)
 
   const tickets: Omit<TicketRecord, 'follow' | 'correlation'>[] = []

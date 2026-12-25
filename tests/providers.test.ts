@@ -1026,4 +1026,126 @@ describe('providers (synthetic fixtures)', () => {
     assert.throws(() => parseMcpResponseBody(sseOtherId, 'text/event-stream', 42), /invalid or incomplete JSON/i)
     assert.throws(() => parseMcpResponseBody('data: {"jsonrpc":"2.0","id":99,"result":{}}\n\n', 'text/event-stream', 42), /expected request ID/i)
   })
+
+  test('Kerjan MCP honors get_ticket schema with empty scope and skips get_ticket when additionalProperties=false has no properties', async () => {
+    const noScopeSettings: DeliverySettings = {
+      ...DEFAULT_SETTINGS,
+      kerjanEnabled: true,
+      kerjanUrl: 'https://kerjan.example.invalid/mcp',
+      kerjanProject: ''
+    }
+
+    // Case 1: get_ticket schema has NO properties and additionalProperties=false -> never call get_ticket.
+    let noPropGetCalls = 0
+    const noPropFetch: typeof fetch = async (_url, init) => {
+      const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string; params?: { name?: string } }
+      if (req.method === 'initialize') return makeResponse(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: '2025-03-26' } }))
+      if (req.method === 'notifications/initialized') return new Response('', { status: 202 })
+      if (req.method === 'tools/list') {
+        return makeResponse(JSON.stringify({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: {
+            tools: [
+              { name: 'list_tickets', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
+              { name: 'get_ticket', inputSchema: { type: 'object', additionalProperties: false } }
+            ]
+          }
+        }))
+      }
+      if (req.method === 'tools/call' && req.params?.name === 'get_ticket') {
+        noPropGetCalls += 1
+        throw new Error('get_ticket must not be called when schema has no properties and additionalProperties=false')
+      }
+      return makeResponse(JSON.stringify({
+        jsonrpc: '2.0',
+        id: req.id,
+        result: { structuredContent: { tickets: [{ key: 'DEMO-7', title: 'Summary only', status: 'Open', repo: 'svc' }] } }
+      }))
+    }
+    const noPropRes = await fetchKerjanMcp({ settings: noScopeSettings, token: 'kj-synth', fetchImpl: noPropFetch })
+    assert.equal(noPropGetCalls, 0)
+    assert.deepEqual(noPropRes.tickets.map((t) => t.key), ['DEMO-7'])
+
+    // Case 2: empty project scope + non-empty list loads tools/list ONCE and uses ticket_key including comments & status_history.
+    let toolsListCount = 0
+    const ticketKeyCalls: Array<Record<string, unknown>> = []
+    const emptyScopeFetch: typeof fetch = async (_url, init) => {
+      const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string; params?: { name?: string; arguments?: Record<string, unknown> } }
+      if (req.method === 'initialize') return makeResponse(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: '2025-03-26' } }))
+      if (req.method === 'notifications/initialized') return new Response('', { status: 202 })
+      if (req.method === 'tools/list') {
+        toolsListCount += 1
+        return makeResponse(JSON.stringify({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: {
+            tools: [
+              { name: 'list_tickets', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
+              { name: 'get_ticket', inputSchema: { type: 'object', properties: { ticket_key: { type: 'string' } }, additionalProperties: false } }
+            ]
+          }
+        }))
+      }
+      if (req.method === 'tools/call' && req.params?.name === 'list_tickets') {
+        return makeResponse(JSON.stringify({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: { structuredContent: { tickets: [{ key: 'DEMO-8', title: 'Detail via ticket_key', status: 'Open', repo: 'svc' }] } }
+        }))
+      }
+      if (req.method === 'tools/call' && req.params?.name === 'get_ticket') {
+        ticketKeyCalls.push(req.params.arguments ?? {})
+        return makeResponse(JSON.stringify({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: {
+            structuredContent: {
+              key: 'DEMO-8',
+              title: 'Detail via ticket_key',
+              status: 'In progress',
+              comments: [{ id: 'c-8', author: 'Sarah', body: 'Checked comment', created_at: '2026-12-20T09:00:00Z' }],
+              status_history: [{ id: 'h-8', from: 'Open', to: 'In progress', actor: 'Adam', changed_at: '2026-12-20T08:00:00Z' }]
+            }
+          }
+        }))
+      }
+      return makeResponse('{}')
+    }
+    const emptyScopeRes = await fetchKerjanMcp({ settings: noScopeSettings, token: 'kj-synth', fetchImpl: emptyScopeFetch })
+    assert.equal(toolsListCount, 1)
+    assert.deepEqual(ticketKeyCalls, [{ ticket_key: 'DEMO-8' }])
+    assert.equal(emptyScopeRes.events.some((e) => e.kind === 'comment' && e.body === 'Checked comment'), true)
+    assert.equal(emptyScopeRes.events.some((e) => e.kind === 'status' && e.subtitle === 'Open → In progress'), true)
+
+    // Case 3: tools/list unsupported -> compatible fallback using { key }.
+    const fallbackCalls: Array<Record<string, unknown>> = []
+    const fallbackFetch: typeof fetch = async (_url, init) => {
+      const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string; params?: { name?: string; arguments?: Record<string, unknown> } }
+      if (req.method === 'initialize') return makeResponse(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: '2025-03-26' } }))
+      if (req.method === 'notifications/initialized') return new Response('', { status: 202 })
+      if (req.method === 'tools/list') {
+        return makeResponse(JSON.stringify({ jsonrpc: '2.0', id: req.id, error: { code: -32601, message: 'Method not found' } }))
+      }
+      if (req.method === 'tools/call' && req.params?.name === 'list_tickets') {
+        return makeResponse(JSON.stringify({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: { structuredContent: { tickets: [{ key: 'DEMO-9', title: 'Fallback key', status: 'Open' }] } }
+        }))
+      }
+      if (req.method === 'tools/call' && req.params?.name === 'get_ticket') {
+        fallbackCalls.push(req.params.arguments ?? {})
+        return makeResponse(JSON.stringify({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: { structuredContent: { key: 'DEMO-9', title: 'Fallback key', status: 'Open', comments: [{ id: 'c-9', author: 'Ben', body: 'Fallback comment' }] } }
+        }))
+      }
+      return makeResponse('{}')
+    }
+    const fallbackRes = await fetchKerjanMcp({ settings: noScopeSettings, token: 'kj-synth', fetchImpl: fallbackFetch })
+    assert.deepEqual(fallbackCalls, [{ key: 'DEMO-9' }])
+    assert.equal(fallbackRes.events.some((e) => e.kind === 'comment' && e.body === 'Fallback comment'), true)
+  })
 })
