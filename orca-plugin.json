@@ -12,6 +12,32 @@
   "homepage": "https://github.com/oddieradhie/orca-delivery-desk",
   "license": "MIT",
   "icon": "assets/icon.png",
+  "cover": {
+    "path": "assets/screenshots/cover.png",
+    "alt": "Delivery Desk inbox and correlated ticket detail showing Kerjan, GitLab, Jenkins, Jira, Linear, and GitHub demo activity"
+  },
+  "screenshots": [
+    {
+      "path": "assets/screenshots/01-inbox.png",
+      "alt": "Delivery Desk Inbox showing synthetic activity from Kerjan, Jenkins, GitLab, Jira, Linear, and GitHub",
+      "caption": "All delivery activity in one inbox"
+    },
+    {
+      "path": "assets/screenshots/02-ticket-detail.png",
+      "alt": "Delivery Desk Tickets view and DEMO-101 detail linked to GitLab MR !42 and Jenkins Build #118",
+      "caption": "Tickets linked to merge requests and builds"
+    },
+    {
+      "path": "assets/screenshots/03-send-preview.png",
+      "alt": "Delivery Desk Send to Orca compose drawer beside the editable Message preview drawer in demo mode",
+      "caption": "Review every message before it is sent"
+    },
+    {
+      "path": "assets/screenshots/04-settings.png",
+      "alt": "Delivery Desk Settings showing Kerjan and Jira Beta cards with per-source Check buttons and required markers",
+      "caption": "Six read-only sources, each with its own check"
+    }
+  ],
   "execution": "trusted-worker",
   "pluginApi": 1,
   "engines": {

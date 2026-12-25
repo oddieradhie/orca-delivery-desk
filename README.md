@@ -7,9 +7,9 @@ An Orca plugin that monitors activity from **Jira Cloud**, **Linear**, **GitHub*
 - License: [MIT](./LICENSE)
 - Status: initial release. Not yet published to the Orca catalog.
 
-![Delivery Desk panel in Demo mode with synthetic data](docs/screenshots/demo-panel-412.png)
+![Delivery Desk plugin cover showing the Demo mode inbox and correlated ticket detail](assets/screenshots/cover.png)
 
-*The screenshot above was rendered with Chromium headless (chrome-headless-shell) at 412 px wide, using the synthetic data of Demo mode. It is not a screenshot of Orca Desktop.*
+*The cover and gallery images in `assets/screenshots/` were rendered from the real panel with Chromium headless (`chrome-headless-shell`) using the worker's synthetic Demo mode dataset. They are not screenshots of Orca Desktop.*
 
 ## Requirements
 
@@ -351,7 +351,8 @@ git diff --check                      # whitespace and line endings
 - `src/providers/`: safe HTTP helper and read-only clients for Jira, Linear, GitHub, Kerjan, GitLab, and Jenkins.
 - `src/panel/`: HTML, CSS, and JS interface.
 - `tests/`: synthetic fixture tests.
-- `docs/screenshots/`: screenshot of the demo panel.
+- `assets/screenshots/`: plugin page cover and high-resolution demo screenshots.
+- `scripts/generate-screenshots.mjs`: zero-dependency script to regenerate `assets/screenshots/` via `chrome-headless-shell`.
 
 ## Contributing
 
