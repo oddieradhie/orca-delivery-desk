@@ -435,6 +435,12 @@ describe('panel interactions in mock headless Chromium', { skip: CHROME ? false 
   }
 
   async function openComposeReady(page: PageHandle): Promise<void> {
+    const hasOpen = await page.evaluate<boolean>('Boolean(document.querySelector(\'[data-action="open-compose"]\'))')
+    if (!hasOpen) {
+      await waitFor(page, 'Boolean(document.querySelector("#items .item"))')
+      await click(page, '#items .item')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="open-compose"]\'))')
+    }
     await click(page, '[data-action="open-compose"]')
     await waitFor(page, 'document.querySelectorAll("#composeBot option").length > 1')
   }
@@ -966,6 +972,9 @@ window.__handlers['delivery.sendToOrca'] = async function (input) {
     const page = await openPage(snapshotA, LINKS_SCENARIO)
     try {
       await click(page, '[data-action="tab"][data-tab="activity"]')
+      await waitFor(page, 'Boolean(document.querySelector("#items .item"))')
+      await click(page, '#items .item')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="open-links"]\'))')
       await click(page, '[data-action="open-links"]')
       await waitFor(page, 'document.getElementById("layer").innerText.includes("DEMO-101 · Ekspor CSV")')
 
@@ -1019,6 +1028,8 @@ window.__handlers['delivery.removeLink'] = async function () {
     const page = await openPage(snapshotA, scenario)
     try {
       await click(page, '[data-action="tab"][data-tab="activity"]')
+      await waitFor(page, 'Boolean(document.querySelector("#items .item"))')
+      await click(page, '#items .item')
       await waitFor(page, 'Boolean(document.querySelector(\'[data-action="open-links"]\'))')
       await click(page, '[data-action="open-links"]')
       await waitFor(page, 'document.getElementById("layer").innerText.includes("DEMO-101 · Ekspor CSV")')
@@ -1995,6 +2006,9 @@ window.__handlers['delivery.toggleFollow'] = async function (input) {
     try {
       // Header uses Check all (English) and follow toast is English.
       assert.equal(await page.evaluate<string>('document.querySelector(\'header [data-action="poll-now"]\').getAttribute("aria-label")'), 'Check all')
+      await waitFor(page, 'Boolean(document.querySelector("#items .item"))')
+      await click(page, '#items .item')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="toggle-follow"]\'))')
       await click(page, '[data-action="toggle-follow"]')
       await waitFor(page, 'document.getElementById("toast").innerText.length > 0')
       const followToast = await page.evaluate<string>('document.getElementById("toast").innerText')
@@ -3438,6 +3452,152 @@ window.orca.shell.openExternal = async function (url) {
       await click(page, '.back')
       await waitFor(page, 'Boolean(document.querySelector(\'[data-board-col="todo"] .board-col-body\'))')
       assert.ok((await page.evaluate<number>('document.querySelector(\'[data-board-col="todo"] .board-col-body\').scrollTop')) > 100)
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('closable detail pane at 1000 and 340 px: opens closed, click opens, Close/Escape gives full width and restores row focus, poll does not reopen, draft survives', async () => {
+    const tickets = Array.from({ length: 20 }, (_, i) => ({
+      key: `DEMO-${i + 1}`,
+      title: `Ticket ${i + 1}`,
+      state: 'in_progress',
+      provider: 'kerjan' as const,
+      statusBucket: 'in_progress' as const,
+      tone: 'blue' as const,
+      repo: '',
+      follow: false,
+      assignee: 'Alex',
+      correlation: { status: 'cocok' as const, reason: 'r' },
+      updatedAt: Date.now() - i * 1000
+    }))
+    const snap = makeSnapshot({
+      settings: { ...makeSnapshot().settings, allowTicketWrites: true },
+      tickets
+    })
+    const scenario = `
+      window.__handlers['delivery.getTicketWriteMeta'] = async function (input) {
+        return {
+          ok: true,
+          provider: 'kerjan',
+          key: input.ticketKey,
+          mode: 'live',
+          statuses: [{ id: 'in_progress', label: 'In progress', category: 'in_progress' }],
+          currentStatusId: 'in_progress',
+          canComment: true,
+          canEditTitle: true,
+          canEditDescription: true,
+          currentTitle: 'Ticket 1',
+          currentDescription: 'Desc 1',
+          assignees: [{ id: '35', name: 'Alex' }],
+          currentAssigneeId: '35'
+        };
+      };
+    `
+    const page = await openPage(snap, scenario)
+    try {
+      // Wide (1000 px): starts closed, full width, no detail column visible, no row selected.
+      await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1000, height: 700, deviceScaleFactor: 1, mobile: false })
+      await waitFor(page, 'Boolean(document.querySelector("#items .item"))')
+      const initWide = await page.evaluate<{ detailDisplay: string; asideW: number; pageW: number; activeCount: number }>(`
+        (() => {
+          const p = document.querySelector('.page').getBoundingClientRect();
+          const a = document.querySelector('aside').getBoundingClientRect();
+          const d = getComputedStyle(document.querySelector('.detail')).display;
+          return { detailDisplay: d, asideW: Math.round(a.width), pageW: Math.round(p.width), activeCount: document.querySelectorAll('#items .item.active').length };
+        })()
+      `)
+      assert.equal(initWide.detailDisplay, 'none')
+      assert.ok(Math.abs(initWide.asideW - initWide.pageW) <= 2, `expected full-width list (${initWide.asideW} vs ${initWide.pageW})`)
+      assert.equal(initWide.activeCount, 0)
+
+      // Poll does not reopen detail pane.
+      await emitSnapshot(page, snap)
+      assert.equal(await page.evaluate<string>('getComputedStyle(document.querySelector(".detail")).display'), 'none')
+
+      // Switching tabs keeps closed state.
+      await click(page, '#tab-activity')
+      await waitFor(page, 'Boolean(document.querySelector("#items"))')
+      assert.equal(await page.evaluate<string>('getComputedStyle(document.querySelector(".detail")).display'), 'none')
+      await click(page, '#tab-inbox')
+      await waitFor(page, 'Boolean(document.querySelector("#items .item"))')
+      assert.equal(await page.evaluate<string>('getComputedStyle(document.querySelector(".detail")).display'), 'none')
+
+      // Scroll down, click DEMO-10 -> opens detail with Close button visible and Back hidden.
+      await page.evaluate('document.getElementById("items").scrollTop = 180;')
+      await click(page, '[data-action="choose-ticket"][data-key="DEMO-10"]')
+      await waitFor(page, 'document.querySelector(".detail h2") && document.querySelector(".detail h2").textContent.includes("Ticket 10")')
+      const openWide = await page.evaluate<{ closeDisplay: string; backDisplay: string; detailDisplay: string }>(`
+        (() => ({
+          closeDisplay: getComputedStyle(document.querySelector('.detail-close')).display,
+          backDisplay: getComputedStyle(document.querySelector('.back')).display,
+          detailDisplay: getComputedStyle(document.querySelector('.detail')).display
+        }))()
+      `)
+      assert.equal(openWide.detailDisplay, 'flex')
+      assert.notEqual(openWide.closeDisplay, 'none')
+      assert.equal(openWide.backDisplay, 'none')
+
+      // Type a comment draft; Escape inside textarea must NOT close detail pane.
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-write-field="comment"][data-key="DEMO-10"]\'))')
+      await page.evaluate(`
+        const ta = document.querySelector('[data-write-field="comment"][data-key="DEMO-10"]');
+        ta.focus();
+        ta.value = 'Unsent draft note';
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+      `)
+      await page.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 })
+      await page.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 })
+      assert.equal(await page.evaluate<string>('getComputedStyle(document.querySelector(".detail")).display'), 'flex')
+
+      // Click Close details -> full width, focus back on DEMO-10 row, scroll preserved.
+      const scrollBeforeClose = await page.evaluate<number>('document.getElementById("items").scrollTop')
+      await click(page, '[data-action="close-detail"]')
+      await waitFor(page, 'getComputedStyle(document.querySelector(".detail")).display === "none"')
+      const afterClose = await page.evaluate<{ asideW: number; pageW: number; focusedKey: string | null; scrollTop: number; activeCount: number }>(`
+        (() => ({
+          asideW: Math.round(document.querySelector('aside').getBoundingClientRect().width),
+          pageW: Math.round(document.querySelector('.page').getBoundingClientRect().width),
+          focusedKey: document.activeElement ? document.activeElement.getAttribute('data-key') : null,
+          scrollTop: document.getElementById('items').scrollTop,
+          activeCount: document.querySelectorAll('#items .item.active').length
+        }))()
+      `)
+      assert.ok(Math.abs(afterClose.asideW - afterClose.pageW) <= 2)
+      assert.equal(afterClose.focusedKey, 'DEMO-10')
+      assert.equal(afterClose.activeCount, 0)
+      assert.equal(afterClose.scrollTop, scrollBeforeClose)
+
+      // Poll does not reopen after closing.
+      await emitSnapshot(page, snap)
+      assert.equal(await page.evaluate<string>('getComputedStyle(document.querySelector(".detail")).display'), 'none')
+
+      // Reopen DEMO-10 -> unsent comment draft survives.
+      await click(page, '[data-action="choose-ticket"][data-key="DEMO-10"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-write-field="comment"][data-key="DEMO-10"]\'))')
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-write-field="comment"][data-key="DEMO-10"]\').value'), 'Unsent draft note')
+
+      // Pressing Escape on a non-field button inside .detail closes the pane and moves focus back to DEMO-10.
+      await page.evaluate('document.querySelector(".detail-close").focus();')
+      await page.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 })
+      await page.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 })
+      await waitFor(page, 'getComputedStyle(document.querySelector(".detail")).display === "none"')
+      assert.equal(await page.evaluate<string>('document.activeElement.getAttribute("data-key")'), 'DEMO-10')
+
+      // Narrow (340 px): clicking opens detail with Back visible and Close hidden (never both).
+      await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: 340, height: 700, deviceScaleFactor: 1, mobile: false })
+      await click(page, '[data-action="choose-ticket"][data-key="DEMO-1"]')
+      await waitFor(page, 'getComputedStyle(document.querySelector(".detail")).display === "flex"')
+      const openNarrow = await page.evaluate<{ closeDisplay: string; backDisplay: string }>(`
+        (() => ({
+          closeDisplay: getComputedStyle(document.querySelector('.detail-close')).display,
+          backDisplay: getComputedStyle(document.querySelector('.back')).display
+        }))()
+      `)
+      assert.equal(openNarrow.closeDisplay, 'none')
+      assert.notEqual(openNarrow.backDisplay, 'none')
+      await click(page, '.back')
+      await waitFor(page, 'getComputedStyle(document.querySelector(".detail")).display === "none"')
     } finally {
       await page.close()
     }

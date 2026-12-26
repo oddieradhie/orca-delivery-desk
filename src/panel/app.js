@@ -379,16 +379,18 @@
   }
 
   function currentEvent() {
+    if (!state.detailOpen) return null;
     const snap = state.snapshot;
     if (!snap || snap.events.length === 0) return null;
     if (state.tab === 'activity') {
       const act = activityEventsOf(snap);
-      return act.find((e) => e.id === state.selectedEventId) || act[0] || null;
+      return act.find((e) => e.id === state.selectedEventId) || null;
     }
-    return snap.events.find((e) => e.id === state.selectedEventId) || snap.events[0];
+    return snap.events.find((e) => e.id === state.selectedEventId) || null;
   }
 
   function currentTicket() {
+    if (!state.detailOpen) return null;
     const snap = state.snapshot;
     if (!snap) return null;
     if ((state.tab === 'inbox' || state.tab === 'board' || state.tab === 'sprint' || state.tab === 'backlog') && state.selectedTicketKey) {
@@ -419,7 +421,29 @@
       const hit = snap.tickets.find((t) => t.key === key);
       if (hit) return hit;
     }
-    return ev ? null : (snap.tickets[0] || null);
+    return null;
+  }
+
+  function closeDetailPane() {
+    const prevEventId = state.selectedEventId;
+    const prevTicketKey = state.selectedTicketKey;
+    const curList = $('items');
+    if (curList) state.scrollByTab[state.tab] = curList.scrollTop;
+    state.detailOpen = false;
+    state.selectedEventId = null;
+    state.selectedTicketKey = null;
+    render();
+    let row = null;
+    if (state.tab === 'activity' && prevEventId) {
+      row = Array.from(document.querySelectorAll('[data-action="choose-event"]')).find(
+        (el) => el.getAttribute('data-id') === prevEventId
+      ) || null;
+    } else if (prevTicketKey) {
+      row = Array.from(document.querySelectorAll('[data-action="choose-ticket"]')).find(
+        (el) => el.getAttribute('data-key') === prevTicketKey
+      ) || null;
+    }
+    if (row && typeof row.focus === 'function') row.focus({ preventScroll: true });
   }
 
   function matchesFilter(ev) {
@@ -1180,7 +1204,11 @@
     const ticket = currentTicket();
     if (!ev && !ticket) {
       return (
-        '<div class="detailbody"><div class="empty" style="padding-top:70px">' +
+        '<div class="detailbody">' +
+        '<div class="detail-top"><span class="grow"></span>' +
+        '<button type="button" class="icon detail-close" data-action="close-detail" title="Close details" aria-label="Close details">' + icon('close', 16) + '</button>' +
+        '</div>' +
+        '<div class="empty" style="padding-top:70px">' +
         icon('inbox', 30) +
         '<h3 style="margin:12px 0 6px">' + esc(snap.brand + ' ' + snap.versionLabel) + '</h3>' +
         '<p class="note">Select an activity on the left, connect a data source, or turn on the synthetic demo data.</p>' +
@@ -1248,12 +1276,15 @@
     return (
       '<div class="detailbody">' +
       '<button type="button" class="back" data-action="go-back">' + icon('back', 14) + 'Back to ' + esc(tabLabelOf(state.tab)) + '</button>' +
-      '<div class="spread">' +
+      '<div class="detail-top">' +
       '<div class="line" style="flex-wrap:wrap"><span class="mono">' + esc(keyLabel) + '</span>' + stateBadge + tag(corrMeta.label, corrMeta.cls) + '</div>' +
+      '<div class="detail-top-actions">' +
       (ticket
         ? '<button type="button" class="follow ' + (ticket.follow ? 'on' : '') + '" data-action="toggle-follow" data-key="' + esc(ticket.key) + '" aria-pressed="' + ticket.follow + '">' +
           icon('bell', 15) + (ticket.follow ? 'Following' : 'Follow') + '</button>'
         : '') +
+      '<button type="button" class="icon detail-close" data-action="close-detail" title="Close details" aria-label="Close details">' + icon('close', 16) + '</button>' +
+      '</div>' +
       '</div>' +
       '<h2>' + esc(title) + '</h2>' +
       '<div class="s">' + esc((ticket && ticket.repo) || (activeEv && activeEv.repo) || 'Source not linked to a repo') + '</div>' +
@@ -2785,7 +2816,7 @@
 
     if (action === 'close-layer') { closeLayer(); return; }
     if (action === 'retry-load') { await loadInitial(); return; }
-    if (action === 'go-back') { state.detailOpen = false; render(); return; }
+    if (action === 'go-back' || action === 'close-detail') { closeDetailPane(); return; }
 
     if (action === 'tab') {
       const curList = $('items');
@@ -2793,7 +2824,6 @@
       saveWorkViewScroll();
       const nextTab = normalizeTab(el.getAttribute('data-tab'));
       state.tab = nextTab;
-      state.detailOpen = false;
       render();
       if (nextTab === 'board' || nextTab === 'sprint' || nextTab === 'backlog') {
         void loadWorkView(nextTab, false);
@@ -2908,9 +2938,16 @@
       state.selectedEventId = id;
       state.detailOpen = true;
       $('toast').textContent = '';
-      const snap = await req('delivery.markRead', { eventId: id });
-      state.snapshot = snap;
       render();
+      try {
+        const snap = await req('delivery.markRead', { eventId: id });
+        if (snap && Array.isArray(snap.events)) {
+          state.snapshot = snap;
+          render();
+        }
+      } catch {
+        // Keep the detail pane open even if markRead fails.
+      }
       return;
     }
 
@@ -2923,10 +2960,18 @@
       if (ev && ev.ticketKey) state.selectedTicketKey = ev.ticketKey;
       state.detailOpen = true;
       $('toast').textContent = '';
-      if (ev && ev.unread) {
-        state.snapshot = await req('delivery.markRead', { eventId: id });
-      }
       render();
+      if (ev && ev.unread) {
+        try {
+          const snap = await req('delivery.markRead', { eventId: id });
+          if (snap && Array.isArray(snap.events)) {
+            state.snapshot = snap;
+            render();
+          }
+        } catch {
+          // Keep the detail pane open even if markRead fails.
+        }
+      }
       return;
     }
 
@@ -3949,9 +3994,27 @@
     });
 
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && $('layer') && $('layer').firstChild) {
-        closeLayer();
-        return;
+      if (e.key === 'Escape') {
+        if ($('layer') && $('layer').firstChild) {
+          closeLayer();
+          return;
+        }
+        const active = document.activeElement;
+        const target = e.target;
+        const inDetail = Boolean(active && active.closest && active.closest('.detail'));
+        const isField = Boolean(
+          target &&
+          (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/i.test(String(target.tagName || '')))
+        );
+        const inMenu = Boolean(
+          state.ticketWrite.quickMenuKey ||
+          (target && target.closest && target.closest('[role="menu"], [role="dialog"], .quick-status-menu'))
+        );
+        if (state.detailOpen && inDetail && !isField && !inMenu) {
+          e.preventDefault();
+          closeDetailPane();
+          return;
+        }
       }
       const tabBtn = e.target && e.target.closest ? e.target.closest('[role="tab"][data-tab]') : null;
       if (tabBtn && (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'Home' || e.key === 'End')) {
@@ -3969,8 +4032,8 @@
         if (nextId) {
           const curList = $('items');
           if (curList) state.scrollByTab[state.tab] = curList.scrollTop;
+          saveWorkViewScroll();
           state.tab = normalizeTab(nextId);
-          state.detailOpen = false;
           render();
           if (state.tab === 'board' || state.tab === 'sprint' || state.tab === 'backlog') {
             void loadWorkView(state.tab, false);
