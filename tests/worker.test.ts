@@ -6857,9 +6857,12 @@ describe('worker integration', () => {
     const origFetch = globalThis.fetch
     const calledTools: string[] = []
     let failGet = false
+    let descPrefix = 'FULL_DESC_MARKER_'
+    let seenAuth = ''
     globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
       if (url.includes('/mcp')) {
+        seenAuth = new Headers(init?.headers).get('authorization') ?? ''
         const req = JSON.parse(String(init?.body ?? '{}')) as { id: number; method: string; params?: { name?: string } }
         calledTools.push(req.params?.name ?? req.method)
         if (req.method === 'initialize') {
@@ -6878,7 +6881,7 @@ describe('worker integration', () => {
           id: req.id,
           result: {
             structuredContent: {
-              ticket: { key: 'DET-1', description: 'FULL_DESC_MARKER_' + 'X'.repeat(1200) },
+              ticket: { key: 'DET-1', description: descPrefix + 'X'.repeat(1200) },
               comments: [{ id: 1, author_name: 'Sarah', body: 'FULL_COMMENT_MARKER_' + 'Y'.repeat(1100), created_at: '2026-12-26T08:00:00Z' }]
             }
           }
@@ -6917,6 +6920,23 @@ describe('worker integration', () => {
       const persistedStr = JSON.stringify(h.data().storage)
       assert.equal(persistedStr.includes('FULL_DESC_MARKER_'), false)
       assert.equal(persistedStr.includes('FULL_COMMENT_MARKER_'), false)
+
+      // Token change on the same URL clears cache and fetches with the new token.
+      descPrefix = 'NEW_TOKEN_DESC_'
+      const savedNewTok = await h.request<SecretSaveResult>('delivery.saveSecret', {
+        provider: 'kerjan',
+        token: 'kj-det-tok-2',
+        targetUrl: 'https://kj-det.example.invalid/mcp'
+      })
+      assert.equal(savedNewTok.ok, true)
+      const afterTok = await h.request<import('../src/protocol').TicketDetailResponse>('delivery.getTicketDetail', {
+        ticketKey: 'DET-1',
+        provider: 'kerjan'
+      })
+      assert.equal(afterTok.ok, true)
+      assert.ok(afterTok.description?.includes('NEW_TOKEN_DESC_'))
+      assert.equal(afterTok.description?.includes('FULL_DESC_MARKER_'), false)
+      assert.equal(seenAuth, 'Bearer kj-det-tok-2')
 
       // Failure does not alter provider health.
       failGet = true

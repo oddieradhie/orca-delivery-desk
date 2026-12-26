@@ -4355,4 +4355,147 @@ window.orca.shell.openExternal = async function (url) {
       await fetch(`http://127.0.0.1:${debugPort}/json/close/${info.id}`).catch(() => undefined)
     }
   })
+
+  test('replacing or deleting a token clears only that provider detail, drops late old-token answer, reloads write controls, keeps drafts, and ignores failed save', async () => {
+    const now = Date.now()
+    const snap = makeSnapshot({
+      mode: 'live',
+      settings: {
+        ...makeSnapshot().settings,
+        demoMode: false,
+        allowTicketWrites: true,
+        kerjanEnabled: true,
+        kerjanUrl: 'https://kerjan.example.invalid/mcp',
+        jiraEnabled: true,
+        jiraUrl: 'https://team.atlassian.net',
+        jiraEmail: 'user@example.invalid',
+        jiraProjects: 'SYN'
+      },
+      secretStatus: {
+        protection: 'os-keyring',
+        configured: { kerjan: true, gitlab: false, jenkins: false, jira: true, linear: false, github: false }
+      },
+      tickets: [
+        { key: 'TK-1', title: 'Kerjan One', state: 'In progress', provider: 'kerjan', statusBucket: 'in_progress', tone: 'blue', repo: 'svc', follow: false, assignee: 'Alex', correlation: { status: 'cocok', reason: 'r' }, updatedAt: now },
+        { key: 'JIRA:SYN-1', title: 'Jira One', state: 'In progress', provider: 'jira', statusBucket: 'in_progress', tone: 'blue', repo: 'SYN', follow: false, assignee: 'Alex', correlation: { status: 'cocok', reason: 'r' }, updatedAt: now - 1000 }
+      ]
+    })
+    const scenario = `
+      window.__detailCalls = [];
+      window.__metaCalls = [];
+      window.__tokenMode = 'old';
+      window.__failSave = false;
+      window.__holdOld = false;
+      window.__resolveOld = null;
+      window.__handlers['delivery.getTicketDetail'] = function (input) {
+        window.__detailCalls.push({ key: input.ticketKey, mode: window.__tokenMode });
+        if (input.ticketKey === 'JIRA:SYN-1') {
+          return Promise.resolve({ ok: true, mode: 'live', ticketKey: 'JIRA:SYN-1', provider: 'jira', description: 'JIRA_KEEP_ME', comments: [], totalComments: 0 });
+        }
+        if (window.__holdOld) {
+          window.__holdOld = false;
+          return new Promise((resolve) => { window.__resolveOld = resolve; });
+        }
+        const desc = window.__tokenMode === 'new' ? 'NEW_TOKEN_DETAIL' : 'OLD_TOKEN_DETAIL';
+        return Promise.resolve({ ok: true, mode: 'live', ticketKey: 'TK-1', provider: 'kerjan', description: desc, comments: [], totalComments: 0 });
+      };
+      window.__handlers['delivery.getTicketWriteMeta'] = async function (input) {
+        window.__metaCalls.push({ key: input.ticketKey, mode: window.__tokenMode });
+        return {
+          ok: true, binding: 'b-' + window.__tokenMode, mode: 'live',
+          canChangeStatus: false, statusOptions: [], canComment: true, canEdit: true, assignees: [],
+          ticket: { key: input.ticketKey, provider: input.ticketKey.startsWith('JIRA:') ? 'jira' : 'kerjan', title: input.ticketKey, description: 'd', descriptionEditable: true, state: 'in_progress', estimate: null, estimateSupported: false, assigneeId: null, assigneeSupported: false, unassignAllowed: false, updatedAt: ${now} }
+        };
+      };
+      window.__handlers['delivery.saveSecret'] = async function () {
+        if (window.__failSave) return { ok: false, code: 'failed', message: 'Keyring rejected token.' };
+        window.__tokenMode = 'new';
+        return { ok: true, message: 'Token saved.', secretStatus: window.__snapshot.secretStatus };
+      };
+      window.__handlers['delivery.deleteSecret'] = async function () {
+        return { ok: true, message: 'Token removed.', secretStatus: { protection: 'os-keyring', configured: Object.assign({}, window.__snapshot.secretStatus.configured, { kerjan: false }) } };
+      };
+    `
+    const page = await openPage(snap, scenario)
+    try {
+      // 1. Open Kerjan ticket TK-1, type comment + edit drafts.
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\'))')
+      await click(page, '[data-action="choose-ticket"][data-key="TK-1"]')
+      await waitFor(page, 'document.querySelector(".detail").textContent.includes("OLD_TOKEN_DETAIL")')
+      await waitFor(page, 'window.__metaCalls.length === 1')
+      await page.evaluate(`
+        const ta = document.querySelector('[data-write-field="comment"][data-key="TK-1"]');
+        ta.value = 'Keep my comment draft';
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+      `)
+      await click(page, '[data-action="toggle-edit-ticket"][data-key="TK-1"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-write-field="title"][data-key="TK-1"]\'))')
+      await page.evaluate(`
+        const ti = document.querySelector('[data-write-field="title"][data-key="TK-1"]');
+        ti.value = 'Keep my title draft';
+        ti.dispatchEvent(new Event('input', { bubbles: true }));
+      `)
+
+      // 2. Failed saveSecret changes nothing (OLD_TOKEN_DETAIL stays).
+      await click(page, '[data-action="open-settings"]')
+      await waitFor(page, 'Boolean(document.querySelector("#settings-head-kerjan"))')
+      await click(page, '#settings-head-kerjan')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-secret-input="kerjan"]\'))')
+      await page.evaluate(`(() => {
+        window.__failSave = true;
+        const inp = document.querySelector('[data-secret-input="kerjan"]');
+        inp.value = 'bad-tok';
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`)
+      await click(page, '[data-action="save-secret"][data-provider="kerjan"]')
+      await waitFor(page, 'document.body.textContent.includes("Keyring rejected token.")')
+      assert.equal(await page.evaluate<boolean>('document.querySelector(".detail").textContent.includes("OLD_TOKEN_DETAIL")'), true)
+      assert.equal(await page.evaluate<number>('window.__metaCalls.length'), 1)
+
+      // 3. Successful saveSecret replaces token -> old text gone, write controls reloaded, drafts kept!
+      await page.evaluate(`(() => {
+        window.__failSave = false;
+        const inp = document.querySelector('[data-secret-input="kerjan"]');
+        inp.value = 'new-tok';
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`)
+      await click(page, '[data-action="save-secret"][data-provider="kerjan"]')
+      await waitFor(page, 'document.querySelector(".detail").textContent.includes("NEW_TOKEN_DETAIL")')
+      assert.equal(await page.evaluate<boolean>('document.querySelector(".detail").textContent.includes("OLD_TOKEN_DETAIL")'), false)
+      assert.equal(await page.evaluate<number>('window.__metaCalls.length'), 2)
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-write-field="comment"][data-key="TK-1"]\').value'), 'Keep my comment draft')
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-write-field="title"][data-key="TK-1"]\').value'), 'Keep my title draft')
+
+      // 4. Delete Kerjan token clears Kerjan detail immediately while Jira ticket detail stays untouched.
+      await click(page, '[data-action="close-layer"]')
+      await click(page, '[data-action="choose-ticket"][data-key="JIRA:SYN-1"]')
+      await waitFor(page, 'document.querySelector(".detail").textContent.includes("JIRA_KEEP_ME")')
+      await click(page, '[data-action="open-settings"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="delete-secret"][data-provider="kerjan"]\'))')
+      await click(page, '[data-action="delete-secret"][data-provider="kerjan"]')
+      await waitFor(page, 'document.body.textContent.includes("Token removed.")')
+      assert.equal(await page.evaluate<boolean>('document.querySelector(".detail").textContent.includes("JIRA_KEEP_ME")'), true)
+
+      // 5. Late answer from an in-flight old-token detail request is dropped after saveSecret.
+      await click(page, '[data-action="close-layer"]')
+      await page.evaluate('window.__holdOld = true; window.__tokenMode = "old";')
+      await click(page, '[data-action="choose-ticket"][data-key="TK-1"]')
+      await waitFor(page, 'Boolean(window.__resolveOld)')
+      await click(page, '[data-action="open-settings"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-secret-input="kerjan"]\'))')
+      await page.evaluate(`(() => {
+        const inp = document.querySelector('[data-secret-input="kerjan"]');
+        inp.value = 'newer-tok';
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`)
+      await click(page, '[data-action="save-secret"][data-provider="kerjan"]')
+      await waitFor(page, 'document.querySelector(".detail").textContent.includes("NEW_TOKEN_DETAIL")')
+      await page.evaluate('window.__resolveOld({ ok: true, mode: "live", ticketKey: "TK-1", provider: "kerjan", description: "STALE_OLD_TOKEN_LEAK", comments: [], totalComments: 0 });')
+      await sleep(50)
+      assert.equal(await page.evaluate<boolean>('document.querySelector(".detail").textContent.includes("NEW_TOKEN_DETAIL")'), true)
+      assert.equal(await page.evaluate<boolean>('document.querySelector(".detail").textContent.includes("STALE_OLD_TOKEN_LEAK")'), false)
+    } finally {
+      await page.close()
+    }
+  })
 })

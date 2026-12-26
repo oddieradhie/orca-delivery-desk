@@ -49,13 +49,6 @@ function hashKey(raw: string): string {
   return createHash('sha256').update(raw).digest('hex').slice(0, 16)
 }
 
-function redactPreserveLines(raw: string, extraSecrets: readonly string[], maxChars: number): string {
-  const norm = String(raw ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n')
-  const redacted = redactSecrets(norm, extraSecrets)
-  if (redacted.length <= maxChars) return redacted
-  return redacted.slice(0, maxChars)
-}
-
 function clipTextWithFlag(raw: string, extraSecrets: readonly string[], maxChars: number): { text: string; clipped: boolean } {
   const norm = String(raw ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n')
   const redacted = redactSecrets(norm, extraSecrets)
@@ -872,5 +865,3 @@ export function createDemoTicketDetail(
     updatedAt: fallback?.updatedAt ?? now
   }
 }
-
-export { redactPreserveLines }

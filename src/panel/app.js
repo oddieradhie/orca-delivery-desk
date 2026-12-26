@@ -214,6 +214,7 @@
     },
     ticketDetail: {
       epoch: 0,
+      epochByProvider: {},
       sourceSig: '',
       dataByKey: {},
       loadingByKey: {},
@@ -1125,6 +1126,44 @@
     }
   }
 
+  function invalidateProviderDetail(provider, reloadOpen) {
+    if (!provider) return;
+    const td = state.ticketDetail;
+    const tw = state.ticketWrite;
+    td.epochByProvider[provider] = (td.epochByProvider[provider] || 0) + 1;
+    const openKey = state.detailOpen ? state.selectedTicketKey : null;
+    const openBelongs = Boolean(openKey && trackerOfKey(openKey) === provider);
+    const hadOpenWriteMeta = Boolean(openKey && openBelongs && tw.metaByKey[openKey]);
+    for (const k of Object.keys(td.dataByKey)) {
+      if (trackerOfKey(k) === provider) delete td.dataByKey[k];
+    }
+    for (const k of Object.keys(td.loadingByKey)) {
+      if (trackerOfKey(k) === provider) delete td.loadingByKey[k];
+    }
+    for (const k of Object.keys(td.errorByKey)) {
+      if (trackerOfKey(k) === provider) delete td.errorByKey[k];
+    }
+    for (const k of Object.keys(tw.metaByKey)) {
+      if (trackerOfKey(k) === provider) delete tw.metaByKey[k];
+    }
+    for (const k of Object.keys(tw.loadingByKey)) {
+      if (trackerOfKey(k) === provider) delete tw.loadingByKey[k];
+    }
+    // Never clear tw.draftByKey: keep typed comment and edit drafts.
+    if (openBelongs && openKey) {
+      rerenderDetailPreservingTyping(openKey);
+      if (reloadOpen) {
+        if (isDetailSourceId(provider)) {
+          void loadTicketDetail(openKey, provider, { force: true });
+        }
+        const writesOn = Boolean(state.snapshot && state.snapshot.settings && state.snapshot.settings.allowTicketWrites);
+        if (writesOn && isWritableProviderId(provider) && (hadOpenWriteMeta || td.editOpenByKey[openKey])) {
+          void loadTicketWriteMeta(openKey, provider);
+        }
+      }
+    }
+  }
+
   async function loadTicketDetail(key, provider, opts) {
     if (!key || !isDetailSourceId(provider)) return;
     const td = state.ticketDetail;
@@ -1134,6 +1173,7 @@
     const seq = (td.reqSeqByKey[key] || 0) + 1;
     td.reqSeqByKey[key] = seq;
     const epoch = td.epoch;
+    const provEpoch = td.epochByProvider[provider] || 0;
     const tObj = (state.snapshot && state.snapshot.tickets.find((t) => t.key === key)) || state.workTicketsByKey[key];
     const baseUpdatedAt = (tObj && typeof tObj.updatedAt === 'number') ? tObj.updatedAt : 0;
     td.loadingByKey[key] = true;
@@ -1144,7 +1184,7 @@
     }
     try {
       const res = await req('delivery.getTicketDetail', { ticketKey: key, provider, ...(force ? { force: true } : {}) });
-      if (td.epoch !== epoch || td.reqSeqByKey[key] !== seq) return;
+      if (td.epoch !== epoch || (td.epochByProvider[provider] || 0) !== provEpoch || td.reqSeqByKey[key] !== seq) return;
       if (res && res.ok) {
         td.dataByKey[key] = {
           ...res,
@@ -1155,10 +1195,10 @@
         td.errorByKey[key] = (res && res.message) || 'Could not load full ticket details.';
       }
     } catch (err) {
-      if (td.epoch !== epoch || td.reqSeqByKey[key] !== seq) return;
+      if (td.epoch !== epoch || (td.epochByProvider[provider] || 0) !== provEpoch || td.reqSeqByKey[key] !== seq) return;
       td.errorByKey[key] = safeErrText(err);
     } finally {
-      if (td.epoch === epoch && td.reqSeqByKey[key] === seq) {
+      if (td.epoch === epoch && (td.epochByProvider[provider] || 0) === provEpoch && td.reqSeqByKey[key] === seq) {
         td.loadingByKey[key] = false;
         if (state.detailOpen && state.selectedTicketKey === key) {
           if (isFieldFocusedInDetail()) updateDetailContentSlotIfTyping(key);
@@ -1217,12 +1257,16 @@
 
   async function loadTicketWriteMeta(key, provider) {
     const tw = state.ticketWrite;
+    const td = state.ticketDetail;
     if (!key || !isWritableProviderId(provider)) return;
     if (!state.snapshot || !state.snapshot.settings || !state.snapshot.settings.allowTicketWrites) return;
     if (tw.loadingByKey[key]) return;
+    const epoch = td.epoch;
+    const provEpoch = td.epochByProvider[provider] || 0;
     tw.loadingByKey[key] = true;
     try {
       const res = await req('delivery.getTicketWriteMeta', { ticketKey: key, provider });
+      if (td.epoch !== epoch || (td.epochByProvider[provider] || 0) !== provEpoch) return;
       tw.metaByKey[key] = res;
       if (res && res.ok && res.ticket) {
         const prev = tw.draftByKey[key];
@@ -1243,14 +1287,17 @@
         }
       }
     } catch (err) {
+      if (td.epoch !== epoch || (td.epochByProvider[provider] || 0) !== provEpoch) return;
       tw.metaByKey[key] = { ok: false, code: 'error', message: safeErrText(err), canChangeStatus: false, statusOptions: [], canComment: false, canEdit: false, assignees: [], mode: state.snapshot.mode };
     } finally {
-      tw.loadingByKey[key] = false;
-    }
-    if (tw.quickMenuKey === key) {
-      render();
-    } else if (state.selectedTicketKey === key && state.detailOpen) {
-      rerenderDetailPreservingTyping(key);
+      if (td.epoch === epoch && (td.epochByProvider[provider] || 0) === provEpoch) {
+        tw.loadingByKey[key] = false;
+        if (tw.quickMenuKey === key) {
+          render();
+        } else if (state.selectedTicketKey === key && state.detailOpen) {
+          rerenderDetailPreservingTyping(key);
+        }
+      }
     }
   }
 
@@ -3842,6 +3889,7 @@
         };
         if (provider === 'gitlab') resetGitLabChecks(true);
         if (provider === 'github') resetGitHubChecks(true);
+        invalidateProviderDetail(provider, true);
         toast(state.secretFeedback[provider].message, dirty ? 6000 : 3000);
         showSettingsDrawer();
       } else {
@@ -3890,6 +3938,7 @@
       };
       if (provider === 'gitlab') resetGitLabChecks(true);
       if (provider === 'github') resetGitHubChecks(true);
+      if (res && res.ok) invalidateProviderDetail(provider, false);
       toast(state.secretFeedback[provider].message);
       if (!res || !res.ok) state.settingsExpanded[provider] = true;
       showSettingsDrawer();
