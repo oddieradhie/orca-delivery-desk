@@ -534,7 +534,7 @@ async function createKerjanClient(ctx: LiveTicketWriteContext, url: string, orig
     return result
   }
 
-  await sendRpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'delivery-desk', version: '0.3.0' } })
+  await sendRpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'delivery-desk', version: '0.3.1' } })
   const toolsList = unwrap(await sendRpc('tools/list')) as { tools?: Array<{ name?: string; inputSchema?: { properties?: Record<string, unknown> } }> }
   const toolMap = new Map<string, Record<string, { type?: string | string[] }>>()
   for (const t of Array.isArray(toolsList?.tools) ? toolsList.tools : []) {

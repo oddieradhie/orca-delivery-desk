@@ -3,6 +3,12 @@
 All notable changes to **Delivery Desk** are recorded in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.3.1] - 2026-12-26
+
+### Changed
+- **Refreshed plugin page cover and screenshots**: regenerated `cover.png` and six gallery screenshots (`01-inbox.png`, `02-board.png`, `03-sprint-backlog.png`, `04-ticket-detail.png`, `05-ticket-updates.png`, `06-settings.png`) from the final v0.3.x panel in synthetic Demo mode via `scripts/generate-screenshots.mjs`, replacing the v0.2.2 images (removed stale `03-send-preview.png` because Orca's manifest allows at most 6 screenshots). Updated `cover.png` copy to remove `"READ-ONLY"` and cover tickets, sprints, merge requests, and builds, and updated `06-settings.png` to show all sources collapsed on the left and Kerjan expanded on the right.
+- **Documentation & version bump**: updated `README.md` with the new image list/captions, corrected Kerjan's "My tickets only & ordering" section to match the actual `whoami` failure handling, ticket limits (`200` open, all recent done within 7 days, `20` older done, `300` stored), and v0.3.0 upgrade baselines (`kerjan:detail:*` + `capBaselineScopes`, `seenUpTo`, and Jira/Linear `v030:ticket-ids`), removed outdated read-only wording for Board and Kerjan, and bumped version to **0.3.1** across `orca-plugin.json`, `package.json`, `src/protocol.ts`, `src/core/workViews.ts`, `src/core/ticketWrites.ts`, `src/panel/index.html`, `src/panel/app.js`, and tests.
+
 ## [0.3.0] - 2026-12-26
 
 ### Added

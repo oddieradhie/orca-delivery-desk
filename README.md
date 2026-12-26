@@ -1,15 +1,25 @@
-# Delivery Desk v0.3.0
+# Delivery Desk v0.3.1
 
 An Orca plugin that monitors activity from **Jira Cloud**, **Linear**, **GitHub**, **Kerjan (MCP)**, **GitLab** (GitLab.com and self-managed), and **Jenkins** (including multibranch jobs) in one Inbox. Every source is **read-only by default**. Optional ticket updates (status changes, comments, and edits) can be enabled in Settings for **Kerjan**, **Jira Cloud**, and **Linear**; **GitHub**, **GitLab**, and **Jenkins** stay read-only. The plugin correlates activity across sources, then prepares **manual** sending to an Orca Bot or Agent. Nothing is sent automatically.
 
 - Repository: https://github.com/oddieradhie/orca-delivery-desk
-- Version: **0.3.0** (`orca-plugin.json`, `CHANGELOG.md`)
+- Version: **0.3.1** (`orca-plugin.json`, `CHANGELOG.md`)
 - License: [MIT](./LICENSE)
 - Status: published to the Orca catalog at <https://orca.dev/plugins/oddieradhie/orca-delivery-desk>.
 
 ![Delivery Desk plugin cover showing the Demo mode inbox and correlated ticket detail](assets/screenshots/cover.png)
 
-*The cover and gallery images in `assets/screenshots/` were rendered from the real panel with Chromium headless (`chrome-headless-shell`) using the worker's synthetic Demo mode dataset. They are not screenshots of Orca Desktop.*
+*The cover and gallery images in `assets/screenshots/` were rendered from the real panel with Chromium headless (`chrome-headless-shell`) using the worker's synthetic Demo mode dataset. They are not screenshots of Orca Desktop. Orca's plugin manifest allows at most 6 gallery screenshots (`maxItems: 6`), so `orca-plugin.json` includes `01-inbox.png`, `02-board.png`, `03-sprint-backlog.png`, `04-ticket-detail.png`, `05-ticket-updates.png`, and `06-settings.png` (and omits the Send preview screenshot from the gallery).*
+
+| Image | Caption |
+|---|---|
+| `assets/screenshots/cover.png` | Plugin cover: Inbox beside correlated `DEMO-101` detail |
+| `assets/screenshots/01-inbox.png` | Your tickets first, activity one tab away |
+| `assets/screenshots/02-board.png` | Four-column board across your connected sources |
+| `assets/screenshots/03-sprint-backlog.png` | Active sprint progress beside un-sprinted backlog |
+| `assets/screenshots/04-ticket-detail.png` | Tickets linked to merge requests and builds |
+| `assets/screenshots/05-ticket-updates.png` | Optional ticket updates (off by default) |
+| `assets/screenshots/06-settings.png` | Six sources, each with its own check |
 
 ## Requirements
 
@@ -187,8 +197,9 @@ All sources are optional and off by default. Enable only the ones you need. The 
 | Kerjan project scope (optional) | `DEMO` |
 | Token | stored in Orca secrets (`kerjan.token`) |
 
-- Tools called: `whoami` (when advertised together with `list_tickets.assignee_id`), `list_tickets`, and `get_ticket` (reads comments and status history). There are no write tools.
-- My tickets only & ordering: when the server advertises both `whoami` and a numeric `assignee_id` argument on `list_tickets`, Delivery Desk calls `whoami` with no arguments, keeps only its numeric `id` in memory (bound to the URL and token, cleared when either changes), and passes `assignee_id` to `list_tickets`. Nothing else from `whoami` is stored or logged. If either is not advertised or `whoami` fails (other than HTTP 401, which stays an authentication error), Delivery Desk falls back to unfiltered workspace tickets and shows a notice that tickets are not limited to you. Before applying the 20-ticket limit, canceled tickets (`canceled_at`) are dropped and the rest are sorted with `in_progress` first, then `todo` and other open states, then `done` (newest `updated_at` first, falling back to highest numeric `id`). On upgrade from v0.2.4, other users' stored tickets and events are cleared on the first successful poll without flooding notifications for newly listed tickets, and explicit follows are preserved.
+- Tools called: `whoami` (when advertised together with `list_tickets.assignee_id`), `list_members` (when advertised, to resolve display names), `list_tickets`, and `get_ticket` (reads comments and status history). Write tools (`move_task`, `add_comment`, `update_ticket`, `set_estimate`, `set_assignee`) run **only** when **Allow ticket updates** is turned on in Settings.
+- My tickets only & ordering: when the server advertises both `whoami` and a numeric `assignee_id` argument on `list_tickets`, Delivery Desk calls `whoami` with no arguments, keeps only its numeric `id` in memory (bound to the URL and token, cleared when either changes), and passes `assignee_id` to `list_tickets`. Nothing else from `whoami` is stored or logged. If either `whoami` or `assignee_id` is not advertised, Delivery Desk falls back to unfiltered workspace tickets and shows a notice that tickets are not limited to you. If both **are** advertised and `whoami` fails (HTTP 401 remains an authentication error; any other failure or missing numeric `id` errors with backoff), Delivery Desk keeps previous tickets until `whoami` recovers rather than falling back to unfiltered workspace tickets. Canceled tickets (`canceled_at`) are dropped and the rest are sorted with `in_progress` first, then `todo`, then other open states, then `done` (newest `updated_at`, `done_at`, or `created_at` first, falling back to highest numeric `id`). Per-poll limits keep up to **200 open tickets**, **all** tickets done in the last 7 days (by `done_at`, falling back to `updated_at` / `created_at`), and up to **20 older done tickets**. Stored tickets per mode are capped at **300** (open tickets kept first, then newest done).
+- Event baseline on upgrade: on upgrade from v0.2.4, Kerjan clears other users' stored tickets and events on the first successful poll while preserving explicit follows; each ticket's first `get_ticket` read records a `kerjan:detail:<KEY>` baseline scope so its existing comments and history stay silent. Those scopes are kept even when an older Done ticket temporarily leaves the list (`MAX_BASELINE_SCOPES = 1500` drops the oldest `kerjan:detail:*` entries first so non-detail scopes are preserved). Per-ticket `seenUpTo` high-water marks prevent already-seen events from returning unread past `MAX_SEEN_PER_PROVIDER = 500`; if boundary events at the newest timestamp alone exceed 500 IDs, `seenUpTo` advances past that timestamp only for the dropped tickets so they never re-notify. Jira and Linear use one-time `jira:v030:ticket-ids` / `linear:v030:ticket-ids` markers to seed existing ticket IDs into `seenIds` once while keeping read state, follows, links, and comments/status changes that arrived during the upgrade.
 - Response size limit & schema awareness: Kerjan MCP inspects `tools/list` once before `list_tickets` when a project scope is set, before `get_ticket` details when the list is non-empty (so advertised key names like `ticket_key` are honored even with a blank scope), or on size-limit retry. It only sends a project filter or numeric page-size argument explicitly advertised in `list_tickets.inputSchema`. If the server does not advertise a project filter, Delivery Desk filters returned tickets locally by project metadata or exact `<PROJECT>-` key prefix without fetching other tickets' details (and errors instead of returning a misleading empty list if scope cannot be verified). `get_ticket` sends only a single key argument matching its schema when available, is skipped if its schema sets `additionalProperties: false` without a recognized key property (including when `properties` is absent), and falls back compatibly to `key` if `tools/list` is unsupported. Responses are capped at **4 MiB** (other providers keep 2 MiB); truncated responses and corrupt JSON inside tool content or SSE streams fail with safe errors naming the RPC step without echoing payloads or tokens.
 - How to get a token: tenant menus vary, so ask your Kerjan administrator for a **read-only** MCP access token scoped to your project, then paste it in Settings and click **Save token**.
 - The endpoint must be Streamable HTTP over `https://` (or opt-in HTTP options below). JSON and SSE responses are supported.
@@ -265,7 +276,7 @@ All sources are optional and off by default. Enable only the ones you need. The 
 ## Views: Inbox, Board, Sprint, Backlog, and Activity
 
 - **Inbox**: open and recently done (last 7 days) tickets assigned to the token's user across **Kerjan**, **Jira Cloud**, **Linear**, and **GitHub Issues**. Each row shows the source icon and source name, key, title, status, `Assigned to` / `Created by` (omitted when unknown), updated time, and unread marker. Four filter buttons on top show counts for **In progress**, **Review**, **To do**, and **Done (7d)** computed from the same source-filtered list.
-- **Board**: read-only columns **To do**, **In progress**, **Review**, **Done**, plus any custom status keeping its real name. Includes a source selector, sprint/cycle selector where supported, and **Assigned to me** toggle (default on). Wide panels show side-by-side scrolling columns; narrow panels show a column switcher. Without a sprint selected, Kerjan Board shows tasks only.
+- **Board**: columns **To do**, **In progress**, **Review**, **Done**, plus any custom status keeping its real name (with a quick **Status** menu on cards when **Allow ticket updates** is on). Includes a source selector, sprint/cycle selector where supported, and **Assigned to me** toggle (default on). Wide panels show side-by-side scrolling columns; narrow panels show a column switcher. Without a sprint selected, Kerjan Board shows tasks only.
 - **Sprint**: picker for sprints and Linear **Cycles**, dates, goal, full-sprint `done / total` progress bar, and tickets grouped by status (defaults to the active sprint with the most of your open tickets, otherwise the newest active sprint).
 - **Backlog**: tickets in no sprint and not done (**Assigned to me** defaults off). GitHub Issues appear in **Inbox** and **Board** only; Sprint and Backlog note which sources support them.
 - **Activity**: the live event stream (comments, status changes, merge requests/PRs, notes, builds) with search, filters (`All`, `Unread`, `Following`, `Kerjan`, `GitLab`, `Jenkins`, `Jira`, `Linear`, `GitHub`), notifications, Unlinked items, **Mark all as read**, and the unread count badge. Plain repeating `ticket` events are excluded.
@@ -360,11 +371,11 @@ git diff --check                      # whitespace and line endings
 
 ## Repository Layout
 
-- `orca-plugin.json`: manifest v2 (`id: delivery-desk`, `version: 0.3.0`).
+- `orca-plugin.json`: manifest v2 (`id: delivery-desk`, `version: 0.3.1`).
 - `src/protocol.ts`: data contract, version, and request/event types.
 - `src/worker.ts`: worker entry, panel handlers, polling, and status bar.
-- `src/core/`: redaction and security, correlation, polling coordinator, separate storage, demo dataset, and the Orca bridge.
-- `src/providers/`: safe HTTP helper and read-only clients for Jira, Linear, GitHub, Kerjan, GitLab, and Jenkins.
+- `src/core/`: redaction and security, correlation, polling coordinator, separate storage, work views, optional ticket writes (`ticketWrites.ts`), demo dataset, and the Orca bridge.
+- `src/providers/`: safe HTTP helper and read-only polling clients for Jira, Linear, GitHub, Kerjan, GitLab, and Jenkins.
 - `src/panel/`: HTML, CSS, and JS interface.
 - `tests/`: synthetic fixture tests.
 - `assets/screenshots/`: plugin page cover and high-resolution demo screenshots.

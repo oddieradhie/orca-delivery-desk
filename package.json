@@ -1,8 +1,8 @@
 {
   "name": "orca-delivery-desk",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
-  "description": "Delivery Desk v0.3.0 — Monitoring inbox, board, sprint, backlog, and activity views for Kerjan, Jira Cloud, Linear, GitHub, GitLab merge requests, and Jenkins builds. Read-only by default, with optional ticket updates for Kerjan, Jira, and Linear, and manual sending to Orca.",
+  "description": "Delivery Desk v0.3.1 — Monitoring inbox, board, sprint, backlog, and activity views for Kerjan, Jira Cloud, Linear, GitHub, GitLab merge requests, and Jenkins builds. Read-only by default, with optional ticket updates for Kerjan, Jira, and Linear, and manual sending to Orca.",
   "repository": {
     "type": "git",
     "url": "https://github.com/oddieradhie/orca-delivery-desk"

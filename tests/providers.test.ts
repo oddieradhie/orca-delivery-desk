@@ -195,7 +195,7 @@ describe('providers (synthetic fixtures)', () => {
       ['initialize', 'notifications/initialized', 'tools/list', 'tools/call', 'tools/call']
     )
     assert.equal(seen[0].params?.protocolVersion, '2025-03-26')
-    assert.equal((seen[0].params?.clientInfo as { version?: string } | undefined)?.version, '0.3.0')
+    assert.equal((seen[0].params?.clientInfo as { version?: string } | undefined)?.version, '0.3.1')
     assert.equal(seen[1].hasId, false)
     assert.equal(seen[3].headers.get('Mcp-Session-Id'), 'sess-1')
     assert.equal(seen[3].headers.get('MCP-Protocol-Version'), '2025-06-18')

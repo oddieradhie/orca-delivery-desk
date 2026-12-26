@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "delivery-desk",
   "name": "Delivery Desk",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Monitoring inbox, board, sprint, backlog, and activity views for Kerjan, Jira Cloud, Linear, GitHub, GitLab merge requests, and Jenkins builds. Read-only by default, with optional ticket updates for Kerjan, Jira, and Linear, and manual sending to Orca.",
   "author": {
     "name": "oddieradhie"
@@ -14,27 +14,37 @@
   "icon": "assets/icon.png",
   "cover": {
     "path": "assets/screenshots/cover.png",
-    "alt": "Delivery Desk inbox and correlated ticket detail showing Kerjan, GitLab, Jenkins, Jira, Linear, and GitHub demo activity"
+    "alt": "Delivery Desk inbox and correlated DEMO-101 ticket detail showing Kerjan, GitLab, Jenkins, Jira, Linear, and GitHub demo activity"
   },
   "screenshots": [
     {
       "path": "assets/screenshots/01-inbox.png",
-      "alt": "Delivery Desk Inbox showing synthetic activity from Kerjan, Jenkins, GitLab, Jira, Linear, and GitHub",
-      "caption": "All delivery activity in one inbox"
+      "alt": "Delivery Desk Inbox showing assigned demo tickets beside the Activity tab with multi-source events",
+      "caption": "Your tickets first, activity one tab away"
     },
     {
-      "path": "assets/screenshots/02-ticket-detail.png",
-      "alt": "Delivery Desk Tickets view and DEMO-101 detail linked to GitLab MR !42 and Jenkins Build #118",
+      "path": "assets/screenshots/02-board.png",
+      "alt": "Wide Delivery Desk Board showing To do, In progress, Review, and Done columns side by side",
+      "caption": "Four-column board across your connected sources"
+    },
+    {
+      "path": "assets/screenshots/03-sprint-backlog.png",
+      "alt": "Delivery Desk Sprint tab showing Sprint 12 progress beside the un-sprinted Backlog tab",
+      "caption": "Active sprint progress beside un-sprinted backlog"
+    },
+    {
+      "path": "assets/screenshots/04-ticket-detail.png",
+      "alt": "Delivery Desk Inbox beside the DEMO-101 detail starting at the top with linked GitLab MR !42 and Jenkins Build #118",
       "caption": "Tickets linked to merge requests and builds"
     },
     {
-      "path": "assets/screenshots/03-send-preview.png",
-      "alt": "Delivery Desk Send to Orca compose drawer beside the editable Message preview drawer in demo mode",
-      "caption": "Review every message before it is sent"
+      "path": "assets/screenshots/05-ticket-updates.png",
+      "alt": "Optional Delivery Desk ticket update controls for DEMO-101 showing status, comment, and edit fields in demo mode",
+      "caption": "Optional ticket updates (off by default)"
     },
     {
-      "path": "assets/screenshots/04-settings.png",
-      "alt": "Delivery Desk Settings showing Kerjan and Jira Beta cards with per-source Check buttons and required markers",
+      "path": "assets/screenshots/06-settings.png",
+      "alt": "Delivery Desk Settings with all six sources collapsed on the left and Kerjan expanded on the right",
       "caption": "Six sources, each with its own check"
     }
   ],
@@ -73,7 +83,7 @@
         "text": "0",
         "icon": "bell",
         "tone": "neutral",
-        "tooltip": "Delivery Desk v0.3.0: no unread activity",
+        "tooltip": "Delivery Desk v0.3.1: no unread activity",
         "command": "delivery-desk.refresh"
       }
     ],

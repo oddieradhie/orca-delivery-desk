@@ -166,8 +166,8 @@ function showcaseHtml(mode) {
     .canvas.shot {
       width: 1280px;
       height: 800px;
-      padding: 36px 48px 34px;
-      gap: 24px;
+      padding: 30px 42px 28px;
+      gap: 20px;
     }
     .canvas.cover {
       width: 1600px;
@@ -175,7 +175,7 @@ function showcaseHtml(mode) {
       padding: 58px 64px;
       flex-direction: row;
       align-items: center;
-      gap: 52px;
+      gap: 48px;
       background:
         radial-gradient(980px 680px at 78% 48%, rgba(172, 179, 255, 0.18), transparent 64%),
         radial-gradient(640px 480px at 14% 18%, rgba(109, 219, 180, 0.09), transparent 58%),
@@ -197,7 +197,7 @@ function showcaseHtml(mode) {
     }
     .heading h1 {
       margin: 0;
-      font-size: 31px;
+      font-size: 30px;
       line-height: 1.15;
       font-weight: 700;
       letter-spacing: -0.02em;
@@ -209,7 +209,7 @@ function showcaseHtml(mode) {
       display: flex;
       align-items: stretch;
       justify-content: center;
-      gap: 32px;
+      gap: 28px;
     }
     .frame {
       position: relative;
@@ -229,8 +229,8 @@ function showcaseHtml(mode) {
       background: #17181d;
     }
     .cover-copy {
-      width: 530px;
-      flex: 0 0 530px;
+      width: 490px;
+      flex: 0 0 490px;
       display: flex;
       flex-direction: column;
       gap: 24px;
@@ -270,7 +270,7 @@ function showcaseHtml(mode) {
       font-size: 22px;
       line-height: 1.42;
       color: #b1b5c7;
-      max-width: 480px;
+      max-width: 470px;
     }
     .pills {
       display: flex;
@@ -300,19 +300,20 @@ function showcaseHtml(mode) {
       display: flex;
       justify-content: flex-end;
       align-items: center;
+      gap: 24px;
     }
   `
 
   if (mode === 'cover') {
     return `<!doctype html><html lang="en"><head><meta charset="utf-8"><style>${baseCss}</style></head><body>
       <div class="canvas cover">
-        <div class="cover-copy" style="width:490px;flex:0 0 490px;">
+        <div class="cover-copy">
           <div class="cover-brand">
             <img class="cover-icon" src="/__icon.png" alt="Delivery Desk icon">
-            <span class="cover-kicker">Read-only plugin for Orca</span>
+            <span class="cover-kicker">Plugin for Orca</span>
           </div>
           <h1>Delivery Desk</h1>
-          <p>Correlated tickets, merge requests, pull requests, and builds in one inbox &mdash; with manual send to Orca.</p>
+          <p>Your tickets, sprints, merge requests, and builds in one place &mdash; with manual send to Orca.</p>
           <div class="pills">
             <span class="pill"><span class="dot" style="background:#b0a3ff"></span>Kerjan</span>
             <span class="pill"><span class="dot" style="background:#ff9f66"></span>GitLab</span>
@@ -322,12 +323,12 @@ function showcaseHtml(mode) {
             <span class="pill"><span class="dot" style="background:#8ce28a"></span>GitHub</span>
           </div>
         </div>
-        <div class="cover-stage" style="gap:24px;">
-          <div class="frame" style="width:454px;height:780px;">
-            <iframe id="p1" src="/index.html" style="width:445px;height:765px;transform:scale(1.02);"></iframe>
+        <div class="cover-stage">
+          <div class="frame" style="width:454px;height:790px;">
+            <iframe id="p1" src="/index.html" style="width:454px;height:790px;"></iframe>
           </div>
-          <div class="frame" style="width:454px;height:780px;">
-            <iframe id="p2" src="/index.html" style="width:445px;height:765px;transform:scale(1.02);"></iframe>
+          <div class="frame" style="width:454px;height:790px;">
+            <iframe id="p2" src="/index.html" style="width:454px;height:790px;"></iframe>
           </div>
         </div>
       </div>
@@ -338,15 +339,50 @@ function showcaseHtml(mode) {
     return `<!doctype html><html lang="en"><head><meta charset="utf-8"><style>${baseCss}</style></head><body>
       <div class="canvas shot">
         <div class="heading">
-          <span class="eyebrow">Inbox</span>
-          <h1>All delivery activity in one inbox</h1>
+          <span class="eyebrow">Inbox &amp; Activity</span>
+          <h1>Your tickets first, activity one tab away</h1>
         </div>
         <div class="stage">
-          <div class="frame" style="width:568px;height:664px;">
-            <iframe id="p1" src="/index.html" style="width:473px;height:553px;transform:scale(1.2);"></iframe>
+          <div class="frame" style="width:584px;height:668px;">
+            <iframe id="p1" src="/index.html" style="width:584px;height:668px;"></iframe>
           </div>
-          <div class="frame" style="width:568px;height:664px;">
-            <iframe id="p2" src="/index.html" style="width:473px;height:553px;transform:scale(1.2);"></iframe>
+          <div class="frame" style="width:584px;height:668px;">
+            <iframe id="p2" src="/index.html" style="width:584px;height:668px;"></iframe>
+          </div>
+        </div>
+      </div>
+    </body></html>`
+  }
+
+  if (mode === 'board') {
+    return `<!doctype html><html lang="en"><head><meta charset="utf-8"><style>${baseCss}</style></head><body>
+      <div class="canvas shot">
+        <div class="heading">
+          <span class="eyebrow">Board</span>
+          <h1>Track work across columns by source or sprint</h1>
+        </div>
+        <div class="stage">
+          <div class="frame" style="width:1196px;height:668px;">
+            <iframe id="p1" src="/index.html" style="width:1139px;height:636px;transform:scale(1.05);"></iframe>
+          </div>
+        </div>
+      </div>
+    </body></html>`
+  }
+
+  if (mode === 'sprint') {
+    return `<!doctype html><html lang="en"><head><meta charset="utf-8"><style>${baseCss}</style></head><body>
+      <div class="canvas shot">
+        <div class="heading">
+          <span class="eyebrow">Sprint &amp; Backlog</span>
+          <h1>Follow active sprints and un-sprinted backlog</h1>
+        </div>
+        <div class="stage">
+          <div class="frame" style="width:584px;height:668px;">
+            <iframe id="p1" src="/index.html" style="width:584px;height:668px;"></iframe>
+          </div>
+          <div class="frame" style="width:584px;height:668px;">
+            <iframe id="p2" src="/index.html" style="width:584px;height:668px;"></iframe>
           </div>
         </div>
       </div>
@@ -360,31 +396,31 @@ function showcaseHtml(mode) {
           <span class="eyebrow">Correlation</span>
           <h1>Tickets linked to merge requests and builds</h1>
         </div>
-        <div class="stage">
-          <div class="frame" style="width:568px;height:664px;">
-            <iframe id="p1" src="/index.html" style="width:473px;height:553px;transform:scale(1.2);"></iframe>
+        <div class="stage" style="gap:36px;">
+          <div class="frame" style="width:510px;height:668px;">
+            <iframe id="p1" src="/index.html" style="width:590px;height:773px;transform:scale(0.864);"></iframe>
           </div>
-          <div class="frame" style="width:568px;height:664px;">
-            <iframe id="p2" src="/index.html" style="width:473px;height:553px;transform:scale(1.2);"></iframe>
+          <div class="frame" style="width:510px;height:668px;">
+            <iframe id="p2" src="/index.html" style="width:590px;height:773px;transform:scale(0.864);"></iframe>
           </div>
         </div>
       </div>
     </body></html>`
   }
 
-  if (mode === 'send') {
+  if (mode === 'updates') {
     return `<!doctype html><html lang="en"><head><meta charset="utf-8"><style>${baseCss}</style></head><body>
       <div class="canvas shot">
         <div class="heading">
-          <span class="eyebrow">Manual send</span>
-          <h1>Review every message before it is sent</h1>
+          <span class="eyebrow">Optional updates</span>
+          <h1>Update tickets when enabled &mdash; off by default</h1>
         </div>
-        <div class="stage">
-          <div class="frame" style="width:568px;height:664px;">
-            <iframe id="p1" src="/index.html" style="width:440px;height:514px;transform:scale(1.291);"></iframe>
+        <div class="stage" style="gap:36px;">
+          <div class="frame" style="width:510px;height:668px;">
+            <iframe id="p1" src="/index.html" style="width:590px;height:773px;transform:scale(0.864);"></iframe>
           </div>
-          <div class="frame" style="width:568px;height:664px;">
-            <iframe id="p2" src="/index.html" style="width:440px;height:514px;transform:scale(1.291);"></iframe>
+          <div class="frame" style="width:510px;height:668px;">
+            <iframe id="p2" src="/index.html" style="width:590px;height:773px;transform:scale(0.864);"></iframe>
           </div>
         </div>
       </div>
@@ -396,14 +432,14 @@ function showcaseHtml(mode) {
       <div class="canvas shot">
         <div class="heading">
           <span class="eyebrow">Settings</span>
-          <h1>Six read-only sources, each with its own check</h1>
+          <h1>Six sources, each with its own check</h1>
         </div>
         <div class="stage" style="gap:36px;">
-          <div class="frame" style="width:468px;height:664px;">
-            <iframe id="p1" src="/index.html" style="width:520px;height:738px;transform:scale(0.9);"></iframe>
+          <div class="frame" style="width:454px;height:668px;">
+            <iframe id="p1" src="/index.html" style="width:600px;height:883px;transform:scale(0.757);"></iframe>
           </div>
-          <div class="frame" style="width:468px;height:664px;">
-            <iframe id="p2" src="/index.html" style="width:520px;height:738px;transform:scale(0.9);"></iframe>
+          <div class="frame" style="width:454px;height:668px;">
+            <iframe id="p2" src="/index.html" style="width:600px;height:883px;transform:scale(0.757);"></iframe>
           </div>
         </div>
       </div>
@@ -445,6 +481,7 @@ async function main() {
     settings: {
       demoMode: true,
       pollIntervalSec: 60,
+      allowTicketWrites: false,
       kerjanEnabled: true,
       gitlabEnabled: true,
       jenkinsEnabled: true,
@@ -557,19 +594,24 @@ async function main() {
       dpr: 1,
       maxBytes: 1024 * 1024,
       prepare: async () => {
-        await waitFor(cdp, `Boolean(document.getElementById('p1')?.contentDocument?.querySelector('#tab-activity')) && Boolean(document.getElementById('p2')?.contentDocument?.querySelector('#tab-activity'))`)
+        await waitFor(cdp, `Boolean(document.getElementById('p1')?.contentDocument?.querySelector('#tab-inbox')) && Boolean(document.getElementById('p2')?.contentDocument?.querySelector('#tab-inbox'))`)
         await evalInPage(cdp, `
           const d1 = document.getElementById('p1').contentDocument;
           d1.documentElement.classList.remove('light');
           const d2 = document.getElementById('p2').contentDocument;
           d2.documentElement.classList.remove('light');
-          d2.querySelector('#tab-activity').click();
+          const row = [...d2.querySelectorAll('.item')].find(x => x.textContent.includes('DEMO-101'));
+          if (row) row.click();
         `)
-        await waitFor(cdp, `Boolean(document.getElementById('p2')?.contentDocument?.querySelector('#app .item'))`)
+        await waitFor(cdp, `Boolean(document.getElementById('p2')?.contentDocument?.querySelector('.detailbody'))`)
         await evalInPage(cdp, `
           const d2 = document.getElementById('p2').contentDocument;
-          const el = [...d2.querySelectorAll('.item')].find(x => x.textContent.includes('Build #118 failed'));
-          if (el) el.click();
+          const body = d2.querySelector('.detailbody');
+          if (body) body.scrollTop = 0;
+          for (const id of ['p1', 'p2']) {
+            const d = document.getElementById(id).contentDocument;
+            if (d.activeElement && typeof d.activeElement.blur === 'function') d.activeElement.blur();
+          }
         `)
         await new Promise((r) => setTimeout(r, 250))
       }
@@ -592,16 +634,65 @@ async function main() {
         `)
         await waitFor(cdp, `Boolean(document.getElementById('p1')?.contentDocument?.querySelector('#app .item')) && Boolean(document.getElementById('p2')?.contentDocument?.querySelector('#app .item'))`)
         await evalInPage(cdp, `
-          const d2 = document.getElementById('p2').contentDocument;
-          const list2 = d2.querySelector('.list');
-          const jira = [...d2.querySelectorAll('.item')].find(x => x.textContent.includes('JIRA:SYN-7'));
-          if (list2 && jira) list2.scrollTop = Math.max(0, jira.offsetTop - list2.offsetTop - 8);
+          for (const id of ['p1', 'p2']) {
+            const d = document.getElementById(id).contentDocument;
+            if (d.activeElement && typeof d.activeElement.blur === 'function') d.activeElement.blur();
+          }
         `)
         await new Promise((r) => setTimeout(r, 250))
       }
     },
     {
-      name: '02-ticket-detail.png',
+      name: '02-board.png',
+      mode: 'board',
+      width: 1280,
+      height: 800,
+      dpr: 2,
+      maxBytes: 1536 * 1024,
+      prepare: async () => {
+        await waitFor(cdp, `Boolean(document.getElementById('p1')?.contentDocument?.querySelector('#tab-board'))`)
+        await evalInPage(cdp, `
+          const d1 = document.getElementById('p1').contentDocument;
+          d1.documentElement.classList.remove('light');
+          d1.querySelector('#tab-board').click();
+        `)
+        await waitFor(cdp, `Boolean(document.getElementById('p1')?.contentDocument?.querySelector('.board-col, .work-card'))`)
+        await evalInPage(cdp, `
+          const d1 = document.getElementById('p1').contentDocument;
+          if (d1.activeElement && typeof d1.activeElement.blur === 'function') d1.activeElement.blur();
+        `)
+        await new Promise((r) => setTimeout(r, 300))
+      }
+    },
+    {
+      name: '03-sprint-backlog.png',
+      mode: 'sprint',
+      width: 1280,
+      height: 800,
+      dpr: 2,
+      maxBytes: 1536 * 1024,
+      prepare: async () => {
+        await waitFor(cdp, `Boolean(document.getElementById('p1')?.contentDocument?.querySelector('#tab-sprint')) && Boolean(document.getElementById('p2')?.contentDocument?.querySelector('#tab-backlog'))`)
+        await evalInPage(cdp, `
+          const d1 = document.getElementById('p1').contentDocument;
+          d1.documentElement.classList.remove('light');
+          d1.querySelector('#tab-sprint').click();
+          const d2 = document.getElementById('p2').contentDocument;
+          d2.documentElement.classList.remove('light');
+          d2.querySelector('#tab-backlog').click();
+        `)
+        await waitFor(cdp, `Boolean(document.getElementById('p1')?.contentDocument?.querySelector('.work-card')) && Boolean(document.getElementById('p2')?.contentDocument?.querySelector('.work-card'))`)
+        await evalInPage(cdp, `
+          for (const id of ['p1', 'p2']) {
+            const d = document.getElementById(id).contentDocument;
+            if (d.activeElement && typeof d.activeElement.blur === 'function') d.activeElement.blur();
+          }
+        `)
+        await new Promise((r) => setTimeout(r, 300))
+      }
+    },
+    {
+      name: '04-ticket-detail.png',
       mode: 'ticket',
       width: 1280,
       height: 800,
@@ -613,92 +704,16 @@ async function main() {
           for (const id of ['p1', 'p2']) {
             const d = document.getElementById(id).contentDocument;
             d.documentElement.classList.remove('light');
-            d.querySelector('#tab-inbox').click();
           }
-        `)
-        await waitFor(cdp, `Boolean(document.getElementById('p2')?.contentDocument?.querySelector('.item'))`)
-        await evalInPage(cdp, `
           const d2 = document.getElementById('p2').contentDocument;
           const row = [...d2.querySelectorAll('.item')].find(b => b.textContent.includes('DEMO-101'));
           if (row) row.click();
         `)
-        await waitFor(cdp, `Boolean(document.getElementById('p2')?.contentDocument?.querySelector('.track'))`)
+        await waitFor(cdp, `Boolean(document.getElementById('p2')?.contentDocument?.querySelector('.detailbody'))`)
         await evalInPage(cdp, `
           const d2 = document.getElementById('p2').contentDocument;
           const body = d2.querySelector('.detailbody');
-          const track = d2.querySelector('.track') || d2.querySelector('.section-head');
-          if (body && track) body.scrollTop = Math.max(0, body.scrollHeight - body.clientHeight);
-        `)
-        await new Promise((r) => setTimeout(r, 250))
-      }
-    },
-    {
-      name: '03-send-preview.png',
-      mode: 'send',
-      width: 1280,
-      height: 800,
-      dpr: 2,
-      maxBytes: 1536 * 1024,
-      prepare: async () => {
-        await waitFor(cdp, `Boolean(document.getElementById('p1')?.contentDocument?.querySelector('#tab-activity')) && Boolean(document.getElementById('p2')?.contentDocument?.querySelector('#tab-activity'))`)
-        await evalInPage(cdp, `
-          for (const id of ['p1', 'p2']) {
-            const d = document.getElementById(id).contentDocument;
-            d.documentElement.classList.remove('light');
-            d.querySelector('#tab-activity').click();
-          }
-        `)
-        await waitFor(cdp, `Boolean(document.getElementById('p1')?.contentDocument?.querySelector('.item')) && Boolean(document.getElementById('p2')?.contentDocument?.querySelector('.item'))`)
-        await evalInPage(cdp, `
-          for (const id of ['p1', 'p2']) {
-            const d = document.getElementById(id).contentDocument;
-            const ev = [...d.querySelectorAll('.item')].find(x => x.textContent.includes('Build #118 failed'));
-            if (ev) ev.click();
-          }
-        `)
-        await waitFor(cdp, `Boolean(document.getElementById('p1')?.contentDocument?.querySelector('[data-action="open-compose"]')) && Boolean(document.getElementById('p2')?.contentDocument?.querySelector('[data-action="open-compose"]'))`)
-        await evalInPage(cdp, `
-          for (const id of ['p1', 'p2']) {
-            const d = document.getElementById(id).contentDocument;
-            d.querySelector('[data-action="open-compose"]').click();
-          }
-        `)
-        await waitFor(cdp, `Boolean(document.getElementById('p1')?.contentDocument?.querySelector('#composeBot option:not([value=""])')) && Boolean(document.getElementById('p2')?.contentDocument?.querySelector('#composeBot option:not([value=""])'))`)
-        await evalInPage(cdp, `
-          for (const id of ['p1', 'p2']) {
-            const d = document.getElementById(id).contentDocument;
-            const bot = d.querySelector('#composeBot');
-            const botOpt = [...bot.options].find(o => o.value);
-            if (botOpt) {
-              bot.value = botOpt.value;
-              bot.dispatchEvent(new Event('change', { bubbles: true }));
-            }
-          }
-        `)
-        await waitFor(cdp, `Boolean(document.getElementById('p1')?.contentDocument?.querySelector('#composeChat option:not([value=""]):not([value="__new__"]):not([value="__home__"])')) && Boolean(document.getElementById('p2')?.contentDocument?.querySelector('#composeChat option:not([value=""]):not([value="__new__"]):not([value="__home__"])'))`)
-        await evalInPage(cdp, `
-          for (const id of ['p1', 'p2']) {
-            const d = document.getElementById(id).contentDocument;
-            const chat = d.querySelector('#composeChat');
-            const chatOpt = [...chat.options].find(o => o.value && o.value !== '__new__' && o.value !== '__home__');
-            if (chatOpt) {
-              chat.value = chatOpt.value;
-              chat.dispatchEvent(new Event('change', { bubbles: true }));
-            }
-            const act = d.querySelector('#composeAction');
-            if (act) {
-              const opt = [...act.options].find(o => o.value === 'analyze_failure');
-              if (opt) {
-                act.value = opt.value;
-                act.dispatchEvent(new Event('change', { bubbles: true }));
-              }
-            }
-          }
-          const d2 = document.getElementById('p2').contentDocument;
-          d2.querySelector('[data-action="compose-preview"]').click();
-        `)
-        await waitFor(cdp, `Boolean(document.getElementById('p2')?.contentDocument?.querySelector('#previewMsg'))`)
-        await evalInPage(cdp, `
+          if (body) body.scrollTop = 0;
           for (const id of ['p1', 'p2']) {
             const d = document.getElementById(id).contentDocument;
             if (d.activeElement && typeof d.activeElement.blur === 'function') d.activeElement.blur();
@@ -708,7 +723,53 @@ async function main() {
       }
     },
     {
-      name: '04-settings.png',
+      name: '05-ticket-updates.png',
+      mode: 'updates',
+      width: 1280,
+      height: 800,
+      dpr: 2,
+      maxBytes: 1536 * 1024,
+      beforeNavigate: async () => {
+        await worker.request('delivery.updateSettings', { allowTicketWrites: true })
+      },
+      afterCapture: async () => {
+        await worker.request('delivery.updateSettings', { allowTicketWrites: false })
+      },
+      prepare: async () => {
+        await waitFor(cdp, `Boolean(document.getElementById('p1')?.contentDocument?.querySelector('#tab-inbox')) && Boolean(document.getElementById('p2')?.contentDocument?.querySelector('#tab-inbox'))`)
+        await evalInPage(cdp, `
+          for (const id of ['p1', 'p2']) {
+            const d = document.getElementById(id).contentDocument;
+            d.documentElement.classList.remove('light');
+            const row = [...d.querySelectorAll('.item')].find(b => b.textContent.includes('DEMO-101'));
+            if (row) row.click();
+          }
+        `)
+        await waitFor(cdp, `Boolean(document.getElementById('p1')?.contentDocument?.querySelector('[data-write-panel="DEMO-101"] select#writeStatusSel')) && Boolean(document.getElementById('p2')?.contentDocument?.querySelector('[data-write-panel="DEMO-101"] [data-action="submit-write-edit"]'))`)
+        await evalInPage(cdp, `
+          const d1 = document.getElementById('p1').contentDocument;
+          const b1 = d1.querySelector('.detailbody');
+          const wp1 = d1.querySelector('[data-write-panel="DEMO-101"]');
+          if (b1 && wp1) b1.scrollTop = Math.max(0, wp1.offsetTop - b1.offsetTop - 8);
+
+          const d2 = document.getElementById('p2').contentDocument;
+          const b2 = d2.querySelector('.detailbody');
+          const editBtn = d2.querySelector('[data-write-panel="DEMO-101"] [data-action="submit-write-edit"]');
+          if (b2 && editBtn) {
+            const editGroup = editBtn.closest('.write-group') || editBtn;
+            b2.scrollTop = Math.max(0, editGroup.offsetTop - b2.offsetTop - 8);
+          }
+
+          for (const id of ['p1', 'p2']) {
+            const d = document.getElementById(id).contentDocument;
+            if (d.activeElement && typeof d.activeElement.blur === 'function') d.activeElement.blur();
+          }
+        `)
+        await new Promise((r) => setTimeout(r, 250))
+      }
+    },
+    {
+      name: '06-settings.png',
       mode: 'settings',
       width: 1280,
       height: 800,
@@ -723,26 +784,24 @@ async function main() {
             d.querySelector('[data-action="open-settings"]').click();
           }
         `)
-        await waitFor(cdp, `Boolean(document.getElementById('p1')?.contentDocument?.querySelector('[data-action="check-provider"]')) && Boolean(document.getElementById('p2')?.contentDocument?.querySelector('.beta-badge'))`)
+        await waitFor(cdp, `Boolean(document.getElementById('p1')?.contentDocument?.querySelector('[data-action="settings-collapse-all"]')) && Boolean(document.getElementById('p2')?.contentDocument?.querySelector('#settings-head-kerjan'))`)
         await evalInPage(cdp, `
+          const d1 = document.getElementById('p1').contentDocument;
+          d1.querySelector('[data-action="settings-collapse-all"]').click();
+
+          const d2 = document.getElementById('p2').contentDocument;
+          d2.querySelector('[data-action="settings-collapse-all"]').click();
+          d2.querySelector('#settings-head-kerjan').click();
+          const dr2 = d2.querySelector('.drawer');
+          const kerjan = d2.querySelector('[data-provider-card="kerjan"]');
+          if (dr2 && kerjan) {
+            const topH = d2.querySelector('.drawer .top')?.getBoundingClientRect().height || 52;
+            dr2.scrollTop = Math.max(0, kerjan.offsetTop - topH - 12);
+          }
+
           for (const id of ['p1', 'p2']) {
             const d = document.getElementById(id).contentDocument;
             if (d.activeElement && typeof d.activeElement.blur === 'function') d.activeElement.blur();
-          }
-          const d1 = document.getElementById('p1').contentDocument;
-          const dr1 = d1.querySelector('.drawer');
-          const kerjan = d1.querySelector('[data-provider-card="kerjan"]');
-          if (dr1 && kerjan) {
-            const topH = d1.querySelector('.drawer .top')?.getBoundingClientRect().height || 52;
-            dr1.scrollTop = Math.max(0, kerjan.offsetTop - topH - 12);
-          }
-
-          const d2 = document.getElementById('p2').contentDocument;
-          const dr2 = d2.querySelector('.drawer');
-          const jira = d2.querySelector('[data-provider-card="jira"]');
-          if (dr2 && jira) {
-            const topH = d2.querySelector('.drawer .top')?.getBoundingClientRect().height || 52;
-            dr2.scrollTop = Math.max(0, jira.offsetTop - topH - 12);
           }
         `)
         await new Promise((r) => setTimeout(r, 250))
@@ -753,6 +812,7 @@ async function main() {
   let totalBytes = 0
   try {
     for (const shot of shots) {
+      if (shot.beforeNavigate) await shot.beforeNavigate()
       await cdp.send('Emulation.setDeviceMetricsOverride', {
         width: shot.width,
         height: shot.height,
@@ -764,6 +824,7 @@ async function main() {
       await shot.prepare()
       const cap = await cdp.send('Page.captureScreenshot', { format: 'png', fromSurface: true })
       const buf = Buffer.from(cap.data, 'base64')
+      if (shot.afterCapture) await shot.afterCapture()
       const info = inspectPng(buf)
       if (info.width !== shot.width * shot.dpr || info.height !== shot.height * shot.dpr) {
         throw new Error(`${shot.name}: unexpected dimensions ${info.width}x${info.height}`)

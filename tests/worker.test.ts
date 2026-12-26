@@ -70,12 +70,12 @@ describe('worker integration', () => {
     await second.deactivate()
   })
 
-  test('enforces version v0.3.0, live/demo isolation, and statusBar updates', async () => {
+  test('enforces version v0.3.1, live/demo isolation, and statusBar updates', async () => {
     const worker = await mountTestWorker(workerModule, { secretProtection: 'os-keyring' })
 
     const liveSnap = await worker.request<AppSnapshot>('delivery.getState')
-    assert.equal(liveSnap.version, '0.3.0')
-    assert.equal(liveSnap.versionLabel, 'v0.3.0')
+    assert.equal(liveSnap.version, '0.3.1')
+    assert.equal(liveSnap.versionLabel, 'v0.3.1')
     assert.equal(liveSnap.mode, 'live')
     assert.equal(liveSnap.events.length, 0)
 
@@ -149,7 +149,7 @@ describe('worker integration', () => {
     assert.ok(toggleOut.includes('paused'))
 
     const statusOut = await worker.command<string>('delivery-desk.status')
-    assert.ok(statusOut.includes('v0.3.0'))
+    assert.ok(statusOut.includes('v0.3.1'))
 
     assert.deepEqual(worker.refusals, [])
     await worker.deactivate()

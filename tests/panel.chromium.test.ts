@@ -131,8 +131,8 @@ function makeSnapshot(overrides: Partial<AppSnapshot> = {}): AppSnapshot {
     updatedAt: now
   }
   return {
-    version: '0.3.0',
-    versionLabel: 'v0.3.0',
+    version: '0.3.1',
+    versionLabel: 'v0.3.1',
     brand: 'Delivery Desk',
     mode: 'live',
     revision: 1,
