@@ -4682,47 +4682,59 @@ describe('worker integration', () => {
         if (req.method === 'tools/list') {
           return rpc({
             tools: [
-              { name: 'whoami', inputSchema: { type: 'object', properties: {} } },
-              { name: 'list_members', inputSchema: { type: 'object', properties: {} } },
-              { name: 'list_tickets', inputSchema: { type: 'object', properties: { assignee_id: { type: 'integer' } } } },
-              { name: 'get_ticket', inputSchema: { type: 'object', properties: { ticket_key: { type: 'string' } } } },
-              { name: 'move_task', inputSchema: { type: 'object', properties: { ticket_key: { type: 'string' }, status: { type: 'string' } } } },
-              { name: 'add_comment', inputSchema: { type: 'object', properties: { ticket_key: { type: 'string' }, body: { type: 'string' } } } },
-              { name: 'update_ticket', inputSchema: { type: 'object', properties: { ticket_key: { type: 'string' }, title: { type: 'string' }, description: { type: 'string' } } } },
-              { name: 'set_estimate', inputSchema: { type: 'object', properties: { ticket_key: { type: 'string' }, estimate: { type: 'number' } } } },
-              { name: 'set_assignee', inputSchema: { type: 'object', properties: { ticket_key: { type: 'string' }, assignee_id: { type: 'integer' } } } }
+              { name: 'whoami', inputSchema: { type: 'object', additionalProperties: false, properties: {} } },
+              { name: 'list_members', inputSchema: { type: 'object', additionalProperties: false, properties: {} } },
+              { name: 'list_tickets', inputSchema: { type: 'object', additionalProperties: false, properties: { assignee_id: { type: 'integer' } } } },
+              { name: 'get_ticket', inputSchema: { type: 'object', additionalProperties: false, properties: { key: { type: 'string' } }, required: ['key'] } },
+              { name: 'move_task', inputSchema: { type: 'object', additionalProperties: false, properties: { key: { type: 'string' }, status: { type: 'string' }, comment: { type: 'string' } }, required: ['key', 'status'] } },
+              { name: 'add_comment', inputSchema: { type: 'object', additionalProperties: false, properties: { key: { type: 'string' }, body: { type: 'string' } }, required: ['key', 'body'] } },
+              { name: 'update_ticket', inputSchema: { type: 'object', additionalProperties: false, properties: { key: { type: 'string' }, title: { type: ['null', 'string'] }, description: { type: ['null', 'string'] } }, required: ['key'] } },
+              { name: 'set_estimate', inputSchema: { type: 'object', additionalProperties: false, properties: { key: { type: 'string' }, estimate: { type: 'number' } }, required: ['key', 'estimate'] } },
+              { name: 'set_assignee', inputSchema: { type: 'object', additionalProperties: false, properties: { key: { type: 'string' }, assignee_id: { type: ['null', 'integer'] } }, required: ['key', 'assignee_id'] } }
             ]
           })
         }
         const tn = req.params?.name
         const args = req.params?.arguments ?? {}
+        const rejectUnknown = (allowed: string[]) => {
+          const bad = Object.keys(args).filter((k) => !allowed.includes(k))
+          if (bad.length) {
+            return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { isError: true, content: [{ type: 'text', text: `unexpected additional properties ${JSON.stringify(bad)}` }] } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+          }
+          return null
+        }
         if (tn === 'whoami') return rpc({ id: 7, name: 'Me' })
         if (tn === 'list_members') return rpc({ members: [{ id: 7, name: 'Me' }, { id: 8, name: 'Peer' }] })
-        if (tn === 'list_tickets') return rpc({ tickets: [{ id: 1, key: 'KJ-1', kind: kerjanKind, title: kerjanTitle, status: kerjanStatus, assignee_id: kerjanAssignee, updated_at: '2026-12-26T00:00:00Z' }] })
+        if (tn === 'list_tickets') return rejectUnknown(['assignee_id']) ?? rpc({ tickets: [{ id: 1, key: 'KJ-1', kind: kerjanKind, title: kerjanTitle, status: kerjanStatus, assignee_id: kerjanAssignee, updated_at: '2026-12-26T00:00:00Z' }] })
         if (tn === 'get_ticket') {
-          return rpc({ ticket: { id: 1, key: 'KJ-1', kind: kerjanKind, title: kerjanTitle, description: 'Kerjan body', status: kerjanStatus, assignee_id: kerjanAssignee, estimate: kerjanEst, updated_at: '2026-12-26T00:00:00Z' } })
+          return rejectUnknown(['key']) ?? rpc({ ticket: { id: 1, key: 'KJ-1', kind: kerjanKind, title: kerjanTitle, description: 'Kerjan body', status: kerjanStatus, assignee_id: kerjanAssignee, estimate: kerjanEst, updated_at: '2026-12-26T00:00:00Z' } })
         }
         if (tn === 'move_task') {
+          const r = rejectUnknown(['key', 'status', 'comment']); if (r) return r
           kerjanMoveCalls += 1
           if (timeoutNextWrite) { timeoutNextWrite = false; throw new Error('Request aborted (timeout)') }
           if (holdKerjanMove) {
             if (moveStartedResolve) { moveStartedResolve(); moveStartedResolve = null }
-            await new Promise<void>((r) => { holdKerjanMove = r })
+            await new Promise<void>((res) => { holdKerjanMove = res })
           }
           kerjanStatus = String(args.status)
           return rpc({ ok: true })
         }
-        if (tn === 'add_comment') return rpc({ ok: true })
+        if (tn === 'add_comment') return rejectUnknown(['key', 'body']) ?? rpc({ id: 501 })
         if (tn === 'update_ticket') {
+          const r = rejectUnknown(['key', 'title', 'description']); if (r) return r
           if (typeof args.title === 'string') kerjanTitle = args.title
           return rpc({ ok: true })
         }
         if (tn === 'set_estimate') {
+          const r = rejectUnknown(['key', 'estimate']); if (r) return r
+          if (typeof args.estimate !== 'number') return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { isError: true, content: [{ type: 'text', text: 'estimate must be a number' }] } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
           if (failKerjanEstimate) return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { isError: true, content: [{ type: 'text', text: 'estimate rejected' }] } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
-          kerjanEst = typeof args.estimate === 'number' ? args.estimate : null
+          kerjanEst = args.estimate
           return rpc({ ok: true })
         }
         if (tn === 'set_assignee') {
+          const r = rejectUnknown(['key', 'assignee_id']); if (r) return r
           kerjanAssignee = typeof args.assignee_id === 'number' ? args.assignee_id : null
           return rpc({ ok: true })
         }
@@ -4836,6 +4848,18 @@ describe('worker integration', () => {
       // Kerjan Done requires confirmFinal.
       const doneNoConfirm = await h.request<import('../src/protocol').TicketWriteResult>('delivery.updateTicketStatus', { provider: 'kerjan', ticketKey: 'KJ-1', binding: kjMeta.binding!, statusId: 'done' })
       assert.equal(doneNoConfirm.code, 'validation')
+
+      // Kerjan set_estimate does not accept null when schema type is number.
+      assert.equal(kjMeta.ticket?.estimateAllowClear, false)
+      const clearEst = await h.request<import('../src/protocol').TicketWriteResult>('delivery.editTicket', {
+        provider: 'kerjan',
+        ticketKey: 'KJ-1',
+        binding: kjMeta.binding!,
+        expected: { estimate: 2 },
+        changes: { estimate: null }
+      })
+      assert.equal(clearEst.ok, false)
+      assert.match(clearEst.message, /clearing an estimate/i)
 
       // Kerjan partial failure (title saves, estimate fails).
       failKerjanEstimate = true
@@ -5012,6 +5036,118 @@ describe('worker integration', () => {
       const bdOff = await h.request<import('../src/protocol').WorkViewResponse>('delivery.getWorkView', { view: 'board', source: 'kerjan', assignedToMe: false })
       assert.equal(bdOff.tickets.length, 400)
       assert.ok(bdOff.tickets.slice(0, 3).some((t) => t.key === 'BLK-450'), 'my open ticket must be ordered ahead of peers before capping')
+    } finally {
+      await h.deactivate()
+      globalThis.fetch = origFetch
+    }
+  })
+
+  test('own writes stay read and silent across Kerjan, Jira, and Linear (including restart), while peer comments notify', async () => {
+    const origFetch = globalThis.fetch
+    const nowIso = '2026-12-26T01:00:00Z'
+    let includeOwn = false
+    let includePeer = false
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const u = String(url)
+      const body = String(init?.body ?? '')
+      if (u.startsWith('https://kerjan.example.invalid/mcp')) {
+        const req = JSON.parse(body) as { id?: number; method?: string; params?: { name?: string } }
+        const rpc = (sc: unknown) => new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { structuredContent: sc } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        if (req.method === 'initialize') return rpc({ protocolVersion: '2025-03-26' })
+        if (req.method === 'tools/list') {
+          return new Response(JSON.stringify({
+            jsonrpc: '2.0',
+            id: req.id,
+            result: {
+              tools: [
+                { name: 'whoami', inputSchema: { type: 'object', properties: {} } },
+                { name: 'list_members', inputSchema: { type: 'object', properties: {} } },
+                { name: 'list_tickets', inputSchema: { type: 'object', properties: { assignee_id: { type: 'integer' } } } },
+                { name: 'get_ticket', inputSchema: { type: 'object', properties: { key: { type: 'string' } }, required: ['key'] } }
+              ]
+            }
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        if (req.params?.name === 'whoami') return rpc({ id: 35, name: 'Me' })
+        if (req.params?.name === 'list_members') return rpc({ members: [{ id: 35, name: 'Me' }, { id: 10, name: 'Peer' }] })
+        if (req.params?.name === 'list_tickets') return rpc({ tickets: [{ id: 1, key: 'AB-1', kind: 'task', title: 'Task', status: includeOwn ? 'in_progress' : 'todo', assignee_id: 35, created_at: nowIso }] })
+        if (req.params?.name === 'get_ticket') {
+          const comments = []
+          const history = []
+          if (includeOwn) {
+            comments.push({ id: 11, author_id: 35, body: 'My own comment', created_at: nowIso })
+            history.push({ id: 12, actor_id: 35, field: 'status', old_value: 'todo', new_value: 'in_progress', created_at: nowIso })
+          }
+          if (includePeer) comments.push({ id: 13, author_id: 10, body: 'Peer comment', created_at: nowIso })
+          return rpc({ ticket: { id: 1, key: 'AB-1', kind: 'task', title: 'Task', status: includeOwn ? 'in_progress' : 'todo', assignee_id: 35, created_at: nowIso }, comments, history })
+        }
+      }
+      if (u.startsWith('https://synth-team.atlassian.net/rest/api/3/myself')) {
+        return new Response(JSON.stringify({ accountId: 'me-acc', displayName: 'Me' }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (u.startsWith('https://synth-team.atlassian.net/rest/api/3/search/jql')) {
+        const comments = []
+        if (includeOwn) comments.push({ id: 'jc-1', author: { accountId: 'me-acc', displayName: 'Me' }, body: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'My Jira note' }] }] }, created: nowIso })
+        if (includePeer) comments.push({ id: 'jc-2', author: { accountId: 'peer-acc', displayName: 'Peer' }, body: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Peer Jira note' }] }] }, created: nowIso })
+        return new Response(JSON.stringify({ issues: [{ key: 'SYN-1', fields: { summary: 'Jira Task', status: { name: 'To Do', statusCategory: { key: 'new' } }, updated: nowIso, comment: { comments } } }], isLast: true }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (u.startsWith('https://api.linear.app/graphql')) {
+        const comments = []
+        if (includeOwn) comments.push({ id: 'lc-1', body: 'My Linear note', createdAt: nowIso, user: { id: 'me-lin', name: 'Me' } })
+        if (includePeer) comments.push({ id: 'lc-2', body: 'Peer Linear note', createdAt: nowIso, user: { id: 'peer-lin', name: 'Peer' } })
+        return new Response(JSON.stringify({
+          data: {
+            viewer: { id: 'me-lin' },
+            issues: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [{ id: 'li-1', identifier: 'ENG-1', title: 'Lin Task', updatedAt: nowIso, state: { name: 'Todo', type: 'unstarted' }, team: { key: 'ENG', name: 'Eng' }, comments: { nodes: comments } }]
+            }
+          }
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response('[]', { status: 200 })
+    }) as typeof fetch
+
+    let h = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: {
+        ...DEFAULT_SETTINGS,
+        kerjanEnabled: true,
+        kerjanUrl: 'https://kerjan.example.invalid/mcp',
+        jiraEnabled: true,
+        jiraUrl: 'https://synth-team.atlassian.net',
+        jiraEmail: 'user@example.invalid',
+        jiraProjects: 'SYN',
+        linearEnabled: true,
+        linearTeams: 'ENG'
+      },
+      secrets: { 'kerjan.token': 'kj-tok', 'jira.token': 'jira-tok', 'linear.token': 'lin-tok' }
+    })
+    try {
+      // Baseline poll.
+      await h.request('delivery.pollNow')
+      assert.equal((await h.request<AppSnapshot>('delivery.getState')).unreadCount, 0)
+
+      // Own comment & status across all 3 providers remain read and silent.
+      includeOwn = true
+      await h.request('delivery.pollNow')
+      assert.equal((await h.request<AppSnapshot>('delivery.getState')).unreadCount, 0)
+      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 0)
+
+      // Restart preserves silent own events.
+      const saved = JSON.parse(JSON.stringify(h.data()))
+      await h.deactivate()
+      h = await mountTestWorker(workerModule, saved)
+      await h.request('delivery.pollNow')
+      assert.equal((await h.request<AppSnapshot>('delivery.getState')).unreadCount, 0)
+      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 0)
+
+      // Peer comments on all 3 tickets DO mark unread and notify.
+      includePeer = true
+      await h.request('delivery.pollNow')
+      const afterPeer = await h.request<AppSnapshot>('delivery.getState')
+      assert.equal(afterPeer.unreadCount, 3)
+      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').reduce((n, p) => n + ((p.payload as { events?: unknown[] })?.events?.length ?? 0), 0), 3)
     } finally {
       await h.deactivate()
       globalThis.fetch = origFetch

@@ -1949,6 +1949,12 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (lockKey) inFlightTicketWrites.add(lockKey)
     try {
       const res = await fn()
+      if (res.writtenEventIds && res.writtenEventIds.length > 0 && res.ticket) {
+        const state = currentModeState()
+        const seen = new Set(state.seenIds[res.ticket.provider])
+        for (const eid of res.writtenEventIds) seen.add(eid)
+        state.seenIds[res.ticket.provider] = Array.from(seen)
+      }
       if (res.ticket) {
         await applyWrittenTicketToState(res.ticket)
       }

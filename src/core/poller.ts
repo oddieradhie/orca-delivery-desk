@@ -353,7 +353,7 @@ export class PollingCoordinator {
             scopeKey !== null
               ? baselineScopesBefore.has(scopeKey)
               : !unscopedRebaseline.has(p) && baselineBefore.has(p)
-          if (baselined) {
+          if (baselined && !ev.selfAuthored) {
             newlyDiscovered.push(ev)
           }
         }

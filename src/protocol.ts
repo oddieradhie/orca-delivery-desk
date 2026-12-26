@@ -67,6 +67,7 @@ export interface ActivityEvent {
   timestamp: number
   unread: boolean
   isBaseline?: boolean
+  selfAuthored?: boolean
   correlation: CorrelationInfo
 }
 
@@ -523,6 +524,7 @@ export interface TicketWriteSnapshot {
   state: string
   estimate: number | string | null
   estimateSupported: boolean
+  estimateAllowClear?: boolean
   estimateLabel?: string
   estimateFieldId?: string
   assigneeId: string | null
@@ -612,6 +614,7 @@ export interface TicketWriteResult {
   failedFields?: Array<{ field: keyof TicketEditFields; message: string }>
   conflicts?: TicketEditConflict[]
   statusOptions?: TicketWriteStatusOption[]
+  writtenEventIds?: string[]
 }
 
 declare module 'orca' {

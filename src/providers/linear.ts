@@ -23,6 +23,7 @@ export interface LinearProviderOptions {
 }
 
 const ISSUES_QUERY = `query DeliveryIssues($teams: [String!], $since: DateTimeOrDuration!, $first: Int!, $after: String) {
+  viewer { id }
   issues(first: $first, after: $after, orderBy: updatedAt, filter: { team: { key: { in: $teams } }, assignee: { isMe: { eq: true } }, updatedAt: { gte: $since } }) {
     pageInfo { hasNextPage endCursor }
     nodes {
@@ -32,7 +33,7 @@ const ISSUES_QUERY = `query DeliveryIssues($teams: [String!], $since: DateTimeOr
       assignee { name }
       creator { name }
       comments(first: ${COMMENTS_PER_ISSUE}) {
-        nodes { id body createdAt updatedAt url user { name } }
+        nodes { id body createdAt updatedAt url user { id name } }
       }
     }
   }
@@ -44,7 +45,7 @@ interface LinearComment {
   createdAt?: string
   updatedAt?: string
   url?: string
-  user?: { name?: string } | null
+  user?: { id?: string; name?: string } | null
 }
 
 interface LinearIssue {
@@ -61,7 +62,10 @@ interface LinearIssue {
 }
 
 interface LinearResponse {
-  data?: { issues?: { pageInfo?: { hasNextPage?: boolean; endCursor?: string | null }; nodes?: LinearIssue[] } | null }
+  data?: {
+    viewer?: { id?: string } | null
+    issues?: { pageInfo?: { hasNextPage?: boolean; endCursor?: string | null }; nodes?: LinearIssue[] } | null
+  }
   errors?: Array<{ message?: string; extensions?: { code?: string; type?: string } }>
 }
 
@@ -141,8 +145,9 @@ export async function fetchLinear(options: LinearProviderOptions): Promise<Provi
     if (!connection || !Array.isArray(connection.nodes)) {
       throw new Error('Linear: the response is not valid.')
     }
+    const viewerId = typeof parsed?.data?.viewer?.id === 'string' && parsed.data.viewer.id ? parsed.data.viewer.id : null
     for (const issue of connection.nodes) {
-      collectIssue(issue, extraSecrets, now, tickets, events)
+      collectIssue(issue, extraSecrets, now, viewerId, tickets, events)
     }
     const pageInfo = connection?.pageInfo
     if (!pageInfo?.hasNextPage || !pageInfo.endCursor) break
@@ -183,6 +188,7 @@ function collectIssue(
   issue: LinearIssue,
   extraSecrets: readonly string[],
   now: number,
+  viewerId: string | null,
   tickets: Omit<TicketRecord, 'follow' | 'correlation'>[],
   events: Omit<ActivityEvent, 'unread' | 'isBaseline' | 'correlation'>[]
 ): void {
@@ -236,6 +242,7 @@ function collectIssue(
     const author = redactSecrets(comment.user?.name ?? 'Linear user', extraSecrets)
     const text = truncateText(redactSecrets((comment.body ?? '').trim(), extraSecrets), 900)
     if (!text) continue
+    const selfAuthored = Boolean(viewerId && comment.user?.id && comment.user.id === viewerId)
     events.push({
       id: `linear:comment:${comment.id}`,
       provider: 'linear',
@@ -246,7 +253,8 @@ function collectIssue(
       subtitle: `${author} · ${identifier}`,
       body: text,
       url: validateExternalLink(comment.url ?? issueUrl),
-      timestamp: pickTimestamp(comment.updatedAt ?? comment.createdAt, updatedAt)
+      timestamp: pickTimestamp(comment.updatedAt ?? comment.createdAt, updatedAt),
+      ...(selfAuthored ? { selfAuthored: true } : {})
     })
   }
 }

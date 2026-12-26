@@ -526,9 +526,22 @@ async function createKerjanClient(ctx: LiveTicketWriteContext, url: string, orig
 
   await sendRpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'delivery-desk', version: '0.3.0' } })
   const toolsList = unwrap(await sendRpc('tools/list')) as { tools?: Array<{ name?: string; inputSchema?: { properties?: Record<string, unknown> } }> }
-  const toolMap = new Map<string, Record<string, unknown>>()
+  const toolMap = new Map<string, Record<string, { type?: string | string[] }>>()
   for (const t of Array.isArray(toolsList?.tools) ? toolsList.tools : []) {
-    if (t?.name) toolMap.set(t.name, t.inputSchema?.properties ?? {})
+    if (t?.name) toolMap.set(t.name, (t.inputSchema?.properties ?? {}) as Record<string, { type?: string | string[] }>)
+  }
+
+  const pickKeyArg = (toolName: string): string => {
+    const props = toolMap.get(toolName) ?? {}
+    if ('key' in props) return 'key'
+    if ('ticket_key' in props) return 'ticket_key'
+    return 'key'
+  }
+
+  const estimateAllowsNull = (): boolean => {
+    const prop = toolMap.get('set_estimate')?.estimate
+    if (!prop || !prop.type) return false
+    return Array.isArray(prop.type) ? prop.type.includes('null') : prop.type === 'null'
   }
 
   let myId: number | null = ctx.kerjanAssigneeCache?.get(url, token) ?? null
@@ -562,8 +575,7 @@ async function createKerjanClient(ctx: LiveTicketWriteContext, url: string, orig
   assignees = Array.from(memberMap.entries()).map(([id, name]) => ({ id: String(id), name }))
 
   const getTicket = async (key: string): Promise<TicketWriteSnapshot> => {
-    const props = toolMap.get('get_ticket') ?? {}
-    const argName = 'ticket_key' in props ? 'ticket_key' : 'key'
+    const argName = pickKeyArg('get_ticket')
     const raw = unwrap(await sendRpc('tools/call', { name: 'get_ticket', arguments: { [argName]: key } })) as Record<string, unknown>
     const rec = raw && typeof raw.ticket === 'object' && raw.ticket !== null ? (raw.ticket as Record<string, unknown>) : raw
     const aIdNum = typeof rec.assignee_id === 'number' ? rec.assignee_id : null
@@ -578,6 +590,7 @@ async function createKerjanClient(ctx: LiveTicketWriteContext, url: string, orig
       state,
       estimate: est,
       estimateSupported: toolMap.has('set_estimate'),
+      estimateAllowClear: estimateAllowsNull(),
       estimateLabel: 'Estimate (hours)',
       assigneeId: aIdNum !== null ? String(aIdNum) : null,
       assigneeName: sanitizePersonName(rec.assignee_name ?? (aIdNum !== null ? memberMap.get(aIdNum) : undefined), extraSecrets),
@@ -589,7 +602,7 @@ async function createKerjanClient(ctx: LiveTicketWriteContext, url: string, orig
     }
   }
 
-  return { sendRpc, unwrap, toolMap, myId, assignees, getTicket, extraSecrets }
+  return { sendRpc, unwrap, toolMap, pickKeyArg, estimateAllowsNull, myId, assignees, getTicket, extraSecrets }
 }
 
 // --- Jira Cloud REST v3 write helpers ---
@@ -925,7 +938,7 @@ export async function updateLiveTicketStatus(
         return { ok: false, code: 'validation', message: 'Confirm before marking a Kerjan task Done (Done is final).' }
       }
       try {
-        c.unwrap(await c.sendRpc('tools/call', { name: 'move_task', arguments: { ticket_key: target.key, status: statusId } }, true))
+        c.unwrap(await c.sendRpc('tools/call', { name: 'move_task', arguments: { [c.pickKeyArg('move_task')]: target.key, status: statusId } }, true))
       } catch (writeErr) {
         const mapped = mapWriteHttpError(writeErr, secrets)
         if (mapped.code === 'unknown') {
@@ -1030,8 +1043,12 @@ export async function addLiveTicketComment(
       if (!c.toolMap.has('add_comment')) {
         return { ok: false, code: 'validation', message: 'Kerjan server does not advertise add_comment.' }
       }
+      let writtenEventIds: string[] = []
       try {
-        c.unwrap(await c.sendRpc('tools/call', { name: 'add_comment', arguments: { ticket_key: target.key, body } }, true))
+        const out = c.unwrap(await c.sendRpc('tools/call', { name: 'add_comment', arguments: { [c.pickKeyArg('add_comment')]: target.key, body } }, true)) as { id?: unknown } | null
+        if (out && (typeof out.id === 'number' || typeof out.id === 'string') && String(out.id)) {
+          writtenEventIds = [`kerjan:comment:${target.key}:${String(out.id)}`]
+        }
       } catch (writeErr) {
         const mapped = mapWriteHttpError(writeErr, secrets)
         if (mapped.code === 'unknown') {
@@ -1041,14 +1058,15 @@ export async function addLiveTicketComment(
         return { ok: false, code: mapped.code, message: mapped.message }
       }
       const updated = await c.getTicket(target.key)
-      return { ok: true, message: 'Comment added.', ticket: updated }
+      return { ok: true, message: 'Comment added.', ticket: updated, ...(writtenEventIds.length ? { writtenEventIds } : {}) }
     }
 
     if (target.provider === 'jira') {
       const issueKey = rawJiraKey(target.key)
       const { headers, extraSecrets } = jiraHeaders(ctx.settings.jiraEmail.trim(), cfg.token)
+      let writtenEventIds: string[] = []
       try {
-        await safeFetchText(`${cfg.url}/rest/api/3/issue/${encodeURIComponent(issueKey)}/comment`, {
+        const cRes = await safeFetchText(`${cfg.url}/rest/api/3/issue/${encodeURIComponent(issueKey)}/comment`, {
           method: 'POST',
           headers,
           body: JSON.stringify({ body: plainTextToAdf(body) }),
@@ -1057,6 +1075,14 @@ export async function addLiveTicketComment(
           extraSecrets,
           fetchImpl: ctx.fetchImpl
         })
+        try {
+          const parsed = JSON.parse(cRes.text) as { id?: unknown }
+          if (parsed && (typeof parsed.id === 'string' || typeof parsed.id === 'number') && String(parsed.id)) {
+            writtenEventIds = [`jira:comment:${issueKey}:${String(parsed.id)}`]
+          }
+        } catch {
+          // Optional comment ID extraction
+        }
       } catch (writeErr) {
         const mapped = mapWriteHttpError(writeErr, extraSecrets)
         if (mapped.code === 'unknown') {
@@ -1066,10 +1092,11 @@ export async function addLiveTicketComment(
         return { ok: false, code: mapped.code, message: mapped.message }
       }
       const refreshed = await fetchJiraWriteState(ctx, cfg.url, cfg.origin, cfg.token, target.key)
-      return { ok: true, message: 'Comment added.', ticket: refreshed.ticket }
+      return { ok: true, message: 'Comment added.', ticket: refreshed.ticket, ...(writtenEventIds.length ? { writtenEventIds } : {}) }
     }
 
     const data = await fetchLinearWriteState(ctx, cfg.token, target.key)
+    let writtenEventIds: string[] = []
     try {
       const mRes = await safeFetchText(LINEAR_ENDPOINT, {
         method: 'POST',
@@ -1085,10 +1112,12 @@ export async function addLiveTicketComment(
         extraSecrets: data.extraSecrets,
         fetchImpl: ctx.fetchImpl
       })
-      const mJson = JSON.parse(mRes.text) as { errors?: Array<{ message?: string }>; data?: { commentCreate?: { success?: boolean } } }
+      const mJson = JSON.parse(mRes.text) as { errors?: Array<{ message?: string }>; data?: { commentCreate?: { success?: boolean; comment?: { id?: string } } } }
       if (mJson.errors?.length || !mJson.data?.commentCreate?.success) {
         throw new Error(mJson.errors?.[0]?.message ?? 'Linear did not confirm the comment.')
       }
+      const cid = mJson.data?.commentCreate?.comment?.id
+      if (cid) writtenEventIds = [`linear:comment:${cid}`]
     } catch (writeErr) {
       const mapped = mapWriteHttpError(writeErr, data.extraSecrets)
       if (mapped.code === 'unknown') {
@@ -1098,7 +1127,7 @@ export async function addLiveTicketComment(
       return { ok: false, code: mapped.code, message: mapped.message }
     }
     const refreshed = await fetchLinearWriteState(ctx, cfg.token, target.key)
-    return { ok: true, message: 'Comment added.', ticket: refreshed.ticket }
+    return { ok: true, message: 'Comment added.', ticket: refreshed.ticket, ...(writtenEventIds.length ? { writtenEventIds } : {}) }
   } catch (err) {
     const mapped = mapWriteHttpError(err, secrets)
     return { ok: false, code: mapped.code, message: mapped.message }
@@ -1171,7 +1200,7 @@ export async function editLiveTicket(
         if (!c.toolMap.has('update_ticket')) {
           for (const f of tdFields) failedFields.push({ field: f, message: 'Server does not advertise update_ticket.' })
         } else {
-          const args: Record<string, unknown> = { ticket_key: target.key }
+          const args: Record<string, unknown> = { [c.pickKeyArg('update_ticket')]: target.key }
           if (tdFields.includes('title')) args.title = String(changes.title ?? '').trim()
           if (tdFields.includes('description')) args.description = String(changes.description ?? '')
           try {
@@ -1189,9 +1218,11 @@ export async function editLiveTicket(
       if (changed.includes('estimate')) {
         if (!c.toolMap.has('set_estimate')) {
           failedFields.push({ field: 'estimate', message: 'Server does not advertise set_estimate.' })
+        } else if (normalizedEstimate === null && !c.estimateAllowsNull()) {
+          failedFields.push({ field: 'estimate', message: 'Kerjan does not allow clearing an estimate. Enter a number.' })
         } else {
           try {
-            c.unwrap(await c.sendRpc('tools/call', { name: 'set_estimate', arguments: { ticket_key: target.key, estimate: normalizedEstimate ?? null } }, true))
+            c.unwrap(await c.sendRpc('tools/call', { name: 'set_estimate', arguments: { [c.pickKeyArg('set_estimate')]: target.key, estimate: normalizedEstimate ?? null } }, true))
             savedFields.push('estimate')
           } catch (err) {
             const mapped = mapWriteHttpError(err, secrets)
@@ -1209,7 +1240,7 @@ export async function editLiveTicket(
           const rawA = changes.assigneeId ? Number(changes.assigneeId) : null
           const assigneeArg = rawA !== null && Number.isSafeInteger(rawA) ? rawA : null
           try {
-            c.unwrap(await c.sendRpc('tools/call', { name: 'set_assignee', arguments: { ticket_key: target.key, assignee_id: assigneeArg } }, true))
+            c.unwrap(await c.sendRpc('tools/call', { name: 'set_assignee', arguments: { [c.pickKeyArg('set_assignee')]: target.key, assignee_id: assigneeArg } }, true))
             savedFields.push('assigneeId')
           } catch (err) {
             const mapped = mapWriteHttpError(err, secrets)

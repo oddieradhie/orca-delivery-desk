@@ -89,9 +89,9 @@
     polling: { label: 'Checking', dot: 'info', cls: 'blue' },
     demo: { label: 'Demo', dot: '', cls: 'green' },
     backoff: { label: 'Backoff', dot: 'warn', cls: 'amber' },
-    error: { label: 'Problem', dot: 'bad', cls: 'red' },
-    unconfigured: { label: 'Incomplete', dot: 'warn', cls: 'amber' },
-    disabled: { label: 'Disabled', dot: 'off', cls: 'gray' }
+    error: { label: 'Error', dot: 'bad', cls: 'red' },
+    unconfigured: { label: 'Not set up', dot: 'warn', cls: 'amber' },
+    disabled: { label: 'Off', dot: 'off', cls: 'gray' }
   };
 
   const INSTRUCTIONS = {
@@ -1102,7 +1102,8 @@
           ? '<label class="field"><span>Description</span><textarea rows="3" data-write-field="description" data-key="' + esc(key) + '">' + esc(d.description) + '</textarea></label>'
           : (t.descriptionBlockedReason ? '<div class="tiny">' + esc(t.descriptionBlockedReason) + (t.url ? ' <button type="button" class="textbtn" data-action="open-external" data-url="' + esc(t.url) + '">Open in Jira</button>' : '') + '</div>' : '')) +
         (t.estimateSupported
-          ? '<label class="field"><span>' + esc(t.estimateLabel || 'Estimate') + '</span><input type="text" data-write-field="estimate" data-key="' + esc(key) + '" value="' + esc(d.estimate) + '"></label>'
+          ? '<label class="field"><span>' + esc(t.estimateLabel || 'Estimate') + '</span><input type="text" data-write-field="estimate" data-key="' + esc(key) + '" value="' + esc(d.estimate) + '">' +
+            (t.estimateAllowClear === false ? '<span class="tiny">Enter a number (cannot be cleared in Kerjan).</span>' : '') + '</label>'
           : '') +
         (t.assigneeSupported
           ? '<label class="field"><span>Assignee</span><select data-write-field="assigneeId" data-key="' + esc(key) + '">' +

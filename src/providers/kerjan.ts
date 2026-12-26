@@ -924,6 +924,15 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
       )
       if (!body) continue
       const ts = parseOptionalTimestamp(c.created_at ?? c.createdAt ?? c.updated_at ?? c.timestamp) ?? updatedAt
+      const cAuthorId =
+        typeof c.author_id === 'number'
+          ? c.author_id
+          : typeof c.authorId === 'number'
+            ? c.authorId
+            : typeof c.user_id === 'number'
+              ? c.user_id
+              : null
+      const selfAuthored = assigneeId !== null && cAuthorId !== null && cAuthorId === assigneeId
       events.push({
         id: `kerjan:comment:${baseKey}:${cid}`,
         provider: 'kerjan',
@@ -937,7 +946,8 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
         repo,
         stateLabel: state,
         stateTone: mapTicketTone(state),
-        timestamp: ts
+        timestamp: ts,
+        ...(selfAuthored ? { selfAuthored: true } : {})
       })
     }
 
@@ -951,6 +961,15 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
         sanitizePersonName(pickString(h, ['actor', 'actor_name', 'author', 'changed_by', 'user']), extraSecrets) ||
         'Unknown'
       const ts = parseOptionalTimestamp(h.created_at ?? h.changed_at ?? h.timestamp ?? h.at) ?? updatedAt
+      const hActorId =
+        typeof h.actor_id === 'number'
+          ? h.actor_id
+          : typeof h.actorId === 'number'
+            ? h.actorId
+            : typeof h.user_id === 'number'
+              ? h.user_id
+              : null
+      const selfAuthored = assigneeId !== null && hActorId !== null && hActorId === assigneeId
       const note = pickString(h, ['note', 'reason', 'comment'])
 
       if (!field || field === 'status') {
@@ -973,7 +992,8 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
           repo,
           stateLabel: to,
           stateTone: mapTicketTone(to),
-          timestamp: ts
+          timestamp: ts,
+          ...(selfAuthored ? { selfAuthored: true } : {})
         })
       } else if (field === 'assignee' || field === 'assignee_id') {
         const rawNew = h.new_value
@@ -996,7 +1016,8 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
           repo,
           stateLabel: state,
           stateTone: mapTicketTone(state),
-          timestamp: ts
+          timestamp: ts,
+          ...(selfAuthored ? { selfAuthored: true } : {})
         })
       } else {
         const oldVal = pickString(h, ['old_value', 'from'])
@@ -1025,7 +1046,8 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
           repo,
           stateLabel: state,
           stateTone: mapTicketTone(state),
-          timestamp: ts
+          timestamp: ts,
+          ...(selfAuthored ? { selfAuthored: true } : {})
         })
       }
     }

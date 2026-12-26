@@ -33,7 +33,7 @@ interface JiraComment {
   body?: unknown
   created?: string
   updated?: string
-  author?: { displayName?: string }
+  author?: { accountId?: string; displayName?: string }
 }
 
 interface JiraIssue {
@@ -161,6 +161,7 @@ export async function fetchJira(options: JiraProviderOptions): Promise<ProviderF
 
   const timeoutMs = options.timeoutMs ?? 12_000
   let nextPageToken: string | undefined
+  const rawIssues: JiraIssue[] = []
   for (let page = 0; page < MAX_PAGES; page++) {
     const body: Record<string, unknown> = {
       jql,
@@ -198,15 +199,16 @@ export async function fetchJira(options: JiraProviderOptions): Promise<ProviderF
       throw new Error(JIRA_INVALID_RESPONSE_ERROR)
     }
     for (const issue of parsed.issues) {
-      collectIssue(issue, urlCheck.url, extraSecrets, now, tickets, events)
+      rawIssues.push(issue)
     }
     if (parsed.isLast || !parsed.nextPageToken) break
     nextPageToken = parsed.nextPageToken
   }
 
   // Jira Cloud search/jql can respond HTTP 200 with empty issues on failed auth (JRACLOUD-82932).
-  // Verify credentials against /rest/api/3/myself on the same origin whenever zero issues come back.
-  if (tickets.length === 0) {
+  // Verify credentials against /rest/api/3/myself (and learn accountId so own comments stay silent).
+  let myAccountId: string | null = null
+  {
     let meRes
     try {
       meRes = await safeFetchText(`${urlCheck.url}/rest/api/3/myself`, {
@@ -218,28 +220,42 @@ export async function fetchJira(options: JiraProviderOptions): Promise<ProviderF
         fetchImpl: options.fetchImpl
       })
     } catch (err) {
-      if (err instanceof ProviderHttpError && (err.status === 401 || err.status === 403)) {
-        throw new Error(JIRA_AUTH_ERROR)
+      if (rawIssues.length === 0) {
+        if (err instanceof ProviderHttpError && (err.status === 401 || err.status === 403)) {
+          throw new Error(JIRA_AUTH_ERROR)
+        }
+        throw err
       }
-      throw err
+      meRes = null
     }
-    if (hasFailedLoginReason(meRes.headers)) {
-      throw new Error(JIRA_AUTH_ERROR)
-    }
-    let meParsed: unknown
-    try {
-      meParsed = JSON.parse(meRes.text)
-    } catch {
+    if (meRes) {
+      if (hasFailedLoginReason(meRes.headers)) {
+        if (rawIssues.length === 0) throw new Error(JIRA_AUTH_ERROR)
+      } else {
+        let meParsed: unknown = null
+        try {
+          meParsed = JSON.parse(meRes.text)
+        } catch {
+          if (rawIssues.length === 0) throw new Error(JIRA_INVALID_RESPONSE_ERROR)
+        }
+        if (
+          meParsed &&
+          typeof meParsed === 'object' &&
+          typeof (meParsed as { accountId?: unknown }).accountId === 'string' &&
+          (meParsed as { accountId: string }).accountId.trim()
+        ) {
+          myAccountId = (meParsed as { accountId: string }).accountId.trim()
+        } else if (rawIssues.length === 0) {
+          throw new Error(JIRA_INVALID_RESPONSE_ERROR)
+        }
+      }
+    } else if (rawIssues.length === 0) {
       throw new Error(JIRA_INVALID_RESPONSE_ERROR)
     }
-    if (
-      !meParsed ||
-      typeof meParsed !== 'object' ||
-      typeof (meParsed as { accountId?: unknown }).accountId !== 'string' ||
-      !(meParsed as { accountId: string }).accountId.trim()
-    ) {
-      throw new Error(JIRA_INVALID_RESPONSE_ERROR)
-    }
+  }
+
+  for (const issue of rawIssues) {
+    collectIssue(issue, urlCheck.url, extraSecrets, now, myAccountId, tickets, events)
   }
 
   return { tickets, events }
@@ -250,6 +266,7 @@ function collectIssue(
   baseUrl: string,
   extraSecrets: readonly string[],
   now: number,
+  myAccountId: string | null,
   tickets: Omit<TicketRecord, 'follow' | 'correlation'>[],
   events: Omit<ActivityEvent, 'unread' | 'isBaseline' | 'correlation'>[]
 ): void {
@@ -309,6 +326,7 @@ function collectIssue(
     const author = redactSecrets(comment.author?.displayName ?? 'Jira user', extraSecrets)
     const text = truncateText(redactSecrets(adfToText(comment.body).trim(), extraSecrets), 900)
     if (!text) continue
+    const selfAuthored = Boolean(myAccountId && comment.author?.accountId && comment.author.accountId === myAccountId)
     events.push({
       id: `jira:comment:${key}:${comment.id}`,
       provider: 'jira',
@@ -319,7 +337,8 @@ function collectIssue(
       subtitle: `${author} · ${key}`,
       body: text,
       url: validateExternalLink(`${issueUrl ?? baseUrl}?focusedCommentId=${encodeURIComponent(comment.id)}`),
-      timestamp: pickTimestamp(comment.updated ?? comment.created, updatedAt)
+      timestamp: pickTimestamp(comment.updated ?? comment.created, updatedAt),
+      ...(selfAuthored ? { selfAuthored: true } : {})
     })
   }
 }

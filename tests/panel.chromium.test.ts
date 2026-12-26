@@ -3342,4 +3342,40 @@ window.orca.shell.openExternal = async function (url) {
       await page.close()
     }
   })
+
+  test('Settings header and footer share consistent status wording (Error, Not set up, Off)', async () => {
+    const base = makeSnapshot()
+    const snap = makeSnapshot({
+      providers: {
+        ...base.providers,
+        kerjan: { ...base.providers.kerjan, state: 'error', lastError: 'boom' },
+        jira: { ...base.providers.jira, state: 'unconfigured' },
+        linear: { ...base.providers.linear, state: 'disabled' }
+      }
+    })
+    const page = await openPage(snap)
+    try {
+      await click(page, '[data-action="open-settings"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-settings-section="kerjan"]\'))')
+      const labels = await page.evaluate<Array<{ id: string; head: string; foot: string }>>(`
+        ['kerjan', 'jira', 'linear'].map(id => {
+          const sec = document.querySelector('[data-settings-section="' + id + '"]');
+          const footEl = document.querySelector('[data-footer-provider="' + id + '"]');
+          return {
+            id,
+            head: sec.querySelector('.acc-head .tag')?.textContent?.trim() || '',
+            foot: footEl?.getAttribute('title') || ''
+          };
+        })
+      `)
+      assert.equal(labels[0].head, 'Error')
+      assert.match(labels[0].foot, /^Kerjan: Error/)
+      assert.equal(labels[1].head, 'Not set up')
+      assert.match(labels[1].foot, /^Jira: Not set up/)
+      assert.equal(labels[2].head, 'Off')
+      assert.match(labels[2].foot, /^Linear: Off/)
+    } finally {
+      await page.close()
+    }
+  })
 })

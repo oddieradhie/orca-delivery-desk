@@ -429,9 +429,11 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
       scopeKey !== null && input.baselineScopes
         ? input.baselineScopes.has(scopeKey)
         : input.baselineDone.has(rawEv.provider)
-    const unread = isKnownUnread
-      ? Boolean(input.existingUnreadById.get(rawEv.id))
-      : providerBaselined
+    const unread = rawEv.selfAuthored
+      ? false
+      : isKnownUnread
+        ? Boolean(input.existingUnreadById.get(rawEv.id))
+        : providerBaselined
 
     correlatedEvents.push({
       ...rawEv,
