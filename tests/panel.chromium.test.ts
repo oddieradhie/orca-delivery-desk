@@ -4865,26 +4865,34 @@ window.orca.shell.openExternal = async function (url) {
     })
     const scenarioJs = `
       window.__detailCalls = 0;
+      window.__detailInputs = [];
       window.__detailMode = 'v1';
+      window.__detailCached = null;
       window.__sentComments = [];
       window.__handlers['delivery.getState'] = async function () {
         return JSON.parse(JSON.stringify(window.__snapshot));
       };
       window.__handlers['delivery.getTicketDetail'] = async function (input) {
         window.__detailCalls += 1;
+        window.__detailInputs.push({ ticketKey: input.ticketKey, force: Boolean(input.force) });
+        if (!input.force && window.__detailCached) {
+          return window.__detailCached;
+        }
         if (window.__detailMode === 'fail') {
           return { ok: false, mode: 'live', code: 'error', message: 'Upstream HTTP 503' };
         }
         const label = window.__detailMode === 'v2' ? 'REFRESHED_DESC_V2' : 'INITIAL_DESC_V1';
         const cBody = window.__detailMode === 'v2' ? 'Refreshed comment v2' : 'Initial comment v1';
         const longLines = '\\n' + Array.from({ length: 18 }, (_, i) => 'Detail line ' + (i + 1)).join('\\n');
-        return {
+        const out = {
           ok: true, mode: 'live', ticketKey: input.ticketKey, provider: 'kerjan',
           description: label + longLines,
           comments: [{ id: 'c1', author: 'Sarah Chen', createdAt: ${t0}, body: cBody }],
           totalComments: 1,
           updatedAt: window.__snapshot.tickets[0].updatedAt
         };
+        window.__detailCached = out;
+        return out;
       };
       window.__handlers['delivery.getTicketWriteMeta'] = async function (input) {
         return {
@@ -5084,6 +5092,35 @@ window.orca.shell.openExternal = async function (url) {
       assert.match(afterSend.errText, /could not refresh/i)
       assert.match(afterSend.errText, /Upstream HTTP 503/)
       assert.doesNotMatch(afterSend.fb, /again|retry|resend/i)
+
+      // 7. No horizontal overflow at 340 px while the reload warning line is shown.
+      await cdp.evaluate(`document.getElementById('f').style.width = '340px'`)
+      await sleep(50)
+      const narrow = await evalInFrame<{ docOverflow: boolean; bodyOverflow: boolean }>(`(() => {
+        const db = document.querySelector('.detailbody');
+        return {
+          docOverflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+          bodyOverflow: db ? db.scrollWidth > db.clientWidth + 1 : false
+        };
+      })()`)
+      assert.equal(narrow.docOverflow, false)
+      assert.equal(narrow.bodyOverflow, false)
+
+      // 8. Close and reopen after a failed reload: request carries force=true,
+      //    line returns if it fails again, and disappears with new text if it succeeds.
+      await evalInFrame('document.querySelector(\'[data-action="close-detail"]\').click()')
+      await waitFrame('!document.querySelector(\'[data-detail-reload-error="true"]\')')
+      const beforeReopenFail = await evalInFrame<number>('window.__detailInputs.length')
+      await evalInFrame('window.__detailMode = "fail"; document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\').click()')
+      await waitFrame(`window.__detailInputs.length === ${beforeReopenFail + 1} && document.querySelector('[data-detail-reload-error="true"]')`)
+      assert.equal(await evalInFrame<boolean>('window.__detailInputs[window.__detailInputs.length - 1].force'), true)
+
+      await evalInFrame('document.querySelector(\'[data-action="close-detail"]\').click()')
+      await waitFrame('!document.querySelector(\'[data-detail-reload-error="true"]\')')
+      const beforeReopenOk = await evalInFrame<number>('window.__detailInputs.length')
+      await evalInFrame('window.__detailMode = "v2"; document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\').click()')
+      await waitFrame(`window.__detailInputs.length === ${beforeReopenOk + 1} && !document.querySelector('[data-detail-reload-error="true"]') && document.querySelector('.detail').textContent.includes('REFRESHED_DESC_V2')`)
+      assert.equal(await evalInFrame<boolean>('window.__detailInputs[window.__detailInputs.length - 1].force'), true)
     } finally {
       cdp.close()
       await fetch(`http://127.0.0.1:${debugPort}/json/close/${info.id}`).catch(() => undefined)

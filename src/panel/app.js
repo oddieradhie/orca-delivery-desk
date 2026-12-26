@@ -1203,7 +1203,7 @@
   async function loadTicketDetail(key, provider, opts) {
     if (!key || !isDetailSourceId(provider)) return;
     const td = state.ticketDetail;
-    const force = Boolean(opts && opts.force);
+    const force = Boolean((opts && opts.force) || td.errorByKey[key]);
     const existing = td.dataByKey[key];
     if (!force && existing && td.loadingByKey[key]) return;
     const seq = (td.reqSeqByKey[key] || 0) + 1;
