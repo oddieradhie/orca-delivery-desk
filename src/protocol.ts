@@ -148,6 +148,7 @@ export interface DeliverySettings {
   desktopNotifications: boolean
   fetchBuildLogs: boolean
   allowTicketWrites: boolean
+  checkForUpdates: boolean
   kerjanEnabled: boolean
   kerjanUrl: string
   kerjanProject: string
@@ -179,6 +180,7 @@ export const DEFAULT_SETTINGS: DeliverySettings = {
   desktopNotifications: false,
   fetchBuildLogs: false,
   allowTicketWrites: false,
+  checkForUpdates: true,
   kerjanEnabled: false,
   kerjanUrl: '',
   kerjanProject: '',
@@ -207,6 +209,12 @@ export interface SecretStatus {
   configured: Record<ProviderId, boolean>
 }
 
+export interface UpdateAvailableInfo {
+  version: string
+  tag: string
+  url: string
+}
+
 export interface AppSnapshot {
   version: string
   versionLabel: string
@@ -225,6 +233,7 @@ export interface AppSnapshot {
   providers: Record<ProviderId, ProviderHealth>
   secretStatus: SecretStatus
   recentNotifications: ActivityEvent[]
+  updateAvailable?: UpdateAvailableInfo
   truncated?: boolean
   truncatedNotice?: string
 }

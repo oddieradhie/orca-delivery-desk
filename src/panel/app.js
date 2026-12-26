@@ -1330,6 +1330,18 @@
     );
   }
 
+  function visibleUpdateInfo(snap) {
+    if (!snap || snap.mode === 'demo' || !snap.settings || !snap.settings.checkForUpdates) return null;
+    const u = snap.updateAvailable;
+    if (!u || typeof u.tag !== 'string' || typeof u.version !== 'string') return null;
+    if (!/^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(u.tag)) return null;
+    return {
+      version: u.version,
+      tag: u.tag,
+      url: 'https://github.com/oddieradhie/orca-delivery-desk/releases/tag/' + u.tag
+    };
+  }
+
   function render() {
     const base = $('base');
     if (!base) return;
@@ -1387,6 +1399,10 @@
       );
     }).join('');
 
+    const upd = visibleUpdateInfo(snap);
+    const settingsAria = upd ? 'Settings (update available: ' + upd.tag + ')' : 'Settings';
+    const settingsTitle = upd ? 'Settings — Update available: ' + upd.tag : 'Settings';
+
     base.innerHTML =
       '<header class="bar">' +
       '<div class="line brand-wrap">' + LOGO_SVG +
@@ -1398,7 +1414,10 @@
       '<div class="line sync"><span class="dot ' + syncDot + '"></span><span>' + syncText + '</span></div>' +
       '<button type="button" class="icon" title="Check all" aria-label="Check all" data-action="poll-now"' + (snap.polling ? ' disabled' : '') + '>' +
       '<span class="' + (snap.polling ? 'spin' : '') + '">' + icon('refresh', 16) + '</span></button>' +
-      '<button type="button" class="icon" title="Settings" aria-label="Settings" data-action="open-settings">' + icon('settings', 16) + '</button>' +
+      '<button type="button" class="icon icon-settings" title="' + esc(settingsTitle) + '" aria-label="' + esc(settingsAria) + '" data-action="open-settings">' +
+      icon('settings', 16) +
+      (upd ? '<span class="settings-dot" data-update-dot="true" aria-hidden="true"></span>' : '') +
+      '</button>' +
       '</div></header>' +
       '<div class="nav" role="tablist" aria-label="Delivery views">' + tabsHtml + '</div>' +
       '<div class="page ' + (state.tab === 'board' || state.tab === 'sprint' || state.tab === 'backlog' ? 'work-mode ' : '') + (state.detailOpen ? 'open' : '') + '">' +
@@ -2013,7 +2032,7 @@
   }
 
   const SETTINGS_SECTION_IDS = ['polling', 'mode', 'kerjan', 'gitlab', 'jira', 'linear', 'github', 'jenkins'];
-  const MODE_SETTING_KEYS = ['demoMode', 'fetchBuildLogs', 'desktopNotifications', 'allowLocalHttp', 'allowPrivateHttp', 'allowTicketWrites'];
+  const MODE_SETTING_KEYS = ['demoMode', 'fetchBuildLogs', 'desktopNotifications', 'allowLocalHttp', 'allowPrivateHttp', 'allowTicketWrites', 'checkForUpdates'];
 
   function providerAccordionStatus(pId, h, paused, busy) {
     if (busy) return { label: 'Checking', dot: 'info', cls: 'blue' };
@@ -2277,9 +2296,20 @@
     const pollingSummary = tag(intervalLabel, 'gray') + (snap.paused ? statusTagWithDot({ label: 'Paused', dot: 'warn', cls: 'amber' }) : '');
     const modeSummary = d.demoMode ? '<span class="demo">Demo</span>' : tag('Live', 'blue');
 
+    const upd = visibleUpdateInfo(snap);
+    const updateHtml = upd
+      ? '<div class="hint-box update-box" role="status" data-update-notice="true">' +
+        '<div>Orca installs updates from its catalog. To update now: Orca Settings &gt; Plugins &gt; Delivery Desk &gt; Check for update. A new version can take a while to appear there.</div>' +
+        '<div style="margin-top:6px"><button type="button" class="textbtn" data-action="open-external" data-url="' + esc(upd.url) + '">What\'s new</button></div>' +
+        '</div>'
+      : '';
+
     const body =
-      '<div class="spread"><span class="note"><b>' + esc(snap.brand + ' ' + snap.versionLabel) + '</b> · read-only by default</span>' +
+      '<div class="spread settings-head-row"><span class="note settings-ver-wrap"><b>' + esc(snap.brand + ' ' + snap.versionLabel) + '</b> · read-only by default' +
+      (upd ? ' <span class="update-pill" data-update-mark="true">Update available: ' + esc(upd.tag) + '</span>' : '') +
+      '</span>' +
       (snap.mode === 'demo' ? '<span class="demo">Demo</span>' : tag('Live', 'blue')) + '</div>' +
+      updateHtml +
       '<div class="acc-toolbar">' +
       '<button type="button" class="btn btn-sm" data-action="settings-expand-all">Expand all</button>' +
       '<button type="button" class="btn btn-sm" data-action="settings-collapse-all">Collapse all</button>' +
@@ -2310,7 +2340,9 @@
         '<div class="group"><label class="check"><input type="checkbox" data-setting="allowPrivateHttp"' + (d.allowPrivateHttp ? ' checked' : '') + '> Allow HTTP for private networks (RFC1918 IPv4 only)</label></div>' +
         '<div class="hint-box warn" role="note"><b>Warning:</b> HTTP does not encrypt credentials or traffic. Use only on a trusted network or VPN, and prefer HTTPS. Allows only literal IPv4 addresses in 10.0.0.0/8, 172.16.0.0/12, or 192.168.0.0/16.</div>' +
         '<div class="group"><label class="check"><input type="checkbox" data-setting="allowTicketWrites"' + (d.allowTicketWrites ? ' checked' : '') + '> Allow ticket updates</label></div>' +
-        '<div class="hint-box" role="note">Off by default (read-only). When turned on, you can change status, post comments, and edit Kerjan, Jira Cloud, and Linear tickets from Delivery Desk. Requires a token with write access. GitHub, GitLab, and Jenkins remain read-only.</div>'
+        '<div class="hint-box" role="note">Off by default (read-only). When turned on, you can change status, post comments, and edit Kerjan, Jira Cloud, and Linear tickets from Delivery Desk. Requires a token with write access. GitHub, GitLab, and Jenkins remain read-only.</div>' +
+        '<div class="group"><label class="check"><input type="checkbox" data-setting="checkForUpdates"' + (d.checkForUpdates ? ' checked' : '') + '> Check for new versions</label></div>' +
+        '<div class="tiny field-hint">Checks the latest public GitHub release at most once every 24 hours without sending tokens or user data. Disabled in Demo mode.</div>'
       ) +
       '<div class="break"><div class="section">Data sources (optional)</div>' +
       '<p class="note req-legend" data-required-legend="true"><span class="req-mark" aria-hidden="true">*</span> Required for enabled sources. Saved tokens do not need to be entered again.</p>' +

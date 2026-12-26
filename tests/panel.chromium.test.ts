@@ -3989,4 +3989,140 @@ window.orca.shell.openExternal = async function (url) {
       await fetch(`http://127.0.0.1:${debugPort}/json/close/${info.id}`).catch(() => undefined)
     }
   })
+
+  test('Update available mark and Settings header dot render cleanly at 1000 and 340 px inside sandboxed iframe, with version-built link', async () => {
+    const htmlRaw = readFileSync(resolve(ROOT, 'src/panel/index.html'), 'utf8')
+    const cssRaw = readFileSync(resolve(ROOT, 'src/panel/styles.css'), 'utf8')
+    const jsRaw = readFileSync(resolve(ROOT, 'src/panel/app.js'), 'utf8')
+    const bridgeJs = `
+      window.addEventListener('message', function (ev) {
+        if (!ev.data || ev.data.type !== 'dd-test-eval') return;
+        let ok = true, result = null, error = null;
+        try { result = (0, eval)(ev.data.code); } catch (e) { ok = false; error = String(e); }
+        parent.postMessage({ type: 'dd-test-res', id: ev.data.id, ok, result, error }, '*');
+      });
+    `
+    const snap = makeSnapshot({
+      mode: 'live',
+      settings: { ...makeSnapshot().settings, demoMode: false, checkForUpdates: true },
+      updateAvailable: {
+        version: '0.3.2',
+        tag: 'v0.3.2',
+        url: 'https://evil.example.invalid/should-not-be-used'
+      }
+    })
+    const safeScript = (s: string) => s.replace(/<\/script/gi, '<\\/script')
+    const srcdoc = htmlRaw
+      .replace(/<link[^>]*styles\.css[^>]*>/i, () => `<style>${cssRaw}</style>`)
+      .replace(/<script[^>]*app\.js[^>]*><\/script>/i, () =>
+        `<script>${safeScript(makeInjection(snap, 'window.__openedUrls = []; window.orca.shell.openExternal = async (u) => { window.__openedUrls.push(u); return { opened: true }; };'))}</script>` +
+        `<script>${safeScript(bridgeJs)}</script>` +
+        `<script>${safeScript(jsRaw)}</script>`
+      )
+    const hostHtml = `<!doctype html><html><body style="margin:0"><iframe id="f" sandbox="allow-scripts" style="width:1000px;height:800px;border:0"></iframe><script>
+      const f = document.getElementById('f');
+      window.__results = {};
+      window.__seq = 0;
+      window.addEventListener('message', (ev) => {
+        if (ev.data && ev.data.type === 'dd-test-res') window.__results[ev.data.id] = ev.data;
+      });
+      window.__sendEval = (code) => {
+        const id = ++window.__seq;
+        f.contentWindow.postMessage({ type: 'dd-test-eval', id, code }, '*');
+        return id;
+      };
+      f.srcdoc = ${safeScript(JSON.stringify(srcdoc))};
+    </script></body></html>`
+
+    const res = await fetch(`http://127.0.0.1:${debugPort}/json/new?about:blank`, { method: 'PUT' })
+    const info = (await res.json()) as { id: string; webSocketDebuggerUrl: string }
+    const cdp = new CdpClient(info.webSocketDebuggerUrl)
+    await cdp.connect()
+    await cdp.send('Page.enable')
+    await cdp.send('Runtime.enable')
+    await cdp.send('Page.navigate', { url: 'about:blank' })
+    const ft = (await cdp.send('Page.getFrameTree')) as { frameTree: { frame: { id: string } } }
+    await cdp.send('Page.setDocumentContent', { frameId: ft.frameTree.frame.id, html: hostHtml })
+
+    const evalInFrame = async <T = unknown>(code: string): Promise<T> => {
+      const id = await cdp.evaluate<number>(`window.__sendEval(${JSON.stringify(code)})`)
+      const deadline = Date.now() + 4000
+      while (Date.now() < deadline) {
+        const r = await cdp.evaluate<{ ok: boolean; result: T; error: string | null } | null>(`window.__results[${id}] || null`)
+        if (r) {
+          if (!r.ok) throw new Error(r.error || 'frame eval failed')
+          return r.result
+        }
+        await sleep(20)
+      }
+      throw new Error('frame eval timeout: ' + code.slice(0, 80))
+    }
+    const waitFrame = async (expr: string) => {
+      const deadline = Date.now() + 4000
+      while (Date.now() < deadline) {
+        if (await evalInFrame<boolean>(`Boolean(${expr})`)) return
+        await sleep(25)
+      }
+      throw new Error('frame waitFor timeout: ' + expr)
+    }
+
+    try {
+      await waitFrame('document.querySelector(\'[data-action="open-settings"]\')')
+      const headerState = await evalInFrame<{ aria: string | null; hasDot: boolean; overflow: boolean }>(`(() => {
+        const btn = document.querySelector('[data-action="open-settings"]');
+        return {
+          aria: btn.getAttribute('aria-label'),
+          hasDot: Boolean(btn.querySelector('[data-update-dot="true"]')),
+          overflow: document.documentElement.scrollWidth > window.innerWidth + 1
+        };
+      })()`)
+      assert.equal(headerState.hasDot, true)
+      assert.equal(headerState.aria, 'Settings (update available: v0.3.2)')
+      assert.equal(headerState.overflow, false)
+
+      await evalInFrame('document.querySelector(\'[data-action="open-settings"]\').click()')
+      await waitFrame('document.querySelector(\'[data-update-mark="true"]\')')
+
+      for (const width of [1000, 340]) {
+        await cdp.evaluate(`document.getElementById('f').style.width = '${width}px'`)
+        await sleep(80)
+        const check = await evalInFrame<{
+          mark: string
+          notice: string
+          linkUrl: string | null
+          overflow: boolean
+          drawerOverflow: boolean
+          hasCheckbox: boolean
+        }>(`(() => {
+          const mark = document.querySelector('[data-update-mark="true"]').textContent.trim();
+          const notice = document.querySelector('[data-update-notice="true"]').textContent;
+          const btn = document.querySelector('[data-update-notice="true"] [data-action="open-external"]');
+          const drawer = document.querySelector('.drawer');
+          return {
+            mark,
+            notice,
+            linkUrl: btn ? btn.getAttribute('data-url') : null,
+            overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+            drawerOverflow: drawer ? drawer.scrollWidth > drawer.clientWidth + 1 : false,
+            hasCheckbox: Boolean(document.querySelector('input[data-setting="checkForUpdates"]'))
+          };
+        })()`)
+        assert.equal(check.mark, 'Update available: v0.3.2')
+        assert.ok(check.notice.includes('Orca installs updates from its catalog. To update now: Orca Settings > Plugins > Delivery Desk > Check for update. A new version can take a while to appear there.'))
+        assert.equal(check.linkUrl, 'https://github.com/oddieradhie/orca-delivery-desk/releases/tag/v0.3.2')
+        assert.equal(check.overflow, false, `horizontal overflow at ${width}px`)
+        assert.equal(check.drawerOverflow, false, `drawer overflow at ${width}px`)
+        assert.equal(check.hasCheckbox, true)
+      }
+
+      // Clicking "What's new" opens the version-built release URL through openExternal.
+      await evalInFrame('document.querySelector(\'[data-update-notice="true"] [data-action="open-external"]\').click()')
+      await waitFrame('window.__openedUrls.length === 1')
+      const opened = await evalInFrame<string[]>('window.__openedUrls')
+      assert.deepEqual(opened, ['https://github.com/oddieradhie/orca-delivery-desk/releases/tag/v0.3.2'])
+    } finally {
+      cdp.close()
+      await fetch(`http://127.0.0.1:${debugPort}/json/close/${info.id}`).catch(() => undefined)
+    }
+  })
 })

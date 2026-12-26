@@ -135,6 +135,41 @@ html.light #app .mono { color: #47506b; }
   color: var(--mut);
   flex: none;
 }
+.icon-settings { position: relative; }
+.settings-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--hi);
+  box-shadow: 0 0 0 1.5px var(--bar-bg);
+  pointer-events: none;
+}
+.settings-head-row { flex-wrap: wrap; gap: 6px 8px; }
+.settings-ver-wrap { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; min-width: 0; }
+.update-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  color: var(--hi);
+  border: 1px solid var(--active-line);
+  background: var(--active-bg);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.update-box {
+  border-color: var(--active-line);
+  background: var(--active-bg);
+  color: var(--txt);
+  overflow-wrap: anywhere;
+}
+.update-box .textbtn { color: var(--hi); }
 .icon:hover, .subtle:hover { background: var(--soft); color: #ffffff; }
 html.light #app .icon:hover { color: #111424; }
 

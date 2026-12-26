@@ -679,7 +679,7 @@ describe('worker integration', () => {
   })
 
   test('token-to-base-URL binding blocks sending old tokens after URL change across restart, supports Save token before Save settings, and migrates legacy tokens', async () => {
-    const first = await mountTestWorker(workerModule, { secretProtection: 'os-keyring' })
+    const first = await mountTestWorker(workerModule, { secretProtection: 'os-keyring', settings: { checkForUpdates: false } })
     await first.request<SettingsUpdateResult>('delivery.updateSettings', {
       jenkinsEnabled: true,
       jenkinsUrl: 'https://jenkins-a.example.invalid',
@@ -768,6 +768,7 @@ describe('worker integration', () => {
       const legacy = await mountTestWorker(workerModule, {
         secretProtection: 'os-keyring',
         settings: {
+          checkForUpdates: false,
           kerjanEnabled: true,
           kerjanUrl: 'https://kerjan-old.example.invalid/mcp'
         },
@@ -945,7 +946,7 @@ describe('worker integration', () => {
   })
 
   test('delivery.saveSecret rejects non-Atlassian Jira HTTPS draft targetUrl without mutating existing token or binding', async () => {
-    const worker = await mountTestWorker(workerModule, { secretProtection: 'os-keyring' })
+    const worker = await mountTestWorker(workerModule, { secretProtection: 'os-keyring', settings: { checkForUpdates: false } })
     const origFetch = globalThis.fetch
     let outbound = 0
     globalThis.fetch = (async () => {
@@ -1142,6 +1143,7 @@ describe('worker integration', () => {
     const worker = await mountTestWorker(workerModule, {
       secretProtection: 'os-keyring',
       settings: {
+        checkForUpdates: false,
         pollIntervalSec: 30,
         kerjanEnabled: true,
         kerjanUrl: 'https://kerjan.example.invalid/mcp',
@@ -1728,6 +1730,7 @@ describe('worker integration', () => {
       secretProtection: 'os-keyring',
       settings: {
         pollIntervalSec: 30,
+        checkForUpdates: false,
         kerjanEnabled: true,
         kerjanUrl: 'https://kerjan.example.invalid/mcp',
         gitlabEnabled: true,
@@ -4790,6 +4793,7 @@ describe('worker integration', () => {
       secretProtection: 'os-keyring',
       settings: {
         ...DEFAULT_SETTINGS,
+        checkForUpdates: false,
         allowTicketWrites: false,
         kerjanEnabled: true,
         kerjanUrl: 'https://kerjan.example.invalid/mcp',
@@ -6711,6 +6715,138 @@ describe('worker integration', () => {
       assert.notEqual(snap3.providers.jira.state, 'ok')
       assert.match(snap3.providers.jira.lastError ?? '', /authentication/i)
       assert.deepEqual(snap3.tickets.filter((t) => t.provider === 'jira').map((t) => t.key), ['JIRA:REV-1'])
+    } finally {
+      await h.deactivate()
+      globalThis.fetch = origFetch
+    }
+  })
+
+  test('update check runs at most every 24h without GitHub token, stays silent on failure, stores only lastCheckAt/latestVersion, and skips when off or in Demo mode', async () => {
+    const origFetch = globalThis.fetch
+    let calls = 0
+    let seenAuth: string | null = 'UNSET'
+    let seenUa: string | null = null
+    let mode: 'newer' | 'same' | 'older' | 'fail' = 'newer'
+    const ghToken = 'ghp_synthUpdateCheckToken0123456789'
+
+    globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url === 'https://api.github.com/repos/oddieradhie/orca-delivery-desk/releases/latest') {
+        calls++
+        const h = new Headers(init?.headers)
+        seenAuth = h.get('authorization')
+        seenUa = h.get('user-agent')
+        if (mode === 'fail') return new Response('rate limit', { status: 429 })
+        const tag = mode === 'newer' ? 'v0.3.2' : mode === 'same' ? 'v0.3.1' : 'v0.3.0'
+        return new Response(
+          JSON.stringify({
+            tag_name: tag,
+            draft: false,
+            prerelease: false,
+            html_url: 'https://evil.example.invalid/not-used',
+            body: 'ignored'
+          }),
+          { status: 200 }
+        )
+      }
+      return new Response('{}', { status: 404 })
+    }
+
+    const waitFor = async (pred: () => boolean) => {
+      const deadline = Date.now() + 2000
+      while (Date.now() < deadline) {
+        if (pred()) return
+        await new Promise((r) => setTimeout(r, 15))
+      }
+      throw new Error('timed out waiting for update check condition')
+    }
+
+    // 1. Live mode with saved GitHub token: makes one unauthenticated request, sets mark silently.
+    let h = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: { ...DEFAULT_SETTINGS, demoMode: false, checkForUpdates: true, githubEnabled: false },
+      secrets: { 'github.token': ghToken }
+    })
+    try {
+      await waitFor(() => calls === 1)
+      await new Promise((r) => setTimeout(r, 25))
+      assert.equal(seenAuth, null)
+      assert.equal(seenUa, 'delivery-desk')
+      const snap = await h.request<AppSnapshot>('delivery.getState')
+      assert.deepEqual(snap.updateAvailable, {
+        version: '0.3.2',
+        tag: 'v0.3.2',
+        url: 'https://github.com/oddieradhie/orca-delivery-desk/releases/tag/v0.3.2'
+      })
+      assert.equal(snap.unreadCount, 0)
+      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 0)
+      const stored = h.data().storage['deliveryDesk.updateCheck.v1'] as Record<string, unknown>
+      assert.deepEqual(Object.keys(stored).sort(), ['lastCheckAt', 'latestVersion'])
+      assert.equal(stored.latestVersion, '0.3.2')
+      assert.equal(typeof stored.lastCheckAt, 'number')
+      assert.equal(JSON.stringify(stored).includes(ghToken), false)
+
+      // 2. Restart within 24 hours: NO extra request; mark persists.
+      const savedRecent = JSON.parse(JSON.stringify(h.data()))
+      await h.deactivate()
+      h = await mountTestWorker(workerModule, savedRecent)
+      await new Promise((r) => setTimeout(r, 50))
+      assert.equal(calls, 1)
+      assert.equal((await h.request<AppSnapshot>('delivery.getState')).updateAvailable?.tag, 'v0.3.2')
+
+      // 3. Restart after 24 hours with HTTP 429 failure: silent, keeps last known v0.3.2, updates lastCheckAt.
+      const savedStaleFail = JSON.parse(JSON.stringify(h.data()))
+      const oldTs = Date.now() - 25 * 60 * 60 * 1000
+      savedStaleFail.storage['deliveryDesk.updateCheck.v1'].lastCheckAt = oldTs
+      mode = 'fail'
+      await h.deactivate()
+      h = await mountTestWorker(workerModule, savedStaleFail)
+      await waitFor(() => calls === 2)
+      await new Promise((r) => setTimeout(r, 25))
+      const afterFail = await h.request<AppSnapshot>('delivery.getState')
+      assert.equal(afterFail.updateAvailable?.tag, 'v0.3.2')
+      assert.equal(afterFail.providers.github.state, 'disabled')
+      assert.ok((h.data().storage['deliveryDesk.updateCheck.v1'] as { lastCheckAt: number }).lastCheckAt > oldTs)
+
+      // 4. Restart after 24 hours returning same version (v0.3.1): mark clears.
+      const savedStaleSame = JSON.parse(JSON.stringify(h.data()))
+      savedStaleSame.storage['deliveryDesk.updateCheck.v1'].lastCheckAt = oldTs
+      mode = 'same'
+      await h.deactivate()
+      h = await mountTestWorker(workerModule, savedStaleSame)
+      await waitFor(() => calls === 3)
+      await new Promise((r) => setTimeout(r, 25))
+      assert.equal((await h.request<AppSnapshot>('delivery.getState')).updateAvailable, undefined)
+
+      // 5. Restart after 24 hours returning older version (v0.3.0): mark stays absent.
+      const savedStaleOld = JSON.parse(JSON.stringify(h.data()))
+      savedStaleOld.storage['deliveryDesk.updateCheck.v1'].lastCheckAt = oldTs
+      mode = 'older'
+      await h.deactivate()
+      h = await mountTestWorker(workerModule, savedStaleOld)
+      await waitFor(() => calls === 4)
+      await new Promise((r) => setTimeout(r, 25))
+      assert.equal((await h.request<AppSnapshot>('delivery.getState')).updateAvailable, undefined)
+
+      // 6. Setting off: no request and no mark even with stored newer version.
+      const savedOff = JSON.parse(JSON.stringify(h.data()))
+      savedOff.settings = { ...savedOff.settings, checkForUpdates: false }
+      savedOff.storage['deliveryDesk.updateCheck.v1'] = { lastCheckAt: oldTs, latestVersion: '0.3.2' }
+      await h.deactivate()
+      h = await mountTestWorker(workerModule, savedOff)
+      await new Promise((r) => setTimeout(r, 50))
+      assert.equal(calls, 4)
+      assert.equal((await h.request<AppSnapshot>('delivery.getState')).updateAvailable, undefined)
+
+      // 7. Demo mode: no request and no mark even with checkForUpdates on and stored newer version.
+      const savedDemo = JSON.parse(JSON.stringify(h.data()))
+      savedDemo.settings = { ...savedDemo.settings, demoMode: true, checkForUpdates: true }
+      savedDemo.storage['deliveryDesk.updateCheck.v1'] = { lastCheckAt: oldTs, latestVersion: '0.3.2' }
+      await h.deactivate()
+      h = await mountTestWorker(workerModule, savedDemo)
+      await new Promise((r) => setTimeout(r, 50))
+      assert.equal(calls, 4)
+      assert.equal((await h.request<AppSnapshot>('delivery.getState')).updateAvailable, undefined)
     } finally {
       await h.deactivate()
       globalThis.fetch = origFetch

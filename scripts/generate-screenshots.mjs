@@ -435,11 +435,11 @@ function showcaseHtml(mode) {
           <h1>Six sources, each with its own check</h1>
         </div>
         <div class="stage" style="gap:36px;">
-          <div class="frame" style="width:454px;height:668px;">
-            <iframe id="p1" src="/index.html" style="width:600px;height:883px;transform:scale(0.757);"></iframe>
+          <div class="frame" style="width:488px;height:668px;">
+            <iframe id="p1" src="/index.html" style="width:600px;height:820px;transform:scale(0.814);"></iframe>
           </div>
-          <div class="frame" style="width:454px;height:668px;">
-            <iframe id="p2" src="/index.html" style="width:600px;height:883px;transform:scale(0.757);"></iframe>
+          <div class="frame" style="width:488px;height:668px;">
+            <iframe id="p2" src="/index.html" style="width:600px;height:820px;transform:scale(0.814);"></iframe>
           </div>
         </div>
       </div>
@@ -809,9 +809,15 @@ async function main() {
     }
   ]
 
+  const onlyFilter = (process.env.ONLY_SHOTS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+  const selectedShots = onlyFilter.length > 0 ? shots.filter((s) => onlyFilter.includes(s.name)) : shots
+
   let totalBytes = 0
   try {
-    for (const shot of shots) {
+    for (const shot of selectedShots) {
       if (shot.beforeNavigate) await shot.beforeNavigate()
       await cdp.send('Emulation.setDeviceMetricsOverride', {
         width: shot.width,

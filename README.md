@@ -323,7 +323,8 @@ The plugin calls the Orca CLI with `execFile`, without a shell. Arguments are se
 - **Non-secret settings** (interval, URLs, scopes, demo mode, and other options) are stored through `settings:own`.
 - **State** (activity, ticket links, read status, and deduplication IDs) is stored through `storage:own` in two separate spaces, `live` and `demo`. Size is limited: panel messages are capped at about 256 KiB and panel results at 1 MiB.
 - **Redaction**: tokens, Authorization headers, credentials in URLs, and private keys are removed before data is shown or stored. Error messages are also limited and redacted.
-- The plugin does not send data to any service other than the sources you configure and the local Orca CLI.
+- **Update check**: when **Check for new versions** is enabled (default on, disabled in Demo mode), the worker sends one unauthenticated `GET https://api.github.com/repos/oddieradhie/orca-delivery-desk/releases/latest` request after startup and then at most once every 24 hours across restarts. No token (not even a saved GitHub token), user data, or project data is sent — only `Accept: application/vnd.github+json` and a generic `User-Agent: delivery-desk` header. Only the last check timestamp and found version are stored (`deliveryDesk.updateCheck.v1`). Delivery Desk never downloads or installs updates; Orca handles installation. Turn it off in **Settings** → **Mode & safety options** → **Check for new versions**.
+- Other than that optional update check, the plugin does not send data to any service other than the sources you configure and the local Orca CLI.
 
 ## Troubleshooting
 
@@ -338,6 +339,8 @@ The plugin calls the Orca CLI with `execFile`, without a shell. Arguments are se
 | Link shows "target not confirmed" | The Orca receipt does not include a matching chat ID | Check the target chat in Orca. The plugin does not treat it as sent. |
 
 ## Updating
+
+Orca installs plugin updates from its catalog automatically by default, or you can check manually via **Orca Settings** → **Plugins** → **Delivery Desk** → **Check for update**. When a newer plain `vX.Y.Z` release is found on GitHub, Delivery Desk shows a quiet **Update available** mark in Settings (with a **What's new** link built strictly from that version) and a small dot on the Settings header button, with no notifications or pop-ups.
 
 ```bash
 orca plugin list --json            # see the installed ID and version

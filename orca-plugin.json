@@ -157,6 +157,13 @@
         "default": false
       },
       {
+        "key": "checkForUpdates",
+        "title": "Check for new versions",
+        "description": "Check the latest public GitHub release at most once every 24 hours without sending tokens or user data. Never downloads or installs updates. Disabled in Demo mode.",
+        "type": "boolean",
+        "default": true
+      },
+      {
         "key": "kerjanEnabled",
         "title": "Enable Kerjan MCP",
         "description": "Enable read-only polling of the Kerjan MCP endpoint (whoami, list_tickets, and get_ticket).",

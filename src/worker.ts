@@ -40,6 +40,16 @@ import { OrcaBridge } from './core/orcaBridge'
 import { PollingCoordinator, type ProviderRunner } from './core/poller'
 import { sanitizeErrorMessage, validateServiceUrl } from './core/security'
 import {
+  UPDATE_CHECK_INTERVAL_MS,
+  UPDATE_CHECK_STORAGE_KEY,
+  buildUpdateAvailable,
+  checkLatestRelease,
+  createEmptyUpdateCheck,
+  normalizeStoredUpdateCheck,
+  shouldRunUpdateCheck,
+  type StoredUpdateCheck
+} from './core/updateCheck'
+import {
   DEMO_STORAGE_KEY,
   LIVE_STORAGE_KEY,
   boundBotChatsForResult,
@@ -104,6 +114,7 @@ function coerceSettings(raw: Record<string, unknown> | null | undefined): Delive
     desktopNotifications: Boolean(s.desktopNotifications),
     fetchBuildLogs: Boolean(s.fetchBuildLogs),
     allowTicketWrites: Boolean(s.allowTicketWrites),
+    checkForUpdates: s.checkForUpdates === undefined ? DEFAULT_SETTINGS.checkForUpdates : Boolean(s.checkForUpdates),
     kerjanEnabled: Boolean(s.kerjanEnabled),
     kerjanUrl: typeof s.kerjanUrl === 'string' ? s.kerjanUrl.trim() : DEFAULT_SETTINGS.kerjanUrl,
     kerjanProject: typeof s.kerjanProject === 'string' ? s.kerjanProject.trim() : DEFAULT_SETTINGS.kerjanProject,
@@ -188,6 +199,10 @@ export default function activate(orca: OrcaWorkerApi): void {
   let settings: DeliverySettings = { ...DEFAULT_SETTINGS }
   let liveState: PersistedModeState = createEmptyModeState()
   let demoState: PersistedModeState = createEmptyModeState()
+  let updateCheck: StoredUpdateCheck = createEmptyUpdateCheck()
+  let updateCheckTimer: ReturnType<typeof setTimeout> | null = null
+  let updateCheckInFlight = false
+  let updateCheckAbort: AbortController | null = null
   let nextPollAt: number | null = null
   let recentNotifications: ActivityEvent[] = []
   let secretProtection: 'os-keyring' | 'unavailable' = 'unavailable'
@@ -373,6 +388,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     const mode = settings.demoMode ? 'demo' : 'live'
     const state = currentModeState()
     const unreadCount = state.events.filter((e) => e.unread).length
+    const updateAvailable =
+      settings.checkForUpdates && !settings.demoMode
+        ? buildUpdateAvailable(updateCheck, APP_VERSION)
+        : null
     return boundSnapshotForResult({
       version: APP_VERSION,
       versionLabel: APP_VERSION_LABEL,
@@ -390,7 +409,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       links: state.links,
       providers: state.providerHealth,
       secretStatus: currentSecretStatus(),
-      recentNotifications: recentNotifications.slice(0, 5)
+      recentNotifications: recentNotifications.slice(0, 5),
+      ...(updateAvailable ? { updateAvailable } : {})
     })
   }
 
@@ -644,6 +664,89 @@ export default function activate(orca: OrcaWorkerApi): void {
         isConfigured: (s, hasSecret) => validateGitHubConfig(s, hasSecret),
         fetch: () => fetchGitHub({ settings, token: secretCache.github, cache: githubCache })
       }
+    }
+  }
+
+  const clearUpdateCheckTimer = () => {
+    if (updateCheckTimer) {
+      clearTimeout(updateCheckTimer)
+      updateCheckTimer = null
+    }
+  }
+
+  const scheduleNextUpdateCheck = () => {
+    clearUpdateCheckTimer()
+    if (disposed || !settings.checkForUpdates || settings.demoMode) return
+    const waitMs =
+      updateCheck.lastCheckAt === null
+        ? 0
+        : Math.max(0, Math.min(UPDATE_CHECK_INTERVAL_MS, updateCheck.lastCheckAt + UPDATE_CHECK_INTERVAL_MS - Date.now()))
+    if (waitMs === 0) return
+    updateCheckTimer = setTimeout(() => {
+      updateCheckTimer = null
+      void runUpdateCheckIfDue()
+    }, waitMs)
+    if (typeof updateCheckTimer === 'object' && updateCheckTimer && 'unref' in updateCheckTimer) {
+      updateCheckTimer.unref()
+    }
+  }
+
+  const runUpdateCheckIfDue = async (): Promise<void> => {
+    if (disposed || updateCheckInFlight || !settings.checkForUpdates || settings.demoMode) return
+    const now = Date.now()
+    if (!shouldRunUpdateCheck(updateCheck, now)) {
+      scheduleNextUpdateCheck()
+      return
+    }
+    updateCheckInFlight = true
+    const controller = new AbortController()
+    updateCheckAbort = controller
+    const prevAvailable = buildUpdateAvailable(updateCheck, APP_VERSION)
+    try {
+      const res = await checkLatestRelease({ signal: controller.signal })
+      if (disposed || controller.signal.aborted || !settings.checkForUpdates || settings.demoMode) return
+      const nextStored: StoredUpdateCheck = {
+        lastCheckAt: now,
+        latestVersion: res.ok ? res.latestVersion : updateCheck.latestVersion
+      }
+      updateCheck = nextStored
+      try {
+        await orca.storage.set(
+          UPDATE_CHECK_STORAGE_KEY,
+          toJsonSafe(nextStored) as unknown as Parameters<typeof orca.storage.set>[1]
+        )
+      } catch {
+        // Silent: never affect polling or source health
+      }
+      if (disposed || !settings.checkForUpdates || settings.demoMode) return
+      const nextAvailable = buildUpdateAvailable(updateCheck, APP_VERSION)
+      if ((prevAvailable?.version ?? null) !== (nextAvailable?.version ?? null)) {
+        try {
+          await broadcastState()
+        } catch {
+          // Silent
+        }
+      }
+    } catch {
+      // Silent
+    } finally {
+      if (updateCheckAbort === controller) updateCheckAbort = null
+      updateCheckInFlight = false
+      if (!disposed) scheduleNextUpdateCheck()
+    }
+  }
+
+  const syncUpdateCheckPolicy = () => {
+    if (!settings.checkForUpdates || settings.demoMode) {
+      clearUpdateCheckTimer()
+      updateCheckAbort?.abort()
+      updateCheckAbort = null
+      return
+    }
+    if (shouldRunUpdateCheck(updateCheck)) {
+      void runUpdateCheckIfDue()
+    } else {
+      scheduleNextUpdateCheck()
     }
   }
 
@@ -1122,10 +1225,18 @@ export default function activate(orca: OrcaWorkerApi): void {
       await persistModeState('live')
     }
 
+    try {
+      updateCheck = normalizeStoredUpdateCheck(await orca.storage.get(UPDATE_CHECK_STORAGE_KEY))
+    } catch {
+      updateCheck = createEmptyUpdateCheck()
+    }
+
     syncProviderHealth()
 
     scheduleNextPoll()
     await broadcastState()
+    // Fire-and-forget update check: never delays startup or polling.
+    syncUpdateCheckPolicy()
   }
 
   const initPromise = loadAll()
@@ -1540,6 +1651,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (settings.demoMode) await persistModeState('demo')
       scheduleNextPoll()
       await broadcastState()
+      syncUpdateCheckPolicy()
 
       await checkPendingExternalChange(next)
 
@@ -2116,6 +2228,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     syncProviderHealth()
     scheduleNextPoll()
     await broadcastState()
+    syncUpdateCheckPolicy()
   }
 
   orca.settings.onDidChange(() => {
@@ -2143,6 +2256,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     queuedFullPoll = null
     modeEpoch += 1
     clearTimer()
+    clearUpdateCheckTimer()
+    updateCheckAbort?.abort()
+    updateCheckAbort = null
     activeDeactivate = null
   }
 }
