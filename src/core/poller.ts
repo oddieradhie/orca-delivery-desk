@@ -14,6 +14,7 @@ import {
   MAX_BASELINE_SCOPES,
   MAX_SEEN_PER_PROVIDER,
   MAX_SEEN_UP_TO_PER_PROVIDER,
+  capBaselineScopes,
   isBeforeSeenUpTo,
   seenBucketKey,
   type PersistedModeState
@@ -277,13 +278,12 @@ export class PollingCoordinator {
           if (Array.isArray(result.completedScopes)) {
             const nextScopes = new Set(state.baselineScopes ?? [])
             if (p === 'kerjan') {
-              const activeTicketKeys = new Set(result.tickets.map((t) => t.key.toUpperCase()))
+              // Do NOT prune kerjan:detail:<KEY> by list membership: an older Done ticket that temporarily
+              // drops out of the top-20 window must not lose its detail baseline and silence future peer comments.
+              // capBaselineScopes drops oldest kerjan:detail:* entries first while keeping all other scopes intact.
               for (const s of Array.from(nextScopes)) {
                 if (s.startsWith('kerjan:assignee:')) {
                   nextScopes.delete(s)
-                } else if (s.startsWith('kerjan:detail:')) {
-                  const key = s.slice('kerjan:detail:'.length).toUpperCase()
-                  if (!activeTicketKeys.has(key)) nextScopes.delete(s)
                 }
               }
             }
@@ -298,7 +298,7 @@ export class PollingCoordinator {
               }
             }
             for (const s of result.completedScopes) nextScopes.add(s)
-            state.baselineScopes = Array.from(nextScopes).slice(-MAX_BASELINE_SCOPES)
+            state.baselineScopes = capBaselineScopes(nextScopes, MAX_BASELINE_SCOPES)
           }
 
           health.state = 'ok'
@@ -425,6 +425,21 @@ export class PollingCoordinator {
         const uniqueBoundary = Array.from(new Set(boundaryEvents.map((ev) => ev.id))).sort(
           (a, b) => (tsById.get(a) ?? 0) - (tsById.get(b) ?? 0)
         )
+        // If boundary IDs alone exceed MAX_SEEN_PER_PROVIDER, advance seenUpTo just past the dropped
+        // boundary timestamp ONLY for those dropped tickets so they never re-notify on later polls/restarts.
+        if (uniqueBoundary.length > MAX_SEEN_PER_PROVIDER) {
+          const droppedIds = new Set(uniqueBoundary.slice(0, uniqueBoundary.length - MAX_SEEN_PER_PROVIDER))
+          const evById = new Map<string, ActivityEvent>()
+          for (const ev of boundaryEvents) evById.set(ev.id, ev)
+          for (const id of droppedIds) {
+            const ev = evById.get(id)
+            if (ev && Number.isFinite(ev.timestamp) && ev.timestamp > 0) {
+              const b = seenBucketKey(ev)
+              const prev = nextMap[b] ?? 0
+              if (ev.timestamp + 1 > prev) nextMap[b] = ev.timestamp + 1
+            }
+          }
+        }
         const boundarySet = new Set(uniqueBoundary)
         const nonBoundarySet = new Set<string>()
         const uniqueNonBoundary: string[] = []

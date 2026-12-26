@@ -30,6 +30,22 @@ const MAX_EVENTS = 200
 const MAX_TICKETS = 300
 const MAX_LINKS_PER_TICKET = 20
 
+export function capBaselineScopes(scopes: Iterable<string>, max = MAX_BASELINE_SCOPES): string[] {
+  const unique = Array.from(new Set(scopes))
+  if (unique.length <= max) return unique
+  const keptNonDetail: string[] = []
+  const detail: string[] = []
+  for (const s of unique) {
+    if (s.startsWith('kerjan:detail:')) detail.push(s)
+    else keptNonDetail.push(s)
+  }
+  if (keptNonDetail.length >= max) {
+    return keptNonDetail.slice(-max)
+  }
+  const detailBudget = max - keptNonDetail.length
+  return [...keptNonDetail, ...detail.slice(-detailBudget)]
+}
+
 export function seenBucketKey(ev: { ticketKey: string | null; repo?: string }): string {
   if (ev.ticketKey) return canonicalTicketKey(ev.ticketKey)
   if (ev.repo) return `repo:${ev.repo.toLowerCase()}`
@@ -310,7 +326,7 @@ export function normalizeLoadedState(raw: unknown): PersistedModeState {
     ? obj.baselineDone.filter((x): x is ProviderId => (PROVIDER_IDS as readonly string[]).includes(x))
     : []
   const baselineScopes = Array.isArray(obj.baselineScopes)
-    ? Array.from(new Set(obj.baselineScopes.filter((x): x is string => typeof x === 'string' && x.length > 0))).slice(-MAX_BASELINE_SCOPES)
+    ? capBaselineScopes(obj.baselineScopes.filter((x): x is string => typeof x === 'string' && x.length > 0))
     : undefined
 
   const rawLinks: Record<string, TicketOrcaLink[]> = {}
@@ -496,7 +512,7 @@ export function trimForPersistence(state: PersistedModeState, maxBytes = STORAGE
   }
   let followedKeys = Array.from(new Set(state.followedKeys.map((k) => canonicalTicketKey(clip(k, 80))))).slice(0, 200)
   let baselineScopes: string[] | undefined = Array.isArray(state.baselineScopes)
-    ? Array.from(new Set(state.baselineScopes.filter((x): x is string => typeof x === 'string' && x.length > 0))).slice(-MAX_BASELINE_SCOPES)
+    ? capBaselineScopes(state.baselineScopes.filter((x): x is string => typeof x === 'string' && x.length > 0))
     : undefined
   const providerHealth = providerRecord(
     (p): ProviderHealth => ({

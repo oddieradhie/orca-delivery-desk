@@ -5754,7 +5754,7 @@ describe('worker integration', () => {
       assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 2)
       assert.deepEqual(snap.events.filter((e) => e.unread).map((e) => e.id).sort(), ['jira:ticket:AB-9', 'linear:ticket:ENG-9'])
 
-      // 2b: kerjan:detail:<KEY> is pruned when a ticket disappears, and returning later stays silent.
+      // 2b: kerjan:detail:<KEY> is retained when a ticket temporarily drops out of the list so a returning peer comment still notifies.
       await h.request('delivery.pollProvider', { provider: 'kerjan' })
       let scopes = ((h.data().storage[LIVE_STORAGE_KEY] as { baselineScopes?: string[] }).baselineScopes) ?? []
       assert.ok(scopes.includes('kerjan:detail:KJ-1'))
@@ -5764,14 +5764,17 @@ describe('worker integration', () => {
       await h.request('delivery.pollProvider', { provider: 'kerjan' })
       scopes = ((h.data().storage[LIVE_STORAGE_KEY] as { baselineScopes?: string[] }).baselineScopes) ?? []
       assert.ok(scopes.includes('kerjan:detail:KJ-1'))
-      assert.equal(scopes.includes('kerjan:detail:KJ-2'), false)
+      assert.equal(scopes.includes('kerjan:detail:KJ-2'), true)
 
-      // Returning ticket with an extra old comment stays silent because firstDetailRead resets.
+      // Returning ticket notifies ONLY for the new peer comment (no burst from old comments).
       kerjanTickets.push(removed)
-      kerjanComments['KJ-2'].push({ id: 202, author_id: 10, body: 'Returned old comment', created_at: ago(2) })
+      kerjanComments['KJ-2'].push({ id: 202, author_id: 10, body: 'New peer comment after return', created_at: ago(0) })
       const notifBefore = h.posts.filter((p) => p.event === 'delivery.notify').length
       await h.request('delivery.pollProvider', { provider: 'kerjan' })
-      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, notifBefore)
+      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, notifBefore + 1)
+      const retSnap = await h.request<AppSnapshot>('delivery.getState')
+      assert.equal(retSnap.events.find((e) => e.id === 'kerjan:comment:KJ-2:201')?.unread, false)
+      assert.equal(retSnap.events.find((e) => e.id === 'kerjan:comment:KJ-2:202')?.unread, true)
 
       // Offline comment during a fresh v0.2.4 upgrade stays unread while old ticket IDs stay silent.
       await h.deactivate()
@@ -6497,6 +6500,135 @@ describe('worker integration', () => {
       assert.equal(afterCommentOnly.events.find((e) => e.id === `linear:status:LST-1:${Date.parse(iso(t3))}`), undefined)
       assert.equal(afterCommentOnly.events.find((e) => e.id === 'jira:comment:ST-1:jc2')?.unread, true)
       assert.equal(afterCommentOnly.events.find((e) => e.id === 'linear:comment:lc2')?.unread, true)
+    } finally {
+      await h.deactivate()
+      globalThis.fetch = origFetch
+    }
+  })
+
+  test('Done Kerjan ticket returning after leaving top-20 notifies peer comment across restart (no old burst), capBaselineScopes drops oldest kerjan:detail first, and >500 same-second boundary events do not re-notify', async () => {
+    const origFetch = globalThis.fetch
+    const D = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString()
+    let seq = 100
+    const db: Record<string, { t: Record<string, unknown>; c: Array<Record<string, unknown>>; h: Array<Record<string, unknown>> }> = {}
+    const makeDone = (key: string, updDays: number) => ({
+      t: { id: ++seq, key, kind: 'task', title: `Done ${key}`, description: 'd', status: 'done', sprint_id: 5, story_key: 'AB-9', assignee_id: 35, estimate: 1, canceled_at: null, created_by: 10, created_at: D(45), done_at: D(40), updated_at: D(updDays) },
+      c: [{ id: ++seq, author_id: 10, body: `old comment ${key}`, created_at: D(30) }],
+      h: [{ id: ++seq, ticket_key: key, actor_id: 10, field: 'status', old_value: 'in_progress', new_value: 'done', created_at: D(40) }]
+    })
+    for (let i = 1; i <= 20; i++) db[`DD-${i}`] = makeDone(`DD-${i}`, 10 + i)
+    db['AB-1'] = {
+      t: { id: 1, key: 'AB-1', kind: 'task', title: 'Open one', description: 'd', status: 'todo', sprint_id: 5, story_key: 'AB-9', assignee_id: 35, estimate: 0, canceled_at: null, created_by: 10, created_at: D(1), updated_at: D(1) },
+      c: [],
+      h: []
+    }
+
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const b = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string; params?: { name?: string; arguments?: { key?: string; assignee_id?: number; kind?: string } } }
+      const rpc = (r: unknown) => new Response(JSON.stringify({ jsonrpc: '2.0', id: b.id, result: r }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      if (b.method === 'initialize') return rpc({ protocolVersion: '2025-03-26' })
+      if (b.method !== 'tools/call') return new Response(null, { status: 202 })
+      const { name, arguments: a = {} } = b.params ?? {}
+      const ok = (x: unknown) => rpc({ content: [{ type: 'text', text: JSON.stringify(x) }] })
+      if (name === 'whoami') return ok({ id: 35, name: 'Me', email: 'x@y.invalid' })
+      if (name === 'list_members') return ok([{ id: 35, name: 'Me' }, { id: 10, name: 'Sari' }])
+      if (name === 'list_sprints') return ok([{ id: 5, name: 'S5', state: 'active' }])
+      if (name === 'list_tickets') {
+        const rows = Object.values(db).map((x) => x.t).filter((t) => (!a.assignee_id || t.assignee_id === a.assignee_id) && (!a.kind || t.kind === a.kind))
+        rows.sort((x, y) => String(y.updated_at).localeCompare(String(x.updated_at)))
+        return ok(rows)
+      }
+      if (name === 'get_ticket') {
+        const d = db[String(a.key)]
+        return d ? ok({ ticket: d.t, story: null, comments: d.c, history: d.h }) : rpc({ isError: true, content: [{ type: 'text', text: 'not found' }] })
+      }
+      return ok({})
+    }) as typeof fetch
+
+    let h = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: { ...DEFAULT_SETTINGS, demoMode: false, kerjanEnabled: true, kerjanUrl: 'https://k.example.invalid/mcp' },
+      secrets: { 'kerjan.token': 'kj-rel' }
+    })
+    try {
+      // Poll 1: baseline 20 older done + 1 open.
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      assert.equal((await h.request<AppSnapshot>('delivery.getState')).unreadCount, 0)
+
+      // Poll 2: DD-0 pushes DD-20 out of top-20 -> DD-20's kerjan:detail scope stays present.
+      db['DD-0'] = makeDone('DD-0', 2)
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      assert.ok(JSON.stringify(h.data()).includes('"kerjan:detail:DD-20"'))
+
+      // Restart between poll 2 and poll 3, then Sari comments on DD-20 -> +1 unread, +1 notif, old comment stays read.
+      const savedMid = JSON.parse(JSON.stringify(h.data()))
+      await h.deactivate()
+      h = await mountTestWorker(workerModule, savedMid)
+      const freshCommentId = ++seq
+      db['DD-20'].c.push({ id: freshCommentId, author_id: 10, body: 'PEER COMMENT on DD-20', created_at: new Date().toISOString() })
+      db['DD-20'].t.updated_at = new Date().toISOString()
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      const snap3 = await h.request<AppSnapshot>('delivery.getState')
+      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 1)
+      assert.deepEqual(snap3.events.filter((e) => e.ticketKey === 'DD-20' && e.unread).map((e) => e.id), [`kerjan:comment:DD-20:${freshCommentId}`])
+
+      // capBaselineScopes keeps all non-detail scopes and drops oldest kerjan:detail:* entries first.
+      const overloaded = createEmptyModeState()
+      overloaded.baselineScopes = [
+        'kerjan:v030:real-shapes',
+        'jira:v030:ticket-ids',
+        'linear:v030:ticket-ids',
+        'github:org/repo:issues',
+        'gitlab:team/app:mr',
+        ...Array.from({ length: MAX_BASELINE_SCOPES + 10 }, (_, i) => `kerjan:detail:OLD-${i}`)
+      ]
+      const normalized = normalizeLoadedState(overloaded)
+      assert.equal(normalized.baselineScopes!.length, MAX_BASELINE_SCOPES)
+      for (const keep of ['kerjan:v030:real-shapes', 'jira:v030:ticket-ids', 'linear:v030:ticket-ids', 'github:org/repo:issues', 'gitlab:team/app:mr']) {
+        assert.ok(normalized.baselineScopes!.includes(keep), `expected non-detail scope ${keep} to survive cap`)
+      }
+      assert.equal(normalized.baselineScopes!.includes('kerjan:detail:OLD-0'), false)
+      assert.ok(normalized.baselineScopes!.includes(`kerjan:detail:OLD-${MAX_BASELINE_SCOPES + 9}`))
+    } finally {
+      await h.deactivate()
+    }
+
+    // Blocker 2: 200 tickets x 3 same-second events (600 boundary events > 500 cap).
+    for (const k of Object.keys(db)) delete db[k]
+    for (let i = 1; i <= 200; i++) {
+      const T = new Date(Date.now() - i * 3600_000).toISOString()
+      db[`BB-${i}`] = {
+        t: { id: i, key: `BB-${i}`, kind: 'task', title: `T${i}`, description: 'd', status: 'in_progress', sprint_id: 5, story_key: 'AB-9', assignee_id: 35, estimate: 0, canceled_at: null, created_by: 10, created_at: T, updated_at: T },
+        c: [1, 2].map((j) => ({ id: ++seq, author_id: 10, body: `c${j}`, created_at: T })),
+        h: [{ id: ++seq, ticket_key: `BB-${i}`, actor_id: 10, field: 'created', old_value: '', new_value: '', created_at: T }]
+      }
+    }
+    h = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: { ...DEFAULT_SETTINGS, demoMode: false, kerjanEnabled: true, kerjanUrl: 'https://k.example.invalid/mcp' },
+      secrets: { 'kerjan.token': 'kj-b2' }
+    })
+    try {
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 0)
+      assert.equal((await h.request<AppSnapshot>('delivery.getState')).unreadCount, 0)
+
+      const saved = JSON.parse(JSON.stringify(h.data()))
+      await h.deactivate()
+      h = await mountTestWorker(workerModule, saved)
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 0)
+      assert.equal((await h.request<AppSnapshot>('delivery.getState')).unreadCount, 0)
+
+      // Later peer comment on oldest dropped ticket BB-200 still notifies once.
+      const cid = ++seq
+      db['BB-200'].c.push({ id: cid, author_id: 10, body: 'fresh peer', created_at: new Date().toISOString() })
+      db['BB-200'].t.updated_at = new Date().toISOString()
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 1)
+      assert.equal((await h.request<AppSnapshot>('delivery.getState')).unreadCount, 1)
     } finally {
       await h.deactivate()
       globalThis.fetch = origFetch
