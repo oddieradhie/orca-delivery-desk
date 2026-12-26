@@ -534,6 +534,46 @@
     return prefix + s.name + st;
   }
 
+  function renderSprintOptionsHtml(sprints, curSprint) {
+    const active = [];
+    const planned = [];
+    const closed = [];
+    const other = [];
+    for (const s of sprints) {
+      if (s.state === 'active') active.push(s);
+      else if (s.state === 'future') planned.push(s);
+      else if (s.state === 'closed') closed.push(s);
+      else other.push(s);
+    }
+    const tsOf = (d) => {
+      if (!d) return 0;
+      const ms = Date.parse(d);
+      return Number.isFinite(ms) ? ms : 0;
+    };
+    const numId = (id) => {
+      const m = /(\d+)$/.exec(String(id || ''));
+      return m ? Number(m[1]) : 0;
+    };
+    const byNewest = (a, b) => {
+      const endDiff = tsOf(b.endDate) - tsOf(a.endDate);
+      if (endDiff !== 0) return endDiff;
+      const startDiff = tsOf(b.startDate) - tsOf(a.startDate);
+      if (startDiff !== 0) return startDiff;
+      return numId(b.id) - numId(a.id);
+    };
+    active.sort(byNewest);
+    planned.sort(byNewest);
+    closed.sort(byNewest);
+    const closedShown = closed.slice(0, 10);
+    if (curSprint && !closedShown.some((s) => s.id === curSprint)) {
+      const selectedClosed = closed.find((s) => s.id === curSprint);
+      if (selectedClosed) closedShown.push(selectedClosed);
+    }
+    const opt = (s) => '<option value="' + esc(s.id) + '"' + (curSprint === s.id ? ' selected' : '') + '>' + esc(formatSprintOptionLabel(s)) + '</option>';
+    const group = (label, arr) => arr.length ? '<optgroup label="' + esc(label) + '">' + arr.map(opt).join('') + '</optgroup>' : '';
+    return group('Active', active) + group('Planned', planned) + group('Closed (newest 10)', closedShown) + group('Other', other);
+  }
+
   function renderWorkCard(t) {
     const provName = PROVIDER_NAMES[t.provider] || t.provider;
     const people = [];
@@ -541,9 +581,9 @@
     if (t.creator) people.push('Created by ' + esc(t.creator));
     return (
       '<button type="button" class="work-card" data-action="choose-ticket" data-key="' + esc(t.key) + '" aria-label="' + esc(provName + ' ' + t.key + ' ' + t.title) + '">' +
-      '<span class="spread"><span class="line"><span class="prov-mini prov-' + esc(t.provider) + '">' + providerIconSvg(t.provider, 12) + '</span>' +
-      '<span class="src-label">' + esc(provName) + '</span><span class="mono">' + esc(t.key) + '</span></span>' +
-      '<span class="tiny">' + esc(relTime(t.updatedAt)) + '</span></span>' +
+      '<span class="spread work-card-top"><span class="line work-card-meta"><span class="prov-mini prov-' + esc(t.provider) + '">' + providerIconSvg(t.provider, 12) + '</span>' +
+      '<span class="src-label">' + esc(provName) + '</span><span class="mono work-card-key">' + esc(t.key) + '</span></span>' +
+      '<span class="tiny work-card-time">' + esc(relTime(t.updatedAt)) + '</span></span>' +
       '<span class="cut" style="font-weight:550;font-size:12.5px">' + esc(t.title) + '</span>' +
       '<span class="line">' + tag(t.state, t.tone) + '</span>' +
       (people.length ? '<span class="people-line">' + people.map((p) => '<span>' + p + '</span>').join('') + '</span>' : '') +
@@ -607,7 +647,7 @@
         ? '<label class="sr-only" for="workSprintSel">Sprint or cycle</label>' +
           '<select id="workSprintSel" data-work-sprint="' + view + '">' +
           (view === 'board' ? '<option value=""' + (!curSprint ? ' selected' : '') + '>All sprints / cycles</option>' : '') +
-          sprints.map((s) => '<option value="' + esc(s.id) + '"' + (curSprint === s.id ? ' selected' : '') + '>' + esc(formatSprintOptionLabel(s)) + '</option>').join('') +
+          renderSprintOptionsHtml(sprints, curSprint) +
           '</select>'
         : '') +
       '<label class="check"><input type="checkbox" data-work-mine="' + view + '"' + (v.assignedToMe ? ' checked' : '') + '> Assigned to me</label>' +

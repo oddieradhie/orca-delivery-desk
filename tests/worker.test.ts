@@ -4122,25 +4122,25 @@ describe('worker integration', () => {
     const v024State = createEmptyModeState()
     v024State.baselineDone = ['kerjan']
     v024State.baselineScopes = []
-    v024State.followedKeys = ['DEMO-50', 'PRD-2']
+    v024State.followedKeys = ['DEMO-50', 'OTHER-2']
     v024State.seenIds.kerjan = [
-      'kerjan:ticket:PRD-1:todo',
+      'kerjan:ticket:OTHER-1:todo',
       'kerjan:ticket:DEMO-10:in_progress',
       'kerjan:ticket:DEMO-11:todo'
     ]
     v024State.tickets = [
-      { key: 'PRD-1', title: 'Other person ticket', state: 'todo', tone: 'gray', repo: '', follow: false, correlation: { status: 'cocok', reason: 'Primary' }, updatedAt: now },
-      { key: 'PRD-2', title: 'Followed other ticket', state: 'todo', tone: 'gray', repo: '', follow: true, correlation: { status: 'cocok', reason: 'Primary' }, updatedAt: now },
+      { key: 'OTHER-1', title: 'Other person ticket', state: 'todo', tone: 'gray', repo: '', follow: false, correlation: { status: 'cocok', reason: 'Primary' }, updatedAt: now },
+      { key: 'OTHER-2', title: 'Followed other ticket', state: 'todo', tone: 'gray', repo: '', follow: true, correlation: { status: 'cocok', reason: 'Primary' }, updatedAt: now },
       { key: 'DEMO-10', title: 'My read ticket', state: 'in_progress', tone: 'blue', repo: '', follow: false, correlation: { status: 'cocok', reason: 'Primary' }, updatedAt: now },
       { key: 'DEMO-11', title: 'My unread ticket', state: 'todo', tone: 'gray', repo: '', follow: false, correlation: { status: 'cocok', reason: 'Primary' }, updatedAt: now }
     ]
     v024State.events = [
-      { id: 'kerjan:ticket:PRD-1:todo', provider: 'kerjan', ticketKey: 'PRD-1', kind: 'ticket', title: 'Ticket todo', author: 'Other', subtitle: 'PRD-1', body: 'Other', timestamp: now, unread: true, correlation: { status: 'cocok', reason: 'Primary' } },
-      { id: 'kerjan:ticket:PRD-2:todo', provider: 'kerjan', ticketKey: 'PRD-2', kind: 'ticket', title: 'Ticket todo', author: 'Other', subtitle: 'PRD-2', body: 'Other', timestamp: now, unread: false, correlation: { status: 'cocok', reason: 'Primary' } },
+      { id: 'kerjan:ticket:OTHER-1:todo', provider: 'kerjan', ticketKey: 'OTHER-1', kind: 'ticket', title: 'Ticket todo', author: 'Other', subtitle: 'OTHER-1', body: 'Other', timestamp: now, unread: true, correlation: { status: 'cocok', reason: 'Primary' } },
+      { id: 'kerjan:ticket:OTHER-2:todo', provider: 'kerjan', ticketKey: 'OTHER-2', kind: 'ticket', title: 'Ticket todo', author: 'Other', subtitle: 'OTHER-2', body: 'Other', timestamp: now, unread: false, correlation: { status: 'cocok', reason: 'Primary' } },
       { id: 'kerjan:ticket:DEMO-10:in_progress', provider: 'kerjan', ticketKey: 'DEMO-10', kind: 'ticket', title: 'Ticket in_progress', author: 'Me', subtitle: 'DEMO-10', body: 'Mine', timestamp: now, unread: false, correlation: { status: 'cocok', reason: 'Primary' } },
       { id: 'kerjan:ticket:DEMO-11:todo', provider: 'kerjan', ticketKey: 'DEMO-11', kind: 'ticket', title: 'Ticket todo', author: 'Me', subtitle: 'DEMO-11', body: 'Mine', timestamp: now, unread: true, correlation: { status: 'cocok', reason: 'Primary' } }
     ]
-    v024State.unreadIds = ['kerjan:ticket:PRD-1:todo', 'kerjan:ticket:DEMO-11:todo']
+    v024State.unreadIds = ['kerjan:ticket:OTHER-1:todo', 'kerjan:ticket:DEMO-11:todo']
     v024State.providerHealth.kerjan.state = 'ok'
     v024State.providerHealth.kerjan.baselineDone = true
     v024State.providerHealth.kerjan.lastSuccessAt = now
@@ -4173,17 +4173,17 @@ describe('worker integration', () => {
 
     try {
       // First poll after upgrade from v0.2.4:
-      // - Other people's tickets/events (PRD-1, PRD-2) disappear from tickets & events.
+      // - Other people's tickets/events (OTHER-1, OTHER-2) disappear from tickets & events.
       // - Unread count reconciles to 1 (DEMO-11 only).
       // - Newly listed DEMO-50 triggers 0 notifications and stays read (baseline).
-      // - Explicit follow on DEMO-50 is preserved; PRD-1 is not followed.
+      // - Explicit follow on DEMO-50 is preserved; OTHER-1 is not followed.
       await h.request('delivery.pollProvider', { provider: 'kerjan' })
       assert.equal(whoamiCalls, 1)
       assert.deepEqual(seenListArgs[0], { assignee_id: 42 })
       assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 0, 'upgrade must not burst notifications')
       const afterUpgrade = await h.request<AppSnapshot>('delivery.getState')
       assert.deepEqual(afterUpgrade.tickets.map((t) => t.key).sort(), ['DEMO-10', 'DEMO-11', 'DEMO-50'])
-      assert.equal(afterUpgrade.events.some((e) => e.ticketKey === 'PRD-1' || e.ticketKey === 'PRD-2'), false)
+      assert.equal(afterUpgrade.events.some((e) => e.ticketKey === 'OTHER-1' || e.ticketKey === 'OTHER-2'), false)
       assert.equal(afterUpgrade.unreadCount, 1)
       assert.equal(afterUpgrade.events.find((e) => e.ticketKey === 'DEMO-10')?.unread, false)
       assert.equal(afterUpgrade.events.find((e) => e.ticketKey === 'DEMO-11')?.unread, true)
@@ -4464,5 +4464,191 @@ describe('worker integration', () => {
     cache.set('kerjan', 'k2', { result: { provider: 'kerjan', status: 'ok', sprints: [], tickets: [], totalCount: 0, truncated: false }, allTickets: [] }, 100)
     cache.clearProvider('kerjan')
     assert.equal(cache.get('kerjan', 'k2', 200), null)
+  })
+
+  test('workView C2 fixes: 4000-ticket board deduplicates rows under host limits (open first), and default sprint uses my open/done tickets across Kerjan, Jira, and Linear', async () => {
+    const { measureJsonBytes, countJsonObjects, PANEL_RESULT_MAX_BYTES, PANEL_MAX_OBJECTS } = await import('../src/core/store')
+    const { pickDefaultSprint } = await import('../src/core/workViews')
+
+    // pickDefaultSprint prefers my open tickets, then my done tickets in active sprints, then newest active.
+    const spA = { id: 'kerjan:1', name: 'Older active (mine open)', state: 'active' as const, startDate: '2026-12-01' }
+    const spB = { id: 'kerjan:2', name: 'Middle active (mine done)', state: 'active' as const, startDate: '2026-12-10' }
+    const spC = { id: 'kerjan:3', name: 'Newest active (empty)', state: 'active' as const, startDate: '2026-12-20' }
+    assert.equal(
+      pickDefaultSprint([spA, spB, spC], [
+        { key: 'K-1', title: 't', state: 'in_progress', statusBucket: 'in_progress', provider: 'kerjan', tone: 'blue', sprintId: 'kerjan:1', updatedAt: 1, assignedToMe: true },
+        { key: 'K-2', title: 't', state: 'done', statusBucket: 'done', provider: 'kerjan', tone: 'green', sprintId: 'kerjan:2', updatedAt: 1, assignedToMe: true }
+      ])?.id,
+      'kerjan:1'
+    )
+    assert.equal(
+      pickDefaultSprint([spA, spB, spC], [
+        { key: 'K-2', title: 't', state: 'done', statusBucket: 'done', provider: 'kerjan', tone: 'green', sprintId: 'kerjan:2', updatedAt: 1, assignedToMe: true }
+      ])?.id,
+      'kerjan:2',
+      'when I have no open tickets, pick active sprint with my done ticket instead of newest empty sprint'
+    )
+
+    // Live Kerjan 4000-ticket Board + default Sprint test through the real mock host limits.
+    const origFetch = globalThis.fetch
+    let kerjanMode: '4000' | 'sprints' = '4000'
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const u = String(url)
+      if (u.startsWith('https://kerjan.example.invalid/mcp')) {
+        const req = JSON.parse(String(init?.body ?? '{}')) as { id?: number; method?: string; params?: { name?: string; arguments?: Record<string, unknown> } }
+        const rpc = (sc: unknown) => new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { structuredContent: sc } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        if (req.method === 'initialize') return rpc({ protocolVersion: '2025-03-26' })
+        if (req.method === 'tools/list') {
+          return rpc({
+            tools: [
+              { name: 'whoami', inputSchema: { type: 'object', properties: {} } },
+              { name: 'list_sprints', inputSchema: { type: 'object', properties: {} } },
+              { name: 'list_tickets', inputSchema: { type: 'object', properties: { assignee_id: { type: 'integer' }, sprint_id: { type: 'integer' } } } }
+            ]
+          })
+        }
+        if (req.params?.name === 'whoami') return rpc({ id: 7, name: 'Synth User' })
+        if (req.params?.name === 'list_sprints') {
+          return rpc({
+            sprints: [
+              { id: 10, name: 'Sprint 10', state: 'active', start_date: '2026-12-01', end_date: '2026-12-15' },
+              { id: 11, name: 'Sprint 11', state: 'active', start_date: '2026-12-10', end_date: '2026-12-24' },
+              { id: 12, name: 'Sprint 12', state: 'active', start_date: '2026-12-20', end_date: '2027-01-03' }
+            ]
+          })
+        }
+        if (req.params?.name === 'list_tickets') {
+          const args = req.params.arguments ?? {}
+          if (kerjanMode === '4000') {
+            const tickets = Array.from({ length: 4000 }, (_, i) => ({
+              id: i + 1,
+              key: `K-${i + 1}`,
+              title: `Synthetic ticket number ${i + 1} with extra text for size testing`,
+              status: i < 2000 ? 'done' : 'todo',
+              assignee_id: i % 2 === 0 ? 7 : 9,
+              sprint_id: 10,
+              updated_at: '2026-12-20T09:00:00Z'
+            }))
+            return rpc({ tickets })
+          }
+          // Default sprint scenario: Sprint 12 is newest active (0 of my tickets), Sprint 10 has 2 of my open tickets.
+          if (args.assignee_id === 7) {
+            return rpc({
+              tickets: [
+                { id: 1, key: 'K-1', title: 'Mine 1', status: 'in_progress', assignee_id: 7, sprint_id: 10, updated_at: '2026-12-20T09:00:00Z' },
+                { id: 2, key: 'K-2', title: 'Mine 2', status: 'todo', assignee_id: 7, sprint_id: 10, updated_at: '2026-12-20T08:00:00Z' }
+              ]
+            })
+          }
+          if (args.sprint_id === 10) {
+            return rpc({
+              tickets: [
+                { id: 1, key: 'K-1', title: 'Mine 1', status: 'in_progress', assignee_id: 7, sprint_id: 10, updated_at: '2026-12-20T09:00:00Z' },
+                { id: 2, key: 'K-2', title: 'Mine 2', status: 'todo', assignee_id: 7, sprint_id: 10, updated_at: '2026-12-20T08:00:00Z' },
+                { id: 3, key: 'K-3', title: 'Done other', status: 'done', assignee_id: 9, sprint_id: 10, updated_at: '2026-12-20T07:00:00Z' }
+              ]
+            })
+          }
+          return rpc({ tickets: [] })
+        }
+      }
+      if (u.startsWith('https://api.linear.app/graphql')) {
+        const req = JSON.parse(String(init?.body ?? '{}')) as { query?: string; variables?: { filter?: { cycle?: { id?: { eq?: string } } } } }
+        if (req.query?.includes('DeliveryCycles')) {
+          return new Response(JSON.stringify({
+            data: {
+              cycles: {
+                nodes: [
+                  { id: 'c1', name: 'Cycle 1', isActive: true, startsAt: '2026-12-01T00:00:00Z', team: { key: 'ENG' } },
+                  { id: 'c2', name: 'Cycle 2', isActive: true, startsAt: '2026-12-20T00:00:00Z', team: { key: 'ENG' } }
+                ]
+              }
+            }
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        if (req.query?.includes('DeliveryMyCycleIssues')) {
+          return new Response(JSON.stringify({
+            data: {
+              issues: {
+                nodes: [{ id: 'i1', identifier: 'ENG-1', updatedAt: '2026-12-20T09:00:00Z', state: { name: 'In Progress', type: 'started' }, cycle: { id: 'c1' } }]
+              }
+            }
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        return new Response(JSON.stringify({
+          data: {
+            issues: {
+              nodes: [{ id: 'i1', identifier: 'ENG-1', title: 'Cycle 1 task', updatedAt: '2026-12-20T09:00:00Z', state: { name: 'In Progress', type: 'started' }, cycle: { id: req.variables?.filter?.cycle?.id?.eq ?? 'c1' } }]
+            }
+          }
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (u.startsWith('https://synth-team.atlassian.net/')) {
+        if (u.endsWith('/rest/api/3/field')) {
+          return new Response(JSON.stringify([{ id: 'customfield_10020', schema: { custom: 'com.pyxis.greenhopper.jira:gh-sprint' } }]), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        if (u.endsWith('/rest/api/3/search/jql')) {
+          const body = JSON.parse(String(init?.body ?? '{}')) as { jql?: string }
+          const onlyMine = String(body.jql ?? '').includes('currentUser()')
+          const issues = onlyMine
+            ? [{ key: 'SYN-1', fields: { status: { name: 'In Progress', statusCategory: { key: 'indeterminate' } }, customfield_10020: [{ id: 100, name: 'Jira Sprint 1', state: 'active', startDate: '2026-12-01' }] } }]
+            : [
+                { key: 'SYN-1', fields: { summary: 'Mine', status: { name: 'In Progress', statusCategory: { key: 'indeterminate' } }, updated: '2026-12-20T09:00:00Z', customfield_10020: [{ id: 100, name: 'Jira Sprint 1', state: 'active', startDate: '2026-12-01' }] } },
+                { key: 'SYN-2', fields: { summary: 'Empty sprint', status: { name: 'To Do', statusCategory: { key: 'new' } }, updated: '2026-12-20T09:00:00Z', customfield_10020: [{ id: 200, name: 'Jira Sprint 2', state: 'active', startDate: '2026-12-20' }] } }
+              ]
+          return new Response(JSON.stringify({ issues, isLast: true }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+      }
+      return new Response('unexpected', { status: 500 })
+    }) as typeof fetch
+
+    const h = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: {
+        ...DEFAULT_SETTINGS,
+        demoMode: false,
+        kerjanEnabled: true,
+        kerjanUrl: 'https://kerjan.example.invalid/mcp',
+        linearEnabled: true,
+        linearTeams: 'ENG',
+        jiraEnabled: true,
+        jiraUrl: 'https://synth-team.atlassian.net',
+        jiraEmail: 'user@example.invalid',
+        jiraProjects: 'SYN'
+      },
+      secrets: {
+        'kerjan.token': 'kj-tok',
+        'linear.token': 'lin-tok',
+        'jira.token': 'jira-tok'
+      }
+    })
+    try {
+      // 1. 4000-ticket board fits comfortably under limits with rows once at top level and open tickets first.
+      const board4000 = await h.request<import('../src/protocol').WorkViewResponse>('delivery.getWorkView', { view: 'board', source: 'kerjan', assignedToMe: false })
+      assert.equal(board4000.totalCount, 4000)
+      assert.equal(board4000.tickets.length, 400)
+      assert.equal(board4000.truncated, true)
+      assert.ok(board4000.tickets.every((t) => t.statusBucket !== 'done'), 'open tickets must be kept ahead of done tickets')
+      assert.ok(board4000.sources.every((s) => s.tickets.length === 0 && s.sprints.length === 0), 'sources must not duplicate tickets or sprints')
+      assert.equal(board4000.sources[0].totalCount, 4000)
+      assert.equal(board4000.sources[0].truncated, true)
+      assert.ok(measureJsonBytes(board4000) <= PANEL_RESULT_MAX_BYTES)
+      assert.ok(countJsonObjects(board4000) <= PANEL_MAX_OBJECTS)
+
+      // 2. Default active sprint uses my own tickets for Kerjan, Linear, and Jira (not newest empty active sprint).
+      kerjanMode = 'sprints'
+      const kjSprint = await h.request<import('../src/protocol').WorkViewResponse>('delivery.getWorkView', { view: 'sprint', source: 'kerjan', assignedToMe: true, force: true })
+      assert.equal(kjSprint.selectedSprintId, 'kerjan:10')
+      assert.deepEqual(kjSprint.sprintProgress, { done: 1, total: 3 })
+
+      const linSprint = await h.request<import('../src/protocol').WorkViewResponse>('delivery.getWorkView', { view: 'sprint', source: 'linear', assignedToMe: true, force: true })
+      assert.equal(linSprint.selectedSprintId, 'linear:c1')
+
+      const jiraSprint = await h.request<import('../src/protocol').WorkViewResponse>('delivery.getWorkView', { view: 'sprint', source: 'jira', assignedToMe: false, force: true })
+      assert.equal(jiraSprint.selectedSprintId, 'jira:100')
+    } finally {
+      await h.deactivate()
+      globalThis.fetch = origFetch
+    }
   })
 })

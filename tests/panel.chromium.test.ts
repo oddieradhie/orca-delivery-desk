@@ -3157,4 +3157,89 @@ window.orca.shell.openExternal = async function (url) {
       await page.close()
     }
   })
+
+  test('C2 fixes: sprint picker groups active/planned/newest 10 closed keeping selected, long GH key wraps without col scrollbar, and 340 px Done is reachable', async () => {
+    const now = Date.now()
+    const snap = makeSnapshot()
+    const scenario = `
+      const sprints = [
+        ...Array.from({ length: 9 }, (_, i) => ({ id: 'kerjan:a' + i, name: 'Active ' + i, state: 'active', startDate: '2026-12-' + String(10 + i).padStart(2, '0') })),
+        { id: 'kerjan:p1', name: 'Planned 1', state: 'future', startDate: '2027-01-10' },
+        ...Array.from({ length: 23 }, (_, i) => ({ id: 'kerjan:c' + (i + 1), name: 'Closed ' + (i + 1), state: 'closed', endDate: '2026-0' + (i < 9 ? '1' : '2') + '-' + String((i % 28) + 1).padStart(2, '0') }))
+      ];
+      window.__handlers['delivery.getWorkView'] = async function (input) {
+        const view = input.view;
+        return {
+          view,
+          source: input.source || 'all',
+          assignedToMe: Boolean(input.assignedToMe),
+          generatedAt: ${now},
+          sources: [{ provider: 'kerjan', status: 'ok', sprints: [], tickets: [], totalCount: 1, truncated: false }],
+          sprints,
+          selectedSprintId: input.sprintId || 'kerjan:c1',
+          sprintProgress: view === 'sprint' ? { done: 0, total: 1 } : undefined,
+          tickets: [
+            { key: 'GH:example/very-long-repository-name#18', title: 'Long key ticket', state: 'To do', statusBucket: 'todo', provider: 'github', tone: 'gray', updatedAt: ${now}, assignedToMe: true }
+          ],
+          totalCount: 1,
+          truncated: false
+        };
+      };
+    `
+    const page = await openPage(snap, scenario)
+    try {
+      await waitFor(page, 'Boolean(document.querySelector("#tab-sprint"))')
+      await click(page, '#tab-sprint')
+      await waitFor(page, 'document.querySelectorAll("#workSprintSel optgroup").length === 3')
+      const groups = await page.evaluate<Array<{ label: string; count: number; hasSelectedOldest: boolean }>>(`
+        Array.from(document.querySelectorAll("#workSprintSel optgroup")).map(g => ({
+          label: g.label,
+          count: g.querySelectorAll("option").length,
+          hasSelectedOldest: Boolean(g.querySelector('option[value="kerjan:c1"]'))
+        }))
+      `)
+      assert.equal(groups[0].label, 'Active')
+      assert.equal(groups[0].count, 9)
+      assert.equal(groups[1].label, 'Planned')
+      assert.equal(groups[1].count, 1)
+      assert.equal(groups[2].label, 'Closed (newest 10)')
+      assert.equal(groups[2].count, 11, '10 newest closed plus the selected oldest closed sprint')
+      assert.equal(groups[2].hasSelectedOldest, true)
+
+      // Board at 1000 px: long GitHub key wraps inside card without adding horizontal scrollbar to column body.
+      await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1000, height: 800, deviceScaleFactor: 1, mobile: false })
+      await click(page, '#tab-board')
+      await waitFor(page, 'Boolean(document.querySelector(".work-card-key"))')
+      const colCheck = await page.evaluate<{ hScroll: boolean; timeWrapped: boolean }>(`(() => {
+        const body = document.querySelector('[data-board-col="todo"] .board-col-body');
+        const time = document.querySelector('.work-card-time');
+        return {
+          hScroll: body.scrollWidth > body.clientWidth + 1,
+          timeWrapped: time.getClientRects().length > 1
+        };
+      })()`)
+      assert.equal(colCheck.hScroll, false, 'column body must not have horizontal scrollbar for long GH key')
+      assert.equal(colCheck.timeWrapped, false, 'timestamp must stay on one line')
+
+      // At 340 px: column switcher hides native scrollbar and Done button is reachable.
+      await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: 340, height: 800, deviceScaleFactor: 1, mobile: false })
+      const sw = await page.evaluate<{ scrollbarWidth: string; doneExists: boolean; doneVisibleAfterScroll: boolean }>(`(() => {
+        const bar = document.querySelector('.board-switch');
+        const done = bar.querySelector('[data-col="done"]');
+        if (done) done.scrollIntoView({ inline: 'end' });
+        const barR = bar.getBoundingClientRect();
+        const doneR = done ? done.getBoundingClientRect() : null;
+        return {
+          scrollbarWidth: getComputedStyle(bar).scrollbarWidth,
+          doneExists: Boolean(done),
+          doneVisibleAfterScroll: Boolean(doneR && doneR.right <= barR.right + 1 && doneR.left >= barR.left - 1)
+        };
+      })()`)
+      assert.equal(sw.scrollbarWidth, 'none')
+      assert.equal(sw.doneExists, true)
+      assert.equal(sw.doneVisibleAfterScroll, true)
+    } finally {
+      await page.close()
+    }
+  })
 })
