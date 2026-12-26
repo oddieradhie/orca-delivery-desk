@@ -1236,6 +1236,8 @@ window.__handlers['delivery.updateSettings'] = async function (patch) {
     const page = await openPage(makeSnapshot(), scenario)
     try {
       await click(page, '[data-action="open-settings"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="settings-expand-all"]\'))')
+      await click(page, '[data-action="settings-expand-all"]')
       await waitFor(page, 'Boolean(document.querySelector(\'[data-setting="allowPrivateHttp"]\'))')
       assert.equal(await page.evaluate<boolean>('document.querySelector(\'[data-setting="allowLocalHttp"]\').checked'), false)
       assert.equal(await page.evaluate<boolean>('document.querySelector(\'[data-setting="allowPrivateHttp"]\').checked'), false)
@@ -1418,6 +1420,8 @@ window.__handlers['delivery.discoverGitLabProjects'] = function (input) {
     const page = await openPage(snap, scenario)
     try {
       await click(page, '[data-action="open-settings"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="toggle-section"][data-section="gitlab"]\'))')
+      await click(page, '[data-action="toggle-section"][data-section="gitlab"]')
       await waitFor(page, 'Boolean(document.querySelector(\'[data-action="gitlab-test"]\'))')
 
       await click(page, '[data-action="gitlab-test"]')
@@ -1687,6 +1691,8 @@ window.__handlers['delivery.deleteSecret'] = async function (input) {
     const page = await openPage(snap, scenario)
     try {
       await click(page, '[data-action="open-settings"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="toggle-section"][data-section="gitlab"]\'))')
+      await click(page, '[data-action="toggle-section"][data-section="gitlab"]')
       await waitFor(page, 'Boolean(document.querySelector(\'[data-action="gitlab-test"]\'))')
       await click(page, '[data-action="gitlab-test"]')
       await waitFor(page, 'Boolean(document.querySelector(\'[data-gitlab-test-status="ok"]\'))')
@@ -1872,6 +1878,8 @@ window.__handlers['delivery.discoverGitHubRepos'] = async function () {
     const page = await openPage(snap, scenario)
     try {
       await click(page, '[data-action="open-settings"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="toggle-section"][data-section="github"]\'))')
+      await click(page, '[data-action="toggle-section"][data-section="github"]')
       await waitFor(page, 'Boolean(document.querySelector(\'[data-action="github-test"]\'))')
 
       // Independent defaults: Issues on, PRs off, Actions off.
@@ -2319,6 +2327,8 @@ window.orca.shell.openExternal = async function (url) {
     try {
       await waitFor(page, 'Boolean(document.querySelector(\'[data-action="open-settings"]\'))')
       await click(page, '[data-action="open-settings"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="settings-expand-all"]\'))')
+      await click(page, '[data-action="settings-expand-all"]')
       await waitFor(page, 'Boolean(document.querySelector(\'[data-action="gitlab-discover"]\'))')
 
       // Mark the exact drawer DOM node and discover 40 projects.
@@ -2439,6 +2449,8 @@ window.orca.shell.openExternal = async function (url) {
     try {
       await waitFor(page, 'Boolean(document.querySelector(\'[data-action="open-settings"]\'))')
       await click(page, '[data-action="open-settings"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="toggle-section"][data-section="gitlab"]\'))')
+      await click(page, '[data-action="toggle-section"][data-section="gitlab"]')
       await waitFor(page, 'Boolean(document.querySelector(\'[data-action="save-secret"][data-provider="gitlab"]\'))')
       assert.equal(await page.evaluate<boolean>('document.querySelector(\'[data-action="save-secret"][data-provider="gitlab"]\').disabled'), true)
 
@@ -2496,6 +2508,8 @@ window.orca.shell.openExternal = async function (url) {
     try {
       await waitFor(page, 'Boolean(document.querySelector(\'[data-action="open-settings"]\'))')
       await click(page, '[data-action="open-settings"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="toggle-section"][data-section="gitlab"]\'))')
+      await click(page, '[data-action="toggle-section"][data-section="gitlab"]')
       await waitFor(page, 'Boolean(document.querySelector(\'[data-action="save-secret"][data-provider="gitlab"]\'))')
 
       // Focus GitLab's Save token button, then trigger incoming snapshot with protection = unavailable.
@@ -2616,6 +2630,257 @@ window.orca.shell.openExternal = async function (url) {
       })()`)
       assert.ok(detailMetrics.scrollTop > 0, 'detailbody must scroll at height 500')
       assert.ok(detailMetrics.bodyBottom <= detailMetrics.actionTop + 1, 'detailbody must end above action bar')
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('Settings accordion starts collapsed, supports keyboard/bulk toggles, preserves state, auto-expands errors, and fits 340/600/1000 px light & dark', async () => {
+    const now = 1_700_000_000_000
+    const snap = makeSnapshot({
+      paused: false,
+      settings: {
+        ...DEFAULT_SETTINGS,
+        demoMode: false,
+        kerjanEnabled: true,
+        kerjanUrl: 'https://kerjan.example.invalid/mcp',
+        gitlabEnabled: true,
+        gitlabUrl: 'https://gitlab.example.invalid',
+        jiraEnabled: false,
+        linearEnabled: false,
+        githubEnabled: false,
+        jenkinsEnabled: true,
+        jenkinsUrl: 'https://jenkins.example.invalid',
+        jenkinsJobs: 'team/app'
+      },
+      secretStatus: {
+        protection: 'os-keyring',
+        configured: { kerjan: true, gitlab: true, jenkins: true, jira: false, linear: false, github: false }
+      }
+    })
+    // Kerjan ok WITH lastSuccessAt -> Connected; GitLab ok WITHOUT lastSuccessAt -> NEVER "Connected"!
+    snap.providers.kerjan = { ...snap.providers.kerjan, state: 'ok', lastSuccessAt: now }
+    snap.providers.gitlab = { ...snap.providers.gitlab, state: 'ok', lastSuccessAt: null }
+    snap.providers.jenkins = { ...snap.providers.jenkins, state: 'error', lastSuccessAt: null, lastError: 'HTTP 502' }
+    snap.providers.jira = { ...snap.providers.jira, state: 'unconfigured', lastSuccessAt: null }
+    snap.providers.linear = { ...snap.providers.linear, state: 'disabled', lastSuccessAt: null }
+    snap.providers.github = { ...snap.providers.github, state: 'polling', lastSuccessAt: null }
+
+    const scenario = `
+      window.__savedPatches = [];
+      window.__handlers['delivery.updateSettings'] = async function (patch) {
+        window.__savedPatches.push(JSON.parse(JSON.stringify(patch)));
+        if (window.__failSaveJenkins) {
+          return { ok: false, message: 'Jenkins base URL must use HTTPS.', snapshot: window.__snapshot };
+        }
+        return { ok: true, message: 'Settings saved.', snapshot: Object.assign({}, window.__snapshot, { settings: Object.assign({}, window.__snapshot.settings, patch) }) };
+      };
+      window.__handlers['delivery.pollProvider'] = async function (input) {
+        if (window.__failCheck === input.provider) {
+          return { ok: false, code: 'error', message: 'Kerjan check failed (HTTP 503).', snapshot: window.__snapshot };
+        }
+        return { ok: true, code: 'ok', message: 'Checked.', snapshot: window.__snapshot };
+      };
+      window.__handlers['delivery.saveSecret'] = async function (input) {
+        return { ok: false, code: 'failed', message: 'GitLab token rejected by keyring.', secretStatus: window.__snapshot.secretStatus };
+      };
+      window.__handlers['delivery.discoverGitLabProjects'] = async function () {
+        return {
+          ok: true,
+          message: 'Found 2 projects.',
+          projects: [
+            { id: 1, pathWithNamespace: 'team/alpha', name: 'alpha' },
+            { id: 2, pathWithNamespace: 'team/beta', name: 'beta' }
+          ],
+          truncated: false,
+          source: 'membership'
+        };
+      };
+    `
+    const page = await openPage(snap, scenario)
+    try {
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="open-settings"]\'))')
+      await click(page, '[data-action="open-settings"]')
+      await waitFor(page, 'document.querySelectorAll(\'[data-action="toggle-section"]\').length === 8')
+
+      // 1. All 8 sections start collapsed, hidden content is unfocusable, footer links stay visible.
+      const initCheck = await page.evaluate<{
+        allCollapsed: boolean
+        hiddenAllTrue: boolean
+        ariaControlsOk: boolean
+        checkInsideToggle: boolean
+        footerLinksVisible: boolean
+        kerjanStatus: string
+        gitlabStatus: string
+        jenkinsStatus: string
+        jiraStatus: string
+        linearStatus: string
+        githubStatus: string
+        kerjanOnOff: string
+        linearOnOff: string
+        jiraBeta: boolean
+        linearBeta: boolean
+        kerjanIcon: boolean
+        focusStaysOut: boolean
+        dotCount: number
+      }>(`(() => {
+        const toggles = Array.from(document.querySelectorAll('[data-action="toggle-section"]'));
+        const panels = Array.from(document.querySelectorAll('.acc-panel'));
+        const allCollapsed = toggles.length === 8 && toggles.every(t => t.getAttribute('aria-expanded') === 'false');
+        const hiddenAllTrue = panels.length === 8 && panels.every(p => p.hidden === true);
+        const ariaControlsOk = toggles.every(t => {
+          const id = t.getAttribute('aria-controls');
+          return id && Boolean(document.getElementById(id));
+        });
+        const checkInsideToggle = Array.from(document.querySelectorAll('[data-action="check-provider"]')).some(b => Boolean(b.closest('[data-action="toggle-section"]')));
+        const links = document.querySelector('[data-settings-links="true"]');
+        const footerLinksVisible = Boolean(links && links.getBoundingClientRect().height > 0);
+        const statusOf = (p) => (document.querySelector('[data-provider-head-actions="' + p + '"] .tag') || {}).textContent || '';
+        const onOffOf = (p) => (document.querySelector('[data-provider-onoff="' + p + '"]') || {}).textContent || '';
+        const hiddenInp = document.querySelector('[data-setting="gitlabUrl"]');
+        hiddenInp.focus();
+        const focusStaysOut = document.activeElement !== hiddenInp;
+        const dotCount = document.querySelectorAll('[data-provider-head-actions] .tag .dot').length;
+        return {
+          allCollapsed,
+          hiddenAllTrue,
+          ariaControlsOk,
+          checkInsideToggle,
+          footerLinksVisible,
+          kerjanStatus: statusOf('kerjan'),
+          gitlabStatus: statusOf('gitlab'),
+          jenkinsStatus: statusOf('jenkins'),
+          jiraStatus: statusOf('jira'),
+          linearStatus: statusOf('linear'),
+          githubStatus: statusOf('github'),
+          kerjanOnOff: onOffOf('kerjan'),
+          linearOnOff: onOffOf('linear'),
+          jiraBeta: Boolean(document.querySelector('[data-beta-badge="jira"]')),
+          linearBeta: Boolean(document.querySelector('[data-beta-badge="linear"]')),
+          kerjanIcon: Boolean(document.querySelector('[data-provider-card="kerjan"] .mark svg')),
+          focusStaysOut,
+          dotCount
+        };
+      })()`)
+      assert.equal(initCheck.allCollapsed, true)
+      assert.equal(initCheck.hiddenAllTrue, true)
+      assert.equal(initCheck.ariaControlsOk, true)
+      assert.equal(initCheck.checkInsideToggle, false, 'Check button must not be nested inside toggle button')
+      assert.equal(initCheck.footerLinksVisible, true)
+      assert.equal(initCheck.kerjanStatus, 'Connected')
+      assert.equal(initCheck.gitlabStatus, 'Ready to check', 'ok without lastSuccessAt must never show Connected')
+      assert.equal(initCheck.jenkinsStatus, 'Error')
+      assert.equal(initCheck.jiraStatus, 'Not set up')
+      assert.equal(initCheck.linearStatus, 'Off')
+      assert.equal(initCheck.githubStatus, 'Checking')
+      assert.equal(initCheck.kerjanOnOff, 'On')
+      assert.equal(initCheck.linearOnOff, 'Off')
+      assert.equal(initCheck.jiraBeta, true)
+      assert.equal(initCheck.linearBeta, true)
+      assert.equal(initCheck.kerjanIcon, true)
+      assert.equal(initCheck.focusStaysOut, true, 'hidden panel content must not be focusable')
+      assert.equal(initCheck.dotCount, 6, 'status badges must have color dot + text')
+
+      // 2. Keyboard Enter and Space toggle section and keep focus on exact header button.
+      await page.evaluate(`(() => {
+        const btn = document.querySelector('[data-action="toggle-section"][data-section="polling"]');
+        window.__drawerRef = document.querySelector('.drawer');
+        btn.focus();
+      })()`)
+      await page.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', text: '\r', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 })
+      await page.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 })
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-action="toggle-section"][data-section="polling"]\').getAttribute("aria-expanded")'), 'true')
+      assert.equal(await page.evaluate<string>('document.activeElement && document.activeElement.getAttribute("data-section")'), 'polling')
+
+      await page.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space', text: ' ', windowsVirtualKeyCode: 32, nativeVirtualKeyCode: 32 })
+      await page.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32, nativeVirtualKeyCode: 32 })
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-action="toggle-section"][data-section="polling"]\').getAttribute("aria-expanded")'), 'false')
+      assert.equal(await page.evaluate<string>('document.activeElement && document.activeElement.getAttribute("data-section")'), 'polling')
+
+      // Clear initial open-animation class once observed so later checks prove toggles never re-add it.
+      await page.evaluate(`document.querySelector('.drawer').classList.remove('drawer-enter');`)
+      // 3. Layout check at 340, 600, 1000 px in both dark and light themes (collapsed and expanded).
+      for (const theme of ['dark', 'light'] as const) {
+        await page.evaluate(`document.documentElement.classList.toggle('light', ${theme === 'light'});`)
+        for (const width of [340, 600, 1000]) {
+          await page.cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false })
+          for (const expand of [false, true]) {
+            await click(page, expand ? '[data-action="settings-expand-all"]' : '[data-action="settings-collapse-all"]')
+            const ov = await page.evaluate<{ scrollW: number; clientW: number; drawerSame: boolean; noEnter: boolean }>(`(() => {
+              const dr = document.querySelector('.drawer');
+              return { scrollW: dr.scrollWidth, clientW: dr.clientWidth, drawerSame: dr === window.__drawerRef, noEnter: !dr.classList.contains('drawer-enter') };
+            })()`)
+            assert.equal(ov.drawerSame, true, 'drawer node must not be replaced')
+            assert.equal(ov.noEnter, true, 'drawer must not replay slide animation')
+            assert.ok(ov.scrollW <= ov.clientW + 1, `overflow in ${theme} ${width}px expand=${expand}: ${ov.scrollW} > ${ov.clientW}`)
+          }
+        }
+      }
+      await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1000, height: 800, deviceScaleFactor: 1, mobile: false })
+
+      // 4. Draft, typed token, discovery list & ticks survive collapse; dirty header badge shows; open state survives in-place refresh.
+      await click(page, '[data-action="settings-collapse-all"]')
+      await click(page, '[data-action="toggle-section"][data-section="gitlab"]')
+      await click(page, '[data-action="gitlab-discover"]')
+      await waitFor(page, 'document.querySelectorAll("[data-gitlab-project]").length === 2')
+      await page.evaluate(`(() => {
+        const proj = document.querySelector('[data-setting="gitlabProjects"]');
+        proj.value = 'team/draft-scope';
+        proj.dispatchEvent(new Event('input', { bubbles: true }));
+        const tok = document.querySelector('[data-secret-input="gitlab"]');
+        tok.value = 'gl-typed-keep';
+        tok.dispatchEvent(new Event('input', { bubbles: true }));
+        const cb = document.querySelector('[data-gitlab-project="team/alpha"]');
+        cb.checked = true;
+        cb.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`)
+      // Collapse GitLab and verify dirty badge + preserved values.
+      await click(page, '[data-action="toggle-section"][data-section="gitlab"]')
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-section-dirty="gitlab"]\').textContent'), 'Unsaved changes')
+      // Open Kerjan only, then trigger incoming delivery.state snapshot -> Kerjan stays open, GitLab stays collapsed!
+      await click(page, '[data-action="toggle-section"][data-section="kerjan"]')
+      await page.evaluate(`(() => {
+        const copy = JSON.parse(JSON.stringify(window.__snapshot));
+        copy.revision = 2;
+        window.__handlers['delivery.getState'] = async function () { return copy; };
+        window.__emitPlugin('delivery.state', copy);
+      })()`)
+      await waitFor(page, 'window.__snapshot && window.__snapshot.revision >= 1')
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-action="toggle-section"][data-section="kerjan"]\').getAttribute("aria-expanded")'), 'true')
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-action="toggle-section"][data-section="gitlab"]\').getAttribute("aria-expanded")'), 'false')
+
+      // Expand GitLab and verify draft, typed token, discovery list, and ticked box are all intact!
+      await click(page, '[data-action="toggle-section"][data-section="gitlab"]')
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-setting="gitlabProjects"]\').value'), 'team/draft-scope')
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-secret-input="gitlab"]\').value'), 'gl-typed-keep')
+      assert.equal(await page.evaluate<boolean>('document.querySelector(\'[data-gitlab-project="team/alpha"]\').checked'), true)
+
+      // 5. Auto-expand on failing Check, failing Save token, and failing Save settings.
+      await click(page, '[data-action="settings-collapse-all"]')
+      await page.evaluate('window.__failCheck = "kerjan";')
+      await click(page, '[data-action="check-provider"][data-provider="kerjan"]')
+      await waitFor(page, 'document.querySelector(\'[data-action="toggle-section"][data-section="kerjan"]\').getAttribute("aria-expanded") === "true"')
+      assert.match(await page.evaluate<string>('document.querySelector(\'[data-provider-check-feedback="kerjan"]\').textContent'), /HTTP 503/)
+
+      // Failing Save token auto-expands GitLab even if collapsed.
+      await click(page, '[data-action="settings-collapse-all"]')
+      await page.evaluate('document.querySelector(\'[data-action="save-secret"][data-provider="gitlab"]\').click();')
+      await waitFor(page, 'document.querySelector(\'[data-action="toggle-section"][data-section="gitlab"]\').getAttribute("aria-expanded") === "true"')
+      assert.match(await page.evaluate<string>('document.querySelector(\'[data-provider-status-slot="gitlab"]\').textContent'), /rejected by keyring/)
+
+      // Failing Save settings mentioning Jenkins auto-expands Jenkins even when collapsed.
+      await click(page, '[data-action="settings-collapse-all"]')
+      await page.evaluate('window.__failSaveJenkins = true;')
+      await click(page, '[data-action="save-settings"]')
+      await waitFor(page, 'document.querySelector(\'[data-action="toggle-section"][data-section="jenkins"]\').getAttribute("aria-expanded") === "true"')
+
+      // Successful Save settings while collapsed STILL saves values from collapsed sections!
+      await click(page, '[data-action="settings-collapse-all"]')
+      await page.evaluate('window.__failSaveJenkins = false;')
+      await click(page, '[data-action="save-settings"]')
+      await waitFor(page, '!document.querySelector(".drawer")')
+      const lastSaved = await page.evaluate<{ gitlabProjects?: string }>('window.__savedPatches[window.__savedPatches.length - 1]')
+      assert.equal(lastSaved.gitlabProjects, 'team/draft-scope')
     } finally {
       await page.close()
     }

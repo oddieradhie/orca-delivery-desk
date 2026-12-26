@@ -143,6 +143,7 @@
     botChatsState: { loading: false, ok: false, chats: [], canCreateNew: false, reason: '', newChatReason: '' },
     settingsDraft: null,
     settingsError: '',
+    settingsExpanded: {},
     secretFeedback: {},
     checkingProviders: {},
     providerCheckFeedback: {},
@@ -687,6 +688,7 @@
     } else if (active.hasAttribute('data-action')) {
       let sel = '[data-action="' + cssAttrVal(active.getAttribute('data-action')) + '"]';
       if (active.hasAttribute('data-provider')) sel += '[data-provider="' + cssAttrVal(active.getAttribute('data-provider')) + '"]';
+      if (active.hasAttribute('data-section')) sel += '[data-section="' + cssAttrVal(active.getAttribute('data-section')) + '"]';
       if (active.hasAttribute('data-interval')) sel += '[data-interval="' + cssAttrVal(active.getAttribute('data-interval')) + '"]';
       if (active.hasAttribute('data-filter')) sel += '[data-filter="' + cssAttrVal(active.getAttribute('data-filter')) + '"]';
       if (active.hasAttribute('data-mode')) sel += '[data-mode="' + cssAttrVal(active.getAttribute('data-mode')) + '"]';
@@ -712,7 +714,7 @@
     if (!next || typeof next.focus !== 'function' || next.disabled) {
       if (info.providerCard) {
         const card = drawer.querySelector('[data-provider-card="' + cssAttrVal(info.providerCard) + '"]');
-        const fallback = card && card.querySelector('button[data-action="check-provider"]:not([disabled]), input:not([disabled]), button:not([disabled]), select:not([disabled])');
+        const fallback = card && card.querySelector('button[data-action="toggle-section"]:not([disabled]), button[data-action="check-provider"]:not([disabled]), input:not([disabled]), button:not([disabled]), select:not([disabled])');
         if (fallback && typeof fallback.focus === 'function') fallback.focus({ preventScroll: true });
       }
       return;
@@ -1187,16 +1189,113 @@
     restoreDrawerFocus(slot, focusInfo);
   }
 
+  const SETTINGS_SECTION_IDS = ['polling', 'mode', 'kerjan', 'gitlab', 'jira', 'linear', 'github', 'jenkins'];
+  const MODE_SETTING_KEYS = ['demoMode', 'fetchBuildLogs', 'desktopNotifications', 'allowLocalHttp', 'allowPrivateHttp'];
+
+  function providerAccordionStatus(pId, h, paused, busy) {
+    if (busy) return { label: 'Checking', dot: 'info', cls: 'blue' };
+    if (!h) return { label: 'Off', dot: 'off', cls: 'gray' };
+    if (h.state === 'ok') {
+      if (h.lastSuccessAt === null || h.lastSuccessAt === undefined) {
+        return { label: paused ? 'Paused' : 'Ready to check', dot: paused ? 'warn' : 'info', cls: paused ? 'amber' : 'blue' };
+      }
+      return paused
+        ? { label: 'Paused', dot: 'warn', cls: 'amber' }
+        : { label: 'Connected', dot: '', cls: 'green' };
+    }
+    if (h.state === 'polling') return { label: 'Checking', dot: 'info', cls: 'blue' };
+    if (h.state === 'demo') return { label: 'Demo', dot: '', cls: 'green' };
+    if (h.state === 'backoff') return { label: 'Backoff', dot: 'warn', cls: 'amber' };
+    if (h.state === 'error') return { label: 'Error', dot: 'bad', cls: 'red' };
+    if (h.state === 'unconfigured') return { label: 'Not set up', dot: 'warn', cls: 'amber' };
+    if (h.state === 'ready') {
+      return paused
+        ? { label: 'Paused', dot: 'warn', cls: 'amber' }
+        : { label: 'Ready to check', dot: 'info', cls: 'blue' };
+    }
+    return { label: 'Off', dot: 'off', cls: 'gray' };
+  }
+
+  function statusTagWithDot(m) {
+    return (
+      '<span class="tag ' + esc(m.cls) + '">' +
+      '<span class="dot' + (m.dot ? ' ' + esc(m.dot) : '') + '" aria-hidden="true"></span>' +
+      esc(m.label) +
+      '</span>'
+    );
+  }
+
+  function hasUnsavedSectionChanges(sectionId, draft, saved) {
+    if (!draft || !saved) return false;
+    if (sectionId === 'polling') {
+      return Number(draft.pollIntervalSec) !== Number(saved.pollIntervalSec);
+    }
+    if (sectionId === 'mode') {
+      return MODE_SETTING_KEYS.some((k) => Boolean(draft[k]) !== Boolean(saved[k]));
+    }
+    return hasUnsavedProviderChanges(sectionId, draft, saved) || Boolean(String(state.secretInputs[sectionId] || '').trim());
+  }
+
+  function setSectionExpanded(sectionId, expanded) {
+    const isOpen = Boolean(expanded);
+    state.settingsExpanded[sectionId] = isOpen;
+    const btn = document.querySelector('[data-action="toggle-section"][data-section="' + cssAttrVal(sectionId) + '"]');
+    const panel = $('settings-panel-' + sectionId);
+    if (btn) btn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+    if (panel) panel.hidden = !isOpen;
+  }
+
+  function updateSectionDirty(sectionId) {
+    if (state.drawerKind !== 'settings' || !state.snapshot || !state.settingsDraft) return;
+    const el = document.querySelector('[data-section-dirty="' + cssAttrVal(sectionId) + '"]');
+    if (!el) return;
+    el.textContent = hasUnsavedSectionChanges(sectionId, state.settingsDraft, state.snapshot.settings) ? 'Unsaved changes' : '';
+  }
+
+  function scrollSectionErrorIntoView(sectionId, preferredSelector) {
+    setSectionExpanded(sectionId, true);
+    const panel = $('settings-panel-' + sectionId);
+    const target = (preferredSelector && panel && panel.querySelector(preferredSelector)) ||
+      (panel && panel.querySelector('[role="alert"], .provider-err')) ||
+      panel ||
+      document.querySelector('[data-settings-section="' + cssAttrVal(sectionId) + '"]');
+    if (target && typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  function detectErrorSections(message, draft, saved) {
+    const text = String(message || '').toLowerCase();
+    const matched = [];
+    for (const pId of PROVIDER_IDS) {
+      if (text.includes(pId)) matched.push(pId);
+    }
+    if (/allowlocalhttp|allowprivatehttp|local http|private http|demomode|fetchbuildlogs|desktopnotifications|\bmode\b/.test(text)) {
+      matched.push('mode');
+    }
+    if (/pollinterval|polling interval/.test(text)) {
+      matched.push('polling');
+    }
+    if (matched.length > 0) return Array.from(new Set(matched));
+    return SETTINGS_SECTION_IDS.filter((id) => hasUnsavedSectionChanges(id, draft, saved));
+  }
+
   function renderProviderHeadActions(pId, h) {
+    const snap = state.snapshot;
+    const d = state.settingsDraft || (snap ? snap.settings : {});
     const title = PROVIDER_NAMES[pId] || pId;
     const busy = Boolean(state.checkingProviders[pId]);
-    const m = busy ? HEALTH_META.polling : (HEALTH_META[h.state] || HEALTH_META.disabled);
+    const isEnabled = Boolean(d[pId + 'Enabled']);
+    const m = providerAccordionStatus(pId, h, Boolean(snap && snap.paused), busy);
     return (
+      '<span class="acc-onoff ' + (isEnabled ? 'is-on' : 'is-off') + '" data-provider-onoff="' + esc(pId) + '">' +
+      (isEnabled ? 'On' : 'Off') +
+      '</span>' +
+      statusTagWithDot(m) +
       '<button type="button" class="btn btn-check" data-action="check-provider" data-provider="' + esc(pId) + '" ' +
       'aria-label="Check ' + esc(title) + '"' + (busy ? ' aria-disabled="true" aria-busy="true"' : '') + '>' +
       (busy ? 'Checking…' : 'Check') +
-      '</button>' +
-      tag(m.label, m.cls)
+      '</button>'
     );
   }
 
@@ -1219,15 +1318,17 @@
     const el = document.querySelector('[data-provider-head-actions="' + pId + '"]');
     if (!el) return;
     const h = state.snapshot.providers[pId];
+    const d = state.settingsDraft || state.snapshot.settings;
     const btn = el.querySelector('button[data-action="check-provider"]');
     if (!btn) {
       el.innerHTML = renderProviderHeadActions(pId, h);
       return;
     }
-    // Update the button in place with aria-disabled so keyboard focus stays on the exact same node.
+    // Update in place with aria-disabled so keyboard focus stays on the exact same button node.
     const busy = Boolean(state.checkingProviders[pId]);
+    const isEnabled = Boolean(d[pId + 'Enabled']);
     const title = PROVIDER_NAMES[pId] || pId;
-    const m = busy ? HEALTH_META.polling : (HEALTH_META[h.state] || HEALTH_META.disabled);
+    const m = providerAccordionStatus(pId, h, Boolean(state.snapshot.paused), busy);
     btn.textContent = busy ? 'Checking…' : 'Check';
     btn.setAttribute('aria-label', 'Check ' + title);
     if (busy) {
@@ -1237,12 +1338,18 @@
       btn.removeAttribute('aria-disabled');
       btn.removeAttribute('aria-busy');
     }
+    const onOffEl = el.querySelector('[data-provider-onoff]');
+    if (onOffEl) {
+      onOffEl.textContent = isEnabled ? 'On' : 'Off';
+      onOffEl.className = 'acc-onoff ' + (isEnabled ? 'is-on' : 'is-off');
+    }
     const existingTag = el.querySelector('.tag');
     if (existingTag) {
-      existingTag.outerHTML = tag(m.label, m.cls);
+      existingTag.outerHTML = statusTagWithDot(m);
     } else {
-      el.insertAdjacentHTML('beforeend', tag(m.label, m.cls));
+      el.insertAdjacentHTML('afterbegin', statusTagWithDot(m));
     }
+    updateSectionDirty(pId);
   }
 
   function updateProviderCheckSlot(pId) {
@@ -1271,23 +1378,52 @@
     const sec = snap.secretStatus;
     const keyringOk = sec.protection === 'os-keyring';
 
+    const groupBlock = (sectionId, title, summaryHtml, contentHtml) => {
+      const isOpen = Boolean(state.settingsExpanded[sectionId]);
+      const isDirty = hasUnsavedSectionChanges(sectionId, d, snap.settings);
+      return (
+        '<div class="acc-section" data-settings-section="' + esc(sectionId) + '">' +
+        '<div class="acc-head">' +
+        '<button type="button" class="acc-toggle" id="settings-head-' + esc(sectionId) + '" data-action="toggle-section" data-section="' + esc(sectionId) + '" aria-expanded="' + (isOpen ? 'true' : 'false') + '" aria-controls="settings-panel-' + esc(sectionId) + '">' +
+        '<span class="acc-chevron" aria-hidden="true">' + icon('arrow', 14) + '</span>' +
+        '<span class="acc-title-wrap"><span class="acc-title-row"><b>' + esc(title) + '</b>' +
+        '<span class="acc-dirty" data-section-dirty="' + esc(sectionId) + '">' + (isDirty ? 'Unsaved changes' : '') + '</span>' +
+        '</span></span>' +
+        '</button>' +
+        (summaryHtml ? '<div class="acc-summary">' + summaryHtml + '</div>' : '') +
+        '</div>' +
+        '<div class="acc-panel" id="settings-panel-' + esc(sectionId) + '" role="region" aria-labelledby="settings-head-' + esc(sectionId) + '"' + (isOpen ? '' : ' hidden') + '>' +
+        contentHtml +
+        '</div>' +
+        '</div>'
+      );
+    };
+
     const providerBlock = (pId, title, desc, fieldsHtml) => {
       const h = snap.providers[pId];
-      const m = HEALTH_META[h.state] || HEALTH_META.disabled;
       const enabledKey = pId + 'Enabled';
       const isEnabled = Boolean(d[enabledKey]);
       const hasSecret = sec.configured[pId];
       const tokenRequired = isEnabled && !hasSecret;
       const isDirty = hasUnsavedProviderChanges(pId, d, snap.settings);
+      const sectionDirty = hasUnsavedSectionChanges(pId, d, snap.settings);
+      const isOpen = Boolean(state.settingsExpanded[pId]);
       const tokenBtnLabel = hasSecret ? 'Replace token' : 'Save token';
       const isBeta = pId === 'jira' || pId === 'linear';
       const titleHtml = '<b>' + esc(title) + '</b>' + (isBeta ? ' <span class="beta-badge" data-beta-badge="' + pId + '">Beta</span>' : '');
       return (
-        '<div class="provider-card" data-provider-card="' + pId + '">' +
-        '<div class="spread provider-card-head">' +
-        '<div class="line grow">' + mark(pId) + '<div class="grow">' + titleHtml + '<div class="tiny">' + esc(desc) + '</div></div></div>' +
+        '<div class="provider-card acc-section" data-provider-card="' + pId + '" data-settings-section="' + pId + '">' +
+        '<div class="acc-head provider-card-head">' +
+        '<button type="button" class="acc-toggle" id="settings-head-' + pId + '" data-action="toggle-section" data-section="' + pId + '" aria-expanded="' + (isOpen ? 'true' : 'false') + '" aria-controls="settings-panel-' + pId + '">' +
+        '<span class="acc-chevron" aria-hidden="true">' + icon('arrow', 14) + '</span>' +
+        mark(pId) +
+        '<span class="acc-title-wrap"><span class="acc-title-row">' + titleHtml +
+        '<span class="acc-dirty" data-section-dirty="' + pId + '">' + (sectionDirty ? 'Unsaved changes' : '') + '</span>' +
+        '</span><span class="tiny cut">' + esc(desc) + '</span></span>' +
+        '</button>' +
         '<div class="line provider-head-actions" data-provider-head-actions="' + pId + '">' + renderProviderHeadActions(pId, h) + '</div>' +
         '</div>' +
+        '<div class="acc-panel" id="settings-panel-' + pId + '" role="region" aria-labelledby="settings-head-' + pId + '"' + (isOpen ? '' : ' hidden') + '>' +
         '<div data-provider-check-slot="' + pId + '">' + renderProviderCheckSlot(pId) + '</div>' +
         '<div class="group"><label class="check"><input type="checkbox" data-setting="' + enabledKey + '"' + (isEnabled ? ' checked' : '') + '> Turn on ' + esc(title) + '</label></div>' +
         fieldsHtml +
@@ -1309,32 +1445,48 @@
         tokenDocsHtml(pId) +
         '</div>' +
         '<div data-provider-status-slot="' + pId + '">' + renderProviderStatusSlot(pId, h, isDirty) + '</div>' +
+        '</div>' +
         '</div>'
       );
     };
 
+    const intervalLabel = d.pollIntervalSec === 180 ? '3 min' : d.pollIntervalSec + ' s';
+    const pollingSummary = tag(intervalLabel, 'gray') + (snap.paused ? statusTagWithDot({ label: 'Paused', dot: 'warn', cls: 'amber' }) : '');
+    const modeSummary = d.demoMode ? '<span class="demo">Demo</span>' : tag('Live', 'blue');
+
     const body =
       '<div class="spread"><span class="note"><b>' + esc(snap.brand + ' ' + snap.versionLabel) + '</b> · read-only monitoring</span>' +
       (snap.mode === 'demo' ? '<span class="demo">Demo</span>' : tag('Live', 'blue')) + '</div>' +
-      '<div class="group"><div class="label">Polling interval</div>' +
-      '<div class="switch">' +
-      [30, 60, 180].map((v) =>
-        '<button type="button" class="' + (d.pollIntervalSec === v ? 'on' : '') + '" data-action="pick-interval" data-interval="' + v + '">' +
-        (v === 180 ? '3 min' : v + ' s') + '</button>'
-      ).join('') +
-      '</div></div>' +
-      '<div class="group line" style="flex-wrap:wrap">' +
-      '<button type="button" class="btn" data-action="toggle-pause">' + icon(snap.paused ? 'play' : 'pause', 14) + (snap.paused ? 'Resume' : 'Pause') + ' polling</button>' +
+      '<div class="acc-toolbar">' +
+      '<button type="button" class="btn btn-sm" data-action="settings-expand-all">Expand all</button>' +
+      '<button type="button" class="btn btn-sm" data-action="settings-collapse-all">Collapse all</button>' +
       '</div>' +
-      '<div class="break">' +
-      '<div class="section">Mode & safety options</div>' +
-      '<div class="group"><label class="check"><input type="checkbox" data-setting="demoMode"' + (d.demoMode ? ' checked' : '') + '> Synthetic demo data (fully separate from real data)</label></div>' +
-      '<div class="group"><label class="check"><input type="checkbox" data-setting="fetchBuildLogs"' + (d.fetchBuildLogs ? ' checked' : '') + '> Fetch the tail of failed Jenkins build logs (redacted)</label></div>' +
-      '<div class="group"><label class="check"><input type="checkbox" data-setting="desktopNotifications"' + (d.desktopNotifications ? ' checked' : '') + '> Desktop notifications in addition to panel notifications</label></div>' +
-      '<div class="group"><label class="check"><input type="checkbox" data-setting="allowLocalHttp"' + (d.allowLocalHttp ? ' checked' : '') + '> Allow local HTTP (localhost only)</label></div>' +
-      '<div class="group"><label class="check"><input type="checkbox" data-setting="allowPrivateHttp"' + (d.allowPrivateHttp ? ' checked' : '') + '> Allow HTTP for private networks (RFC1918 IPv4 only)</label></div>' +
-      '<div class="hint-box warn" role="note"><b>Warning:</b> HTTP does not encrypt credentials or traffic. Use only on a trusted network or VPN, and prefer HTTPS. Allows only literal IPv4 addresses in 10.0.0.0/8, 172.16.0.0/12, or 192.168.0.0/16.</div>' +
-      '</div>' +
+      groupBlock(
+        'polling',
+        'Polling',
+        pollingSummary,
+        '<div class="group"><div class="label">Polling interval</div>' +
+        '<div class="switch">' +
+        [30, 60, 180].map((v) =>
+          '<button type="button" class="' + (d.pollIntervalSec === v ? 'on' : '') + '" data-action="pick-interval" data-interval="' + v + '">' +
+          (v === 180 ? '3 min' : v + ' s') + '</button>'
+        ).join('') +
+        '</div></div>' +
+        '<div class="group line" style="flex-wrap:wrap">' +
+        '<button type="button" class="btn" data-action="toggle-pause">' + icon(snap.paused ? 'play' : 'pause', 14) + (snap.paused ? 'Resume' : 'Pause') + ' polling</button>' +
+        '</div>'
+      ) +
+      groupBlock(
+        'mode',
+        'Mode & safety options',
+        modeSummary,
+        '<div class="group"><label class="check"><input type="checkbox" data-setting="demoMode"' + (d.demoMode ? ' checked' : '') + '> Synthetic demo data (fully separate from real data)</label></div>' +
+        '<div class="group"><label class="check"><input type="checkbox" data-setting="fetchBuildLogs"' + (d.fetchBuildLogs ? ' checked' : '') + '> Fetch the tail of failed Jenkins build logs (redacted)</label></div>' +
+        '<div class="group"><label class="check"><input type="checkbox" data-setting="desktopNotifications"' + (d.desktopNotifications ? ' checked' : '') + '> Desktop notifications in addition to panel notifications</label></div>' +
+        '<div class="group"><label class="check"><input type="checkbox" data-setting="allowLocalHttp"' + (d.allowLocalHttp ? ' checked' : '') + '> Allow local HTTP (localhost only)</label></div>' +
+        '<div class="group"><label class="check"><input type="checkbox" data-setting="allowPrivateHttp"' + (d.allowPrivateHttp ? ' checked' : '') + '> Allow HTTP for private networks (RFC1918 IPv4 only)</label></div>' +
+        '<div class="hint-box warn" role="note"><b>Warning:</b> HTTP does not encrypt credentials or traffic. Use only on a trusted network or VPN, and prefer HTTPS. Allows only literal IPv4 addresses in 10.0.0.0/8, 172.16.0.0/12, or 192.168.0.0/16.</div>'
+      ) +
       '<div class="break"><div class="section">Data sources (optional)</div>' +
       '<p class="note req-legend" data-required-legend="true"><span class="req-mark" aria-hidden="true">*</span> Required for enabled sources. Saved tokens do not need to be entered again.</p>' +
       providerBlock('kerjan', 'Kerjan', 'MCP list_tickets & get_ticket',
@@ -1892,6 +2044,7 @@
     if (action === 'open-settings') {
       state.settingsDraft = state.snapshot ? Object.assign({}, state.snapshot.settings) : null;
       state.settingsError = '';
+      state.settingsExpanded = {};
       state.secretFeedback = {};
       state.providerCheckFeedback = {};
       resetGitLabChecks(true);
@@ -1988,6 +2141,23 @@
       return;
     }
 
+    if (action === 'toggle-section') {
+      const sectionId = el.getAttribute('data-section');
+      if (!sectionId || !SETTINGS_SECTION_IDS.includes(sectionId)) return;
+      setSectionExpanded(sectionId, !state.settingsExpanded[sectionId]);
+      return;
+    }
+
+    if (action === 'settings-expand-all') {
+      for (const id of SETTINGS_SECTION_IDS) setSectionExpanded(id, true);
+      return;
+    }
+
+    if (action === 'settings-collapse-all') {
+      for (const id of SETTINGS_SECTION_IDS) setSectionExpanded(id, false);
+      return;
+    }
+
     if (action === 'check-provider') {
       const provider = el.getAttribute('data-provider');
       if (!provider || !PROVIDER_IDS.includes(provider)) return;
@@ -1999,6 +2169,7 @@
           message: 'Unsaved changes for ' + pName + '. Click Save settings before checking.'
         };
         updateProviderCheckSlot(provider);
+        scrollSectionErrorIntoView(provider, '[data-provider-check-feedback="' + provider + '"]');
         return;
       }
       state.checkingProviders[provider] = true;
@@ -2027,12 +2198,16 @@
       } finally {
         delete state.checkingProviders[provider];
       }
+      const checkFailed = Boolean(state.providerCheckFeedback[provider] && !state.providerCheckFeedback[provider].ok);
       if (protChanged && state.drawerKind === 'settings') {
+        if (checkFailed) state.settingsExpanded[provider] = true;
         showSettingsDrawer();
+        if (checkFailed) scrollSectionErrorIntoView(provider, '[data-provider-check-feedback="' + provider + '"]');
       } else {
         updateProviderHeadActions(provider);
         updateProviderCheckSlot(provider);
         updateProviderStatusSlot(provider);
+        if (checkFailed) scrollSectionErrorIntoView(provider, '[data-provider-check-feedback="' + provider + '"]');
       }
       return;
     }
@@ -2088,14 +2263,20 @@
         res = await req('delivery.updateSettings', state.settingsDraft);
       } catch (err) {
         state.settingsError = 'Failed to save settings: ' + safeErrText(err);
+        const errs = state.snapshot ? detectErrorSections(state.settingsError, state.settingsDraft, state.snapshot.settings) : [];
+        for (const sId of errs) setSectionExpanded(sId, true);
         updateSettingsBanner();
+        if (errs.length > 0) scrollSectionErrorIntoView(errs[0]);
         toast(state.settingsError, 6000);
         return;
       }
       if (res && res.snapshot) state.snapshot = res.snapshot;
       if (!res || !res.ok) {
         state.settingsError = (res && res.message) || 'Settings are not valid.';
+        const errs = state.snapshot ? detectErrorSections(state.settingsError, state.settingsDraft, state.snapshot.settings) : [];
+        for (const sId of errs) setSectionExpanded(sId, true);
         updateSettingsBanner();
+        if (errs.length > 0) scrollSectionErrorIntoView(errs[0]);
         toast(state.settingsError, 6000);
         return;
       }
@@ -2115,6 +2296,7 @@
       if (!token) {
         state.secretFeedback[provider] = { ok: false, kind: 'error', message: 'Enter a token first.' };
         updateProviderStatusSlot(provider);
+        scrollSectionErrorIntoView(provider, '[data-provider-status-slot="' + provider + '"] .provider-err');
         toast('Enter a token first.');
         return;
       }
@@ -2137,6 +2319,7 @@
         state.settingsError = errMsg;
         updateProviderStatusSlot(provider);
         updateSettingsBanner();
+        scrollSectionErrorIntoView(provider, '[data-provider-status-slot="' + provider + '"] .provider-err');
         toast(errMsg, 6000);
         return;
       }
@@ -2167,10 +2350,12 @@
         const errMsg = (res && res.message) || 'Failed to save the token.';
         state.secretFeedback[provider] = { ok: false, kind: 'error', message: errMsg };
         if (protChanged && state.drawerKind === 'settings') {
+          state.settingsExpanded[provider] = true;
           showSettingsDrawer();
         } else {
           updateProviderStatusSlot(provider);
         }
+        scrollSectionErrorIntoView(provider, '[data-provider-status-slot="' + provider + '"] .provider-err');
         toast(errMsg, 6000);
       }
       return;
@@ -2187,6 +2372,7 @@
         state.settingsError = errMsg;
         updateProviderStatusSlot(provider);
         updateSettingsBanner();
+        scrollSectionErrorIntoView(provider, '[data-provider-status-slot="' + provider + '"] .provider-err');
         toast(errMsg, 6000);
         return;
       }
@@ -2203,7 +2389,9 @@
       if (provider === 'gitlab') resetGitLabChecks(true);
       if (provider === 'github') resetGitHubChecks(true);
       toast(state.secretFeedback[provider].message);
+      if (!res || !res.ok) state.settingsExpanded[provider] = true;
       showSettingsDrawer();
+      if (!res || !res.ok) scrollSectionErrorIntoView(provider, '[data-provider-status-slot="' + provider + '"] .provider-err');
       return;
     }
 
@@ -2302,6 +2490,7 @@
       state.githubDiscovery.applyMessage = 'Applied ' + chosen.length + ' repository(ies). Click Save settings to keep them.';
       updateGitHubDiscoverySlot();
       updateProviderStatusSlot('github');
+      updateSectionDirty('github');
       toast(state.githubDiscovery.applyMessage, 4000);
       return;
     }
@@ -2412,6 +2601,7 @@
       state.gitlabDiscovery.applyMessage = 'Applied ' + chosen.length + ' project(s). Click Save settings to keep them.';
       updateGitLabDiscoverySlot();
       updateProviderStatusSlot('gitlab');
+      updateSectionDirty('gitlab');
       toast(state.gitlabDiscovery.applyMessage, 4000);
       return;
     }
@@ -2580,13 +2770,16 @@
         for (const pId of PROVIDER_IDS) {
           if ((PROVIDER_SETTING_KEYS[pId] || []).includes(settingKey)) {
             updateProviderStatusSlot(pId);
+            updateSectionDirty(pId);
           }
         }
+        if (MODE_SETTING_KEYS.includes(settingKey)) updateSectionDirty('mode');
         return;
       }
       const secretProv = el.getAttribute && el.getAttribute('data-secret-input');
       if (secretProv) {
         state.secretInputs[secretProv] = el.value;
+        updateSectionDirty(secretProv);
         return;
       }
       if (el.id === 'composeChatTitle' && state.draft) {
@@ -2622,6 +2815,11 @@
         if (settingKey === 'allowLocalHttp' || settingKey === 'allowPrivateHttp') {
           resetGitLabChecks(true);
           updateGitLabDiscoverySlot();
+          updateSectionDirty('gitlab');
+          updateSectionDirty('jenkins');
+        }
+        if (MODE_SETTING_KEYS.includes(settingKey)) {
+          updateSectionDirty('mode');
         }
         if (/Enabled$/.test(settingKey) && state.drawerKind === 'settings') {
           showSettingsDrawer();
