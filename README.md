@@ -22,6 +22,10 @@ An Orca plugin that monitors activity from **Jira Cloud**, **Linear**, **GitHub*
 
 ### From Orca Desktop
 
+**From the Orca catalog (recommended):** Open **Settings** → **Plugins** → **Plugin settings** → **Catalog sources…**, enter `https://github.com/stablyai/orca-community-plugins.git` in **Git URL**, and click **Add source**. Then search for **Delivery Desk** in **Search plugins**, click **Install**, and approve the permissions after reviewing them.
+
+**From a GitHub source:**
+
 1. Open the **Plugins** section in Orca Desktop.
 2. Choose to install from a GitHub source, then enter `oddieradhie/orca-delivery-desk`. Menu names can differ between Orca versions.
 3. Review the list of permissions and the fingerprint shown (see the section below), then approve if they match.
