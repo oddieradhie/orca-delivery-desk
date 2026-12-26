@@ -609,7 +609,13 @@ export default function activate(orca: OrcaWorkerApi): void {
               previousTickets.set(t.key, { state: t.state, updatedAt: t.updatedAt })
             }
           }
-          return fetchJira({ settings, token: secretCache.jira, accountCache: jiraAccountCache, previousTickets })
+          const previousEvents = new Map<string, { title: string; author: string; stateLabel?: string; stateTone?: ActivityEvent['stateTone'] }>()
+          for (const ev of liveState.events) {
+            if (ev.provider === 'jira' && ev.kind === 'status') {
+              previousEvents.set(ev.id, { title: ev.title, author: ev.author, stateLabel: ev.stateLabel, stateTone: ev.stateTone })
+            }
+          }
+          return fetchJira({ settings, token: secretCache.jira, accountCache: jiraAccountCache, previousTickets, previousEvents })
         })
       },
       linear: {
@@ -623,7 +629,13 @@ export default function activate(orca: OrcaWorkerApi): void {
               previousTickets.set(t.key, { state: t.state, updatedAt: t.updatedAt })
             }
           }
-          return fetchLinear({ settings, token: secretCache.linear, previousTickets })
+          const previousEvents = new Map<string, { title: string; author: string; stateLabel?: string; stateTone?: ActivityEvent['stateTone'] }>()
+          for (const ev of liveState.events) {
+            if (ev.provider === 'linear' && ev.kind === 'status') {
+              previousEvents.set(ev.id, { title: ev.title, author: ev.author, stateLabel: ev.stateLabel, stateTone: ev.stateTone })
+            }
+          }
+          return fetchLinear({ settings, token: secretCache.linear, previousTickets, previousEvents })
         }
       },
       github: {

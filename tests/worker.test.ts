@@ -6358,4 +6358,148 @@ describe('worker integration', () => {
       globalThis.fetch = origFetch
     }
   })
+
+  test('Jira and Linear status changes (and status + comment) keep title, source author, and unread state across 3 polls and restart', async () => {
+    const origFetch = globalThis.fetch
+    let t = Date.now() - 3600_000
+    const iso = (x: number) => new Date(x).toISOString()
+    const jIssue: Record<string, unknown> = {
+      id: '1',
+      key: 'ST-1',
+      fields: {
+        summary: 'Jira status test',
+        status: { name: 'To Do', statusCategory: { key: 'new' } },
+        created: iso(t - 86_400_000),
+        updated: iso(t),
+        creator: { accountId: 'o', displayName: 'Sari' },
+        assignee: { accountId: 'me', displayName: 'Me' },
+        project: { key: 'ST', name: 'ST' },
+        comment: { comments: [], total: 0 }
+      }
+    }
+    const lIssue: Record<string, unknown> = {
+      id: 'lin-st',
+      identifier: 'LST-1',
+      title: 'Linear status test',
+      url: 'https://linear.app/x/issue/LST-1',
+      createdAt: iso(t - 86_400_000),
+      updatedAt: iso(t),
+      state: { name: 'Todo', type: 'unstarted' },
+      creator: { id: 'o', name: 'Sari' },
+      assignee: { id: 'me', name: 'Me' },
+      team: { key: 'LST', name: 'LST' },
+      comments: { nodes: [] }
+    }
+    globalThis.fetch = (async (url: string | URL | Request) => {
+      const u = String(url)
+      const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      if (u.includes('/myself')) return json({ accountId: 'me', displayName: 'Me' })
+      if (u.includes('search/jql')) return json({ issues: [jIssue], isLast: true })
+      if (u.startsWith('https://api.linear.app/graphql')) {
+        return json({ data: { viewer: { id: 'me' }, issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [lIssue] } } })
+      }
+      return json({})
+    }) as typeof fetch
+
+    let h = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: {
+        ...DEFAULT_SETTINGS,
+        demoMode: false,
+        jiraEnabled: true,
+        jiraUrl: 'https://synth-team.atlassian.net',
+        jiraEmail: 'user@example.invalid',
+        jiraProjects: 'ST',
+        linearEnabled: true,
+        linearTeams: 'LST'
+      },
+      secrets: { 'jira.token': 'jr', 'linear.token': 'ln' }
+    })
+    try {
+      const pollBoth = async () => {
+        await h.request('delivery.pollProvider', { provider: 'jira' })
+        await h.request('delivery.pollProvider', { provider: 'linear' })
+        return h.request<AppSnapshot>('delivery.getState')
+      }
+      // Baseline
+      assert.equal((await pollBoth()).unreadCount, 0)
+
+      // Status-only change -> stays "Status In Review" by source name ("Jira"/"Linear") across 3 polls.
+      const t1 = t + 1_000
+      const jFields = jIssue.fields as Record<string, unknown>
+      jFields.status = { name: 'In Review', statusCategory: { key: 'indeterminate' } }
+      jFields.updated = iso(t1)
+      lIssue.state = { name: 'In Review', type: 'started' }
+      lIssue.updatedAt = iso(t1)
+      for (let i = 0; i < 3; i++) {
+        const s = await pollBoth()
+        const jEv = s.events.find((e) => e.id === `jira:status:ST-1:${Date.parse(iso(t1))}`)
+        const lEv = s.events.find((e) => e.id === `linear:status:LST-1:${Date.parse(iso(t1))}`)
+        assert.equal(jEv?.title, 'Status In Review')
+        assert.equal(jEv?.author, 'Jira')
+        assert.equal(jEv?.unread, true)
+        assert.equal(lEv?.title, 'Status In Review')
+        assert.equal(lEv?.author, 'Linear')
+        assert.equal(lEv?.unread, true)
+      }
+
+      // Status + comment together -> both stay present and unread across polls and restart.
+      const t2 = t + 9_000
+      jFields.status = { name: 'Done', statusCategory: { key: 'done' } }
+      jFields.updated = iso(t2)
+      jFields.comment = {
+        comments: [{ id: 'jc1', author: { accountId: 'o', displayName: 'Sari' }, body: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Done note' }] }] }, created: iso(t2), updated: iso(t2) }],
+        total: 1
+      }
+      lIssue.state = { name: 'Done', type: 'completed' }
+      lIssue.updatedAt = iso(t2)
+      lIssue.comments = { nodes: [{ id: 'lc1', body: 'Done note', createdAt: iso(t2), updatedAt: iso(t2), user: { id: 'o', name: 'Sari' } }] }
+
+      await pollBoth()
+      await pollBoth()
+      const saved = JSON.parse(JSON.stringify(h.data()))
+      await h.deactivate()
+      h = await mountTestWorker(workerModule, saved)
+      const afterRestart = await pollBoth()
+      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 0)
+      const jDone = afterRestart.events.find((e) => e.id === `jira:status:ST-1:${Date.parse(iso(t2))}`)
+      const lDone = afterRestart.events.find((e) => e.id === `linear:status:LST-1:${Date.parse(iso(t2))}`)
+      assert.equal(jDone?.title, 'Status Done')
+      assert.equal(jDone?.author, 'Jira')
+      assert.equal(jDone?.unread, true)
+      assert.equal(lDone?.title, 'Status Done')
+      assert.equal(lDone?.author, 'Linear')
+      assert.equal(lDone?.unread, true)
+      assert.equal(afterRestart.events.find((e) => e.id === 'jira:comment:ST-1:jc1')?.unread, true)
+      assert.equal(afterRestart.events.find((e) => e.id === 'linear:comment:lc1')?.unread, true)
+
+      // Comment-only on a later poll emits only the comment (no spurious status event).
+      const t3 = t + 20_000
+      jFields.updated = iso(t3)
+      ;(jFields.comment as { comments: Array<Record<string, unknown>> }).comments.push({
+        id: 'jc2',
+        author: { accountId: 'o', displayName: 'Sari' },
+        body: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Follow up' }] }] },
+        created: iso(t3),
+        updated: iso(t3)
+      })
+      lIssue.updatedAt = iso(t3)
+      ;(lIssue.comments as { nodes: Array<Record<string, unknown>> }).nodes.push({
+        id: 'lc2',
+        body: 'Follow up',
+        createdAt: iso(t3),
+        updatedAt: iso(t3),
+        user: { id: 'o', name: 'Sari' }
+      })
+      await pollBoth()
+      const afterCommentOnly = await pollBoth()
+      assert.equal(afterCommentOnly.events.find((e) => e.id === `jira:status:ST-1:${Date.parse(iso(t3))}`), undefined)
+      assert.equal(afterCommentOnly.events.find((e) => e.id === `linear:status:LST-1:${Date.parse(iso(t3))}`), undefined)
+      assert.equal(afterCommentOnly.events.find((e) => e.id === 'jira:comment:ST-1:jc2')?.unread, true)
+      assert.equal(afterCommentOnly.events.find((e) => e.id === 'linear:comment:lc2')?.unread, true)
+    } finally {
+      await h.deactivate()
+      globalThis.fetch = origFetch
+    }
+  })
 })

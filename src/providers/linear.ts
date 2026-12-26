@@ -21,6 +21,7 @@ export interface LinearProviderOptions {
   fetchImpl?: typeof fetch
   timeoutMs?: number
   previousTickets?: ReadonlyMap<string, { state: string; updatedAt: number }>
+  previousEvents?: ReadonlyMap<string, { title: string; author: string; stateLabel?: string; stateTone?: BadgeTone }>
 }
 
 const ISSUES_QUERY = `query DeliveryIssues($teams: [String!], $since: DateTimeOrDuration!, $first: Int!, $after: String) {
@@ -149,7 +150,7 @@ export async function fetchLinear(options: LinearProviderOptions): Promise<Provi
     }
     const viewerId = typeof parsed?.data?.viewer?.id === 'string' && parsed.data.viewer.id ? parsed.data.viewer.id : null
     for (const issue of connection.nodes) {
-      collectIssue(issue, extraSecrets, now, viewerId, options.previousTickets, tickets, events)
+      collectIssue(issue, extraSecrets, now, viewerId, options.previousTickets, options.previousEvents, tickets, events)
     }
     const pageInfo = connection?.pageInfo
     if (!pageInfo?.hasNextPage || !pageInfo.endCursor) break
@@ -192,6 +193,7 @@ function collectIssue(
   now: number,
   viewerId: string | null,
   previousTickets: ReadonlyMap<string, { state: string; updatedAt: number }> | undefined,
+  previousEvents: ReadonlyMap<string, { title: string; author: string; stateLabel?: string; stateTone?: BadgeTone }> | undefined,
   tickets: Omit<TicketRecord, 'follow' | 'correlation'>[],
   events: Omit<ActivityEvent, 'unread' | 'isBaseline' | 'correlation'>[]
 ): void {
@@ -246,6 +248,8 @@ function collectIssue(
     })
   }
   const comments = issue.comments?.nodes ?? []
+  const statusEvId = `linear:status:${identifier}:${updatedAt}`
+  const prevStatusEv = previousEvents?.get(statusEvId)
   const prevTicket = previousTickets?.get(ticketKey)
   const statusChanged = Boolean(prevTicket && prevTicket.state !== statusName)
   const commentAtUpdatedAt = comments.some((c) => {
@@ -254,15 +258,30 @@ function collectIssue(
     return cTs > 0 && Math.abs(cTs - updatedAt) <= 1_000
   })
 
-  if (createdAt === null || updatedAt !== createdAt) {
+  if (prevStatusEv) {
+    events.push({
+      id: statusEvId,
+      provider: 'linear',
+      ticketKey,
+      kind: 'status',
+      title: prevStatusEv.title,
+      author: prevStatusEv.author,
+      subtitle: `${identifier} · ${teamKey}`,
+      body: title,
+      url: issueUrl,
+      stateLabel: prevStatusEv.stateLabel ?? statusName,
+      stateTone: prevStatusEv.stateTone ?? tone,
+      timestamp: updatedAt
+    })
+  } else if (createdAt === null || updatedAt !== createdAt) {
     if (statusChanged) {
       events.push({
-        id: `linear:status:${identifier}:${updatedAt}`,
+        id: statusEvId,
         provider: 'linear',
         ticketKey,
         kind: 'status',
         title: `Status ${statusName}`,
-        author: assignee,
+        author: 'Linear',
         subtitle: `${identifier} · ${teamKey}`,
         body: title,
         url: issueUrl,
@@ -272,7 +291,7 @@ function collectIssue(
       })
     } else if (!commentAtUpdatedAt) {
       events.push({
-        id: `linear:status:${identifier}:${updatedAt}`,
+        id: statusEvId,
         provider: 'linear',
         ticketKey,
         kind: 'status',

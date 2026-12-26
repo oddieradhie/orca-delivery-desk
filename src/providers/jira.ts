@@ -48,6 +48,7 @@ export interface JiraProviderOptions {
   timeoutMs?: number
   accountCache?: JiraAccountCache
   previousTickets?: ReadonlyMap<string, { state: string; updatedAt: number }>
+  previousEvents?: ReadonlyMap<string, { title: string; author: string; stateLabel?: string; stateTone?: BadgeTone }>
 }
 
 interface JiraAdfNode {
@@ -288,7 +289,7 @@ export async function fetchJira(options: JiraProviderOptions): Promise<ProviderF
   }
 
   for (const issue of rawIssues) {
-    collectIssue(issue, urlCheck.url, extraSecrets, now, myAccountId, options.previousTickets, tickets, events)
+    collectIssue(issue, urlCheck.url, extraSecrets, now, myAccountId, options.previousTickets, options.previousEvents, tickets, events)
   }
 
   return { tickets, events }
@@ -301,6 +302,7 @@ function collectIssue(
   now: number,
   myAccountId: string | null,
   previousTickets: ReadonlyMap<string, { state: string; updatedAt: number }> | undefined,
+  previousEvents: ReadonlyMap<string, { title: string; author: string; stateLabel?: string; stateTone?: BadgeTone }> | undefined,
   tickets: Omit<TicketRecord, 'follow' | 'correlation'>[],
   events: Omit<ActivityEvent, 'unread' | 'isBaseline' | 'correlation'>[]
 ): void {
@@ -363,6 +365,8 @@ function collectIssue(
     .sort((a, b) => pickTimestamp(b.created ?? b.updated, 0) - pickTimestamp(a.created ?? a.updated, 0))
     .slice(0, COMMENTS_PER_ISSUE)
 
+  const statusEvId = `jira:status:${key}:${updatedAt}`
+  const prevStatusEv = previousEvents?.get(statusEvId)
   const prevTicket = previousTickets?.get(ticketKey)
   const statusChanged = Boolean(prevTicket && prevTicket.state !== statusName)
   const commentAtUpdatedAt = comments.some((c) => {
@@ -372,15 +376,30 @@ function collectIssue(
     return cTs > 0 && Math.abs(cTs - updatedAt) <= 1_000
   })
 
-  if (createdAt === null || updatedAt !== createdAt) {
+  if (prevStatusEv) {
+    events.push({
+      id: statusEvId,
+      provider: 'jira',
+      ticketKey,
+      kind: 'status',
+      title: prevStatusEv.title,
+      author: prevStatusEv.author,
+      subtitle: `${key} · ${projectKey}`,
+      body: title,
+      url: issueUrl,
+      stateLabel: prevStatusEv.stateLabel ?? statusName,
+      stateTone: prevStatusEv.stateTone ?? tone,
+      timestamp: updatedAt
+    })
+  } else if (createdAt === null || updatedAt !== createdAt) {
     if (statusChanged) {
       events.push({
-        id: `jira:status:${key}:${updatedAt}`,
+        id: statusEvId,
         provider: 'jira',
         ticketKey,
         kind: 'status',
         title: `Status ${statusName}`,
-        author: assignee,
+        author: 'Jira',
         subtitle: `${key} · ${projectKey}`,
         body: title,
         url: issueUrl,
@@ -390,7 +409,7 @@ function collectIssue(
       })
     } else if (!commentAtUpdatedAt) {
       events.push({
-        id: `jira:status:${key}:${updatedAt}`,
+        id: statusEvId,
         provider: 'jira',
         ticketKey,
         kind: 'status',
