@@ -3,6 +3,13 @@
 All notable changes to **Delivery Desk** are recorded in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.3.4] - 2026-12-26
+
+### Changed
+- **Readable status names everywhere**: added one shared status display rule (`formatStatusLabel` / `formatStatusSuffix` / `formatFieldLabel` in `src/core/ticketStatus.ts`, mirrored in `src/panel/app.js`) that formats machine-style statuses (`in_progress` / `in-progress` / `INPROGRESS` → **In progress**, `todo` / `to_do` → **To do**, `not_started` → **Not started**, `waiting_for_customer` → **Waiting for customer**, `NOT_BUILT` → **Not built**, `action_required` → **Action required**, keeping **QA**, **UAT**, **PR**, **MR**, **CI** capitalized) while leaving human-written names (such as `"In Review"`, `"Menunggu Klien"`, `"QA di Staging"`) and free text (titles, descriptions, comments, and status notes with identifiers like `tenant_id` or `not_found`) untouched. Applied across rows, cards, Board custom columns (deduplicating raw spellings of the same status), detail and ticket activity badges, History, event cards, status selects and quick menu, feedback messages, GitHub Actions conclusions, Jenkins build results (including title suffixes), Kerjan history field names (`story_points` → **Story points**, values unchanged), desktop and in-panel notifications, and Send to Orca drafts. Stored ticket states, API calls, status IDs, bucket mapping, tones, bindings, event IDs, and conflict checks stay raw; search matches both raw and readable forms; upgrades from v0.3.3 are silent and pre-upgrade stored status texts display cleanly before the next poll.
+- **Demo mode raw values**: updated synthetic `DEMO-101` (`in_progress`) and `DEMO-104` (`not_started`) and added a raw Kerjan status history event (`todo → in_progress`) with a free-text note containing `tenant_id` and `not_found`.
+- Bumped version to **0.3.4** across `orca-plugin.json`, `package.json`, `src/protocol.ts`, `src/core/ticketDetail.ts`, `src/core/ticketWrites.ts`, `src/core/workViews.ts`, `src/panel/index.html`, `src/panel/app.js`, `README.md`, and tests. No new manifest capabilities; grants are unchanged from v0.3.3.
+
 ## [0.3.3] - 2026-12-26
 
 ### Fixed

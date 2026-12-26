@@ -131,8 +131,8 @@ function makeSnapshot(overrides: Partial<AppSnapshot> = {}): AppSnapshot {
     updatedAt: now
   }
   return {
-    version: '0.3.3',
-    versionLabel: 'v0.3.3',
+    version: '0.3.4',
+    versionLabel: 'v0.3.4',
     brand: 'Delivery Desk',
     mode: 'live',
     revision: 1,
@@ -3133,7 +3133,7 @@ window.orca.shell.openExternal = async function (url) {
       await click(page, '#tab-board')
       await waitFor(page, 'document.querySelectorAll(".board-col").length === 5')
       // Custom status column "Blocked" kept its real name; Jira error banner has Check button.
-      assert.ok(await page.evaluate<boolean>('Boolean(document.querySelector(\'[data-board-col="other:Blocked"]\'))'))
+      assert.ok(await page.evaluate<boolean>('Boolean(document.querySelector(\'[data-board-col="other:blocked"]\'))'))
       assert.match(await page.evaluate<string>('document.querySelector("#workViewSlot").innerText'), /Jira timeout/)
       assert.ok(await page.evaluate<boolean>('Boolean(document.querySelector(\'[data-action="work-check-source"][data-provider="jira"]\'))'))
 
@@ -5124,6 +5124,123 @@ window.orca.shell.openExternal = async function (url) {
     } finally {
       cdp.close()
       await fetch(`http://127.0.0.1:${debugPort}/json/close/${info.id}`).catch(() => undefined)
+    }
+  })
+
+  test('v0.3.4 readable status labels across row, card, Board custom column dedup, detail, History, quick menu, search, and Send to Orca', async () => {
+    const now = Date.now()
+    const snap = makeSnapshot({
+      mode: 'live',
+      settings: { ...makeSnapshot().settings, demoMode: false, allowTicketWrites: true, kerjanEnabled: true, kerjanUrl: 'https://kj.example.invalid/mcp' },
+      tickets: [
+        { key: 'TK-1', title: 'Export tenant_id CSV', state: 'in_progress', provider: 'kerjan', statusBucket: 'in_progress', tone: 'blue', repo: 'svc', follow: false, assignee: 'Alex', correlation: { status: 'cocok', reason: 'r' }, updatedAt: now },
+        { key: 'TK-2', title: 'Client follow up', state: 'waiting_for_customer', provider: 'kerjan', statusBucket: 'other', tone: 'gray', repo: 'svc', follow: false, assignee: 'Alex', correlation: { status: 'cocok', reason: 'r' }, updatedAt: now - 1000 },
+        { key: 'TK-3', title: 'Second wait ticket', state: 'Waiting for customer', provider: 'kerjan', statusBucket: 'other', tone: 'gray', repo: 'svc', follow: false, assignee: 'Alex', correlation: { status: 'cocok', reason: 'r' }, updatedAt: now - 2000 }
+      ],
+      events: [
+        {
+          id: 'kerjan:status:TK-1:h1',
+          provider: 'kerjan',
+          ticketKey: 'TK-1',
+          kind: 'status',
+          title: 'Status: in_progress',
+          author: 'Sarah',
+          subtitle: 'todo → in_progress',
+          body: 'Status changed from todo to in_progress.\nKeep tenant_id unchanged.',
+          stateLabel: 'in_progress',
+          stateTone: 'blue',
+          timestamp: now,
+          unread: true,
+          isBaseline: false,
+          correlation: { status: 'cocok', reason: 'r' }
+        }
+      ]
+    })
+    const scenario = `
+      window.__handlers['delivery.getWorkView'] = async function () {
+        const rows = window.__snapshot.tickets.map((t) => Object.assign({}, t, { assignedToMe: true }));
+        return {
+          view: 'board', source: 'all', assignedToMe: true, generatedAt: ${now},
+          sources: [{ provider: 'kerjan', status: 'ok', sprints: [], tickets: rows, totalCount: rows.length, truncated: false }],
+          sprints: [], tickets: rows, totalCount: rows.length, truncated: false
+        };
+      };
+      window.__handlers['delivery.getTicketDetail'] = async function (input) {
+        return { ok: true, mode: 'live', ticketKey: input.ticketKey, provider: 'kerjan', description: 'Check tenant_id not_found', comments: [], totalComments: 0, updatedAt: ${now} };
+      };
+      window.__handlers['delivery.getTicketWriteMeta'] = async function (input) {
+        return {
+          ok: true, binding: 'b1', mode: 'live',
+          canChangeStatus: true,
+          statusOptions: [{ id: 'in_review', label: 'in_review', category: 'review' }],
+          canComment: false, canEdit: false, assignees: [],
+          ticket: { key: input.ticketKey, provider: 'kerjan', title: input.ticketKey, description: 'd', descriptionEditable: false, state: 'in_progress', estimate: null, estimateSupported: false, assigneeId: null, assigneeSupported: false, unassignAllowed: false, updatedAt: ${now} }
+        };
+      };
+    `
+    const page = await openPage(snap, scenario)
+    try {
+      // 1. Inbox row shows "In progress" (no raw "in_progress").
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\'))')
+      const rowText = await page.evaluate<string>('document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\').textContent')
+      assert.ok(rowText.includes('In progress'))
+      assert.equal(rowText.includes('in_progress'), false)
+
+      // 2. Search matches both "in_progress" and "in progress".
+      for (const q of ['in_progress', 'in progress']) {
+        await page.evaluate(`(() => {
+          const inp = document.getElementById('searchInput');
+          inp.value = ${JSON.stringify(q)};
+          inp.dispatchEvent(new Event('input', { bubbles: true }));
+        })()`)
+        await sleep(30)
+        assert.equal(await page.evaluate<boolean>('Boolean(document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\'))'), true, `search ${q} should match TK-1`)
+      }
+      await page.evaluate(`(() => {
+        const inp = document.getElementById('searchInput');
+        inp.value = '';
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`)
+
+      // 3. Quick status menu shows "In review" (not raw "in_review").
+      await click(page, '[data-action="open-quick-status"][data-key="TK-1"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'.quick-status-opt\'))')
+      const optText = await page.evaluate<string>('document.querySelector(\'.quick-status-opt\').textContent')
+      assert.equal(optText.trim(), 'In review')
+      await click(page, '[data-action="close-quick-status"]')
+
+      // 4. Detail badge, History drawer, and note with tenant_id untouched.
+      await click(page, '[data-action="choose-ticket"][data-key="TK-1"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'.detail [data-action="open-history"]\'))')
+      const detailText = await page.evaluate<string>('document.querySelector(".detail").textContent')
+      assert.ok(detailText.includes('In progress'))
+      assert.equal(detailText.includes('in_progress'), false)
+      assert.ok(detailText.includes('tenant_id'))
+
+      await click(page, '[data-action="open-history"]')
+      await waitFor(page, 'Boolean(document.querySelector(".drawer"))')
+      const histText = await page.evaluate<string>('document.querySelector(".drawer").textContent')
+      assert.ok(histText.includes('Status: In progress'))
+      assert.ok(histText.includes('Status changed from To do to In progress.'))
+      assert.ok(histText.includes('tenant_id'))
+      assert.equal(histText.includes('in_progress'), false)
+      await click(page, '[data-action="close-layer"]')
+
+      // 5. Board card & custom column deduplication ("waiting_for_customer" + "Waiting for customer" -> ONE column).
+      await click(page, '#tab-board')
+      await waitFor(page, 'document.querySelectorAll(".board-col").length > 0')
+      const boardInfo = await page.evaluate<{ colHeads: string[]; tk1Card: string }>(`(() => ({
+        colHeads: Array.from(document.querySelectorAll('.board-col-head')).map((el) => el.textContent.trim()),
+        tk1Card: document.querySelector('.work-card[data-key="TK-1"]').textContent
+      }))()`)
+      assert.ok(boardInfo.tk1Card.includes('In progress'))
+      assert.equal(boardInfo.tk1Card.includes('in_progress'), false)
+      const waitCols = boardInfo.colHeads.filter((h) => h.includes('Waiting for customer'))
+      assert.equal(waitCols.length, 1, 'duplicate Waiting for customer columns: ' + JSON.stringify(boardInfo.colHeads))
+      assert.ok(waitCols[0].includes('2'))
+      assert.equal(boardInfo.colHeads.some((h) => h.includes('waiting_for_customer')), false)
+    } finally {
+      await page.close()
     }
   })
 })

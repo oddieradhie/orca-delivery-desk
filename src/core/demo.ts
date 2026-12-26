@@ -24,7 +24,7 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
     {
       key: 'DEMO-101',
       title: 'Export transaction summary to CSV',
-      state: 'In progress',
+      state: 'in_progress',
       provider: 'kerjan',
       statusBucket: 'in_progress',
       tone: 'blue',
@@ -136,7 +136,7 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
     {
       key: 'DEMO-104',
       title: 'Search the list by label',
-      state: 'Not started',
+      state: 'not_started',
       provider: 'kerjan',
       statusBucket: 'todo',
       tone: 'gray',
@@ -168,6 +168,23 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
       repo: 'reporting-service',
       timestamp: now - 2 * MINUTE,
       unread: true,
+      correlation: { status: 'cocok', reason: 'Synthetic demo data.', matchedBy: ['key'] }
+    },
+    {
+      id: 'demo:kerjan:DEMO-101:status:1',
+      provider: 'kerjan',
+      ticketKey: 'DEMO-101',
+      kind: 'status',
+      title: 'Status: in_progress',
+      author: 'Alex',
+      subtitle: 'todo → in_progress',
+      body: 'Status changed from todo to in_progress.\nKeep tenant_id and not_found unchanged.',
+      url: 'https://kerjan.example.invalid/tickets/DEMO-101',
+      repo: 'reporting-service',
+      stateLabel: 'in_progress',
+      stateTone: 'blue',
+      timestamp: now - 4 * MINUTE,
+      unread: false,
       correlation: { status: 'cocok', reason: 'Synthetic demo data.', matchedBy: ['key'] }
     },
     {

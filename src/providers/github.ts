@@ -12,7 +12,7 @@ import type {
 import { extractTicketKeys } from '../core/correlate'
 import { githubTicketKey } from '../core/keys'
 import { redactSecrets, sanitizeErrorMessage, sanitizePersonName, truncateText, validateExternalLink } from '../core/security'
-import { mapTicketBucket } from '../core/ticketStatus'
+import { formatStatusLabel, formatStatusSuffix, mapTicketBucket } from '../core/ticketStatus'
 import { parseScopeList } from './gitlab'
 import { ProviderHttpError, safeFetchText } from './http'
 
@@ -905,11 +905,13 @@ async function fetchActionsForRepo(
         ? { label: 'Running', tone: 'blue', suffix: 'running' }
         : conclusion === 'success'
           ? { label: 'Succeeded', tone: 'green', suffix: 'succeeded' }
-          : conclusion === 'failure' || conclusion === 'timed_out' || conclusion === 'action_required'
-            ? { label: 'Failed', tone: 'red', suffix: conclusion === 'timed_out' ? 'timed out' : 'failed' }
-            : conclusion === 'cancelled' || conclusion === 'skipped'
-              ? { label: 'Cancelled', tone: 'gray', suffix: conclusion }
-              : { label: conclusion || 'Done', tone: 'gray', suffix: conclusion || 'finished' }
+          : conclusion === 'action_required'
+            ? { label: 'Action required', tone: 'red', suffix: 'action required' }
+            : conclusion === 'failure' || conclusion === 'timed_out'
+              ? { label: 'Failed', tone: 'red', suffix: conclusion === 'timed_out' ? 'timed out' : 'failed' }
+              : conclusion === 'cancelled' || conclusion === 'skipped'
+                ? { label: 'Cancelled', tone: 'gray', suffix: conclusion }
+                : { label: formatStatusLabel(conclusion, 'Done'), tone: 'gray', suffix: conclusion ? formatStatusSuffix(conclusion) : 'finished' }
 
     const hintKeys = extractTicketKeys([wfName, run.display_title ?? '', run.head_branch ?? '', run.head_commit?.message ?? ''].join(' '))
     const guessedKey = hintKeys.length === 1 ? hintKeys[0] : null
@@ -919,7 +921,7 @@ async function fetchActionsForRepo(
       run.display_title ? truncateText(redactSecrets(run.display_title, extraSecrets), 260) : '',
       branch ? `Branch: ${branch}` : '',
       sha ? `SHA: ${sha.slice(0, 12)}` : '',
-      conclusion ? `Conclusion: ${conclusion}` : `Status: ${status || 'queued'}`
+      conclusion ? `Conclusion: ${formatStatusLabel(conclusion)}` : `Status: ${formatStatusLabel(status || 'queued')}`
     ].filter(Boolean)
 
     events.push({

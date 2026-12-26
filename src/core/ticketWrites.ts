@@ -20,6 +20,7 @@ import { WRITABLE_PROVIDER_IDS } from '../protocol'
 import { canonicalTicketKey, jiraTicketKey, linearTicketKey } from './keys'
 import { redactSecrets, sanitizeErrorMessage, sanitizePersonName, truncateText, validateExternalLink, validateServiceUrl } from './security'
 import { getDemoTicketDescription } from './ticketDetail'
+import { formatStatusLabel } from './ticketStatus'
 import { isAtlassianCloudUrl, validateJiraConfig } from '../providers/jira'
 import { validateLinearConfig } from '../providers/linear'
 import { parseMcpResponseBody, validateKerjanConfig, type KerjanAssigneeCache } from '../providers/kerjan'
@@ -246,7 +247,7 @@ function buildKerjanStatusOptions(
     }
     return { canChangeStatus: true, options }
   }
-  return { canChangeStatus: false, statusBlockedReason: `No Kerjan transitions available from "${currentState}".`, options: [] }
+  return { canChangeStatus: false, statusBlockedReason: `No Kerjan transitions available from "${formatStatusLabel(currentState)}".`, options: [] }
 }
 
 // --- Demo write store (never touches network) ---
@@ -378,7 +379,7 @@ export class DemoTicketWriteStore {
     this.tickets.set(cur.key, next)
     return {
       ok: true,
-      message: `Status updated to ${opt.label} (demo).`,
+      message: `Status updated to ${formatStatusLabel(opt.label)} (demo).`,
       ticket: next,
       statusOptions: this.getMeta(cur.key, input.provider, fallback).statusOptions
     }
@@ -562,7 +563,7 @@ async function createKerjanClient(ctx: LiveTicketWriteContext, url: string, orig
     return result
   }
 
-  await sendRpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'delivery-desk', version: '0.3.3' } })
+  await sendRpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'delivery-desk', version: '0.3.4' } })
   const toolsList = unwrap(await sendRpc('tools/list')) as { tools?: Array<{ name?: string; inputSchema?: { properties?: Record<string, unknown> } }> }
   const toolMap = new Map<string, Record<string, { type?: string | string[] }>>()
   for (const t of Array.isArray(toolsList?.tools) ? toolsList.tools : []) {
@@ -991,11 +992,11 @@ export async function updateLiveTicketStatus(
       } catch {
         return {
           ok: true,
-          message: `Status updated to ${opt.label}. The updated details will be shown again on the next check.`
+          message: `Status updated to ${formatStatusLabel(opt.label)}. The updated details will be shown again on the next check.`
         }
       }
       const nextSt = buildKerjanStatusOptions(updated.kind, updated.state, updated.assigneeId, c.myId)
-      return { ok: true, message: `Status updated to ${opt.label}.`, ticket: updated, statusOptions: nextSt.options }
+      return { ok: true, message: `Status updated to ${formatStatusLabel(opt.label)}.`, ticket: updated, statusOptions: nextSt.options }
     }
 
     if (target.provider === 'jira') {
@@ -1028,7 +1029,7 @@ export async function updateLiveTicketStatus(
         const stEv = statusEventIdFor('jira', target.key, refreshed.ticket.updatedAt)
         return {
           ok: true,
-          message: `Status updated to ${opt.label}.`,
+          message: `Status updated to ${formatStatusLabel(opt.label)}.`,
           ticket: refreshed.ticket,
           statusOptions: refreshed.statusOptions,
           ...(stEv ? { writtenEventIds: [stEv] } : {})
@@ -1036,7 +1037,7 @@ export async function updateLiveTicketStatus(
       } catch {
         return {
           ok: true,
-          message: `Status updated to ${opt.label}. The updated details will be shown again on the next check.`
+          message: `Status updated to ${formatStatusLabel(opt.label)}. The updated details will be shown again on the next check.`
         }
       }
     }

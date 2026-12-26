@@ -353,10 +353,10 @@ export function createDemoWorkView(input: WorkViewRequest, now = Date.now()): Wo
   ]
 
   const allTickets: WorkTicketRow[] = [
-    { key: 'DEMO-101', title: 'Export transaction summary to CSV', state: 'In progress', statusBucket: 'in_progress', provider: 'kerjan', tone: 'blue', url: 'https://kerjan.example.invalid/tickets/DEMO-101', assignee: 'Alex Rivera', creator: 'Sarah Chen', sprintId: 'kerjan:12', updatedAt: now - 2 * MIN, assignedToMe: true },
+    { key: 'DEMO-101', title: 'Export transaction summary to CSV', state: 'in_progress', statusBucket: 'in_progress', provider: 'kerjan', tone: 'blue', url: 'https://kerjan.example.invalid/tickets/DEMO-101', assignee: 'Alex Rivera', creator: 'Sarah Chen', sprintId: 'kerjan:12', updatedAt: now - 2 * MIN, assignedToMe: true },
     { key: 'DEMO-102', title: 'Filter date range on the summary', state: 'In review', statusBucket: 'review', provider: 'kerjan', tone: 'amber', url: 'https://kerjan.example.invalid/tickets/DEMO-102', assignee: 'Alex Rivera', creator: 'Adam Brooks', sprintId: 'kerjan:12', updatedAt: now - 14 * MIN, assignedToMe: true },
     { key: 'DEMO-103', title: 'Validate contact import file format', state: 'Done', statusBucket: 'done', provider: 'kerjan', tone: 'green', url: 'https://kerjan.example.invalid/tickets/DEMO-103', assignee: 'Alex Rivera', creator: 'Dana Kim', sprintId: 'kerjan:12', updatedAt: now - 31 * MIN, assignedToMe: true },
-    { key: 'DEMO-104', title: 'Search the list by label', state: 'To do', statusBucket: 'todo', provider: 'kerjan', tone: 'gray', url: 'https://kerjan.example.invalid/tickets/DEMO-104', assignee: 'Alex Rivera', creator: 'Adam Brooks', sprintId: 'kerjan:13', updatedAt: now - 48 * MIN, assignedToMe: true },
+    { key: 'DEMO-104', title: 'Search the list by label', state: 'not_started', statusBucket: 'todo', provider: 'kerjan', tone: 'gray', url: 'https://kerjan.example.invalid/tickets/DEMO-104', assignee: 'Alex Rivera', creator: 'Adam Brooks', sprintId: 'kerjan:13', updatedAt: now - 48 * MIN, assignedToMe: true },
     { key: 'DEMO-105', title: 'Audit webhook signature header', state: 'Blocked', statusBucket: 'other', provider: 'kerjan', tone: 'red', url: 'https://kerjan.example.invalid/tickets/DEMO-105', assignee: 'Taylor Lin', creator: 'Sarah Chen', sprintId: 'kerjan:12', updatedAt: now - 90 * MIN, assignedToMe: false },
     { key: 'DEMO-106', title: 'Archive old export logs', state: 'Backlog', statusBucket: 'todo', provider: 'kerjan', tone: 'gray', url: 'https://kerjan.example.invalid/tickets/DEMO-106', assignee: 'Taylor Lin', creator: 'Dana Kim', updatedAt: now - 2 * DAY, assignedToMe: false },
     { key: 'JIRA:SYN-7', title: 'Validate phone number on the contact form', state: 'In review', statusBucket: 'review', provider: 'jira', tone: 'amber', url: 'https://jira.example.invalid/browse/SYN-7', assignee: 'Alex Rivera', creator: 'Rachel Park', sprintId: 'kerjan:12', updatedAt: now - 9 * MIN, assignedToMe: true },
@@ -523,7 +523,7 @@ async function fetchKerjanWorkView(
     return result
   }
 
-  await sendRpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'delivery-desk', version: '0.3.3' } })
+  await sendRpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'delivery-desk', version: '0.3.4' } })
   const toolsList = unwrap(await sendRpc('tools/list')) as { tools?: Array<{ name?: string; inputSchema?: { properties?: Record<string, unknown> } }> }
   const toolMap = new Map<string, Record<string, unknown>>()
   for (const t of Array.isArray(toolsList?.tools) ? toolsList.tools : []) {

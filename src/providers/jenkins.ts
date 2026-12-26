@@ -1,5 +1,6 @@
 import type { ActivityEvent, BadgeTone, DeliverySettings, ProviderFetchResult } from '../protocol'
 import { extractTicketKeys } from '../core/correlate'
+import { formatStatusLabel, formatStatusSuffix } from '../core/ticketStatus'
 import {
   extractLogTail,
   isSameOrigin,
@@ -115,7 +116,8 @@ function mapBuildResult(build: JenkinsBuild): { label: string; tone: BadgeTone; 
   if (r === 'UNSTABLE') return { label: 'Unstable', tone: 'amber', titleSuffix: 'unstable' }
   if (r === 'ABORTED') return { label: 'Aborted', tone: 'gray', titleSuffix: 'aborted' }
   if (r === 'FAILURE') return { label: 'Failed', tone: 'red', titleSuffix: 'failed' }
-  return { label: r || 'Done', tone: 'gray', titleSuffix: r ? r.toLowerCase() : 'finished' }
+  const label = formatStatusLabel(r, 'Done')
+  return { label, tone: 'gray', titleSuffix: r ? formatStatusSuffix(r) : 'finished' }
 }
 
 function extractBuildShaAndBranch(build: JenkinsBuild): { sha?: string; branch?: string; cause?: string } {

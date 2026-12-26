@@ -195,7 +195,7 @@ describe('providers (synthetic fixtures)', () => {
       ['initialize', 'notifications/initialized', 'tools/list', 'tools/call', 'tools/call']
     )
     assert.equal(seen[0].params?.protocolVersion, '2025-03-26')
-    assert.equal((seen[0].params?.clientInfo as { version?: string } | undefined)?.version, '0.3.3')
+    assert.equal((seen[0].params?.clientInfo as { version?: string } | undefined)?.version, '0.3.4')
     assert.equal(seen[1].hasId, false)
     assert.equal(seen[3].headers.get('Mcp-Session-Id'), 'sess-1')
     assert.equal(seen[3].headers.get('MCP-Protocol-Version'), '2025-06-18')
@@ -2182,13 +2182,13 @@ describe('providers (synthetic fixtures)', () => {
     const hEvs = res.events.filter((e) => e.ticketKey === 'KJ-1' && e.kind === 'status')
     assert.equal(hEvs.some((e) => e.id.includes('h-created')), false)
     const statusEv = hEvs.find((e) => e.id === 'kerjan:status:KJ-1:h-status')!
-    assert.equal(statusEv.title, 'Status: in_progress')
-    assert.equal(statusEv.subtitle, 'todo → in_progress')
+    assert.equal(statusEv.title, 'Status: In progress')
+    assert.equal(statusEv.subtitle, 'To do → In progress')
     assert.equal(statusEv.author, 'Alice')
     const assignEv = hEvs.find((e) => e.id === 'kerjan:status:KJ-1:h-assignee')!
     assert.equal(assignEv.title, 'Assigned to Alice')
     const estEv = hEvs.find((e) => e.id === 'kerjan:status:KJ-1:h-estimate')!
-    assert.equal(estEv.title, 'Changed estimate')
+    assert.equal(estEv.title, 'Changed Estimate')
     assert.equal(estEv.author, 'Unknown')
 
     // 3. Comments resolve author_id and fall back to Unknown (never Tim).

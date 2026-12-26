@@ -309,6 +309,169 @@
     return hit ? hit[1] : 'kerjan';
   }
 
+  const STATUS_ACRONYMS = { qa: true, uat: true, pr: true, mr: true, ci: true };
+
+  const KNOWN_STATUS_LABELS = {
+    inprogress: 'In progress',
+    in_progress: 'In progress',
+    todo: 'To do',
+    to_do: 'To do',
+    done: 'Done',
+    inreview: 'In review',
+    in_review: 'In review',
+    review: 'Review',
+    notstarted: 'Not started',
+    not_started: 'Not started',
+    qa: 'QA',
+    uat: 'UAT',
+    doing: 'Doing',
+    active: 'Active',
+    dev: 'Dev',
+    development: 'Development',
+    started: 'Started',
+    closed: 'Closed',
+    resolved: 'Resolved',
+    released: 'Released',
+    completed: 'Completed',
+    open: 'Open',
+    backlog: 'Backlog',
+    new: 'New',
+    planned: 'Planned',
+    triage: 'Triage',
+    unstarted: 'Unstarted',
+    canceled: 'Canceled',
+    cancelled: 'Cancelled',
+    not_built: 'Not built',
+    timed_out: 'Timed out',
+    action_required: 'Action required'
+  };
+
+  function isMachineStyleValue(raw) {
+    if (!raw) return false;
+    if (raw.includes('_')) return /[a-zA-Z]/.test(raw);
+    if (!/^[a-zA-Z0-9-]+$/.test(raw) || !/[a-zA-Z]/.test(raw)) return false;
+    return raw === raw.toLowerCase() || raw === raw.toUpperCase();
+  }
+
+  function displayStatus(raw, fallback) {
+    const fb = fallback === undefined ? '' : fallback;
+    const s = String(raw === null || raw === undefined ? '' : raw).trim();
+    if (!s) return fb;
+    if (!isMachineStyleValue(s)) return s;
+    const key = s.toLowerCase().replace(/[\s_-]+/g, '_');
+    if (Object.prototype.hasOwnProperty.call(KNOWN_STATUS_LABELS, key)) {
+      return KNOWN_STATUS_LABELS[key];
+    }
+    const words = s
+      .replace(/[_-]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .split(' ')
+      .map((w) => {
+        const lw = w.toLowerCase();
+        return STATUS_ACRONYMS[lw] ? lw.toUpperCase() : lw;
+      });
+    const first = words[0];
+    if (first && !STATUS_ACRONYMS[first.toLowerCase()]) {
+      words[0] = first.charAt(0).toUpperCase() + first.slice(1);
+    }
+    return words.join(' ');
+  }
+
+  function displayStatusSuffix(raw) {
+    const label = displayStatus(raw);
+    if (!label) return '';
+    return label
+      .split(' ')
+      .map((w) => (STATUS_ACRONYMS[w.toLowerCase()] ? w.toUpperCase() : w.toLowerCase()))
+      .join(' ');
+  }
+
+  function displayFieldLabel(raw) {
+    return displayStatus(raw);
+  }
+
+  function displayEventTitle(ev) {
+    const title = String((ev && ev.title) || '');
+    if (!title) return '';
+    if (ev.kind === 'status') {
+      const mColon = /^Status:\s+(.+)$/.exec(title);
+      if (mColon) return 'Status: ' + displayStatus(mColon[1]);
+      const mChanged = /^Changed\s+(.+)$/.exec(title);
+      if (mChanged) return 'Changed ' + displayFieldLabel(mChanged[1]);
+      const mPlain = /^Status\s+(?!changed\b)(.+)$/.exec(title);
+      if (mPlain) return 'Status ' + displayStatus(mPlain[1]);
+    }
+    if (ev.kind === 'build') {
+      const mBuild = /^(.*#\d+)\s+(NOT_BUILT|action_required|timed_out|[a-z]+_[a-z_]+|[A-Z][A-Z_]{2,})$/.exec(title);
+      if (mBuild) return mBuild[1] + ' ' + displayStatusSuffix(mBuild[2]);
+    }
+    return title;
+  }
+
+  function displayEventSubtitle(ev) {
+    const sub = String((ev && ev.subtitle) || '');
+    if (!sub || !ev || ev.kind !== 'status') return sub;
+    const mFieldArrow = /^([^:]+):\s*(.+)\s+→\s+(.+)$/.exec(sub);
+    if (mFieldArrow) {
+      return displayFieldLabel(mFieldArrow[1]) + ': ' + mFieldArrow[2] + ' → ' + mFieldArrow[3];
+    }
+    const mStatusArrow = /^(.+)\s+→\s+(.+)$/.exec(sub);
+    if (mStatusArrow) {
+      return displayStatus(mStatusArrow[1]) + ' → ' + displayStatus(mStatusArrow[2]);
+    }
+    const mKeyVal = /^([^·]+?)\s*·\s*(.+)$/.exec(sub);
+    if (mKeyVal) {
+      const left = mKeyVal[1].trim();
+      const right = mKeyVal[2].trim();
+      if (ev.stateLabel && right === ev.stateLabel) {
+        return left + ' · ' + displayStatus(right);
+      }
+      if (ev.ticketKey && left === ev.ticketKey && String(ev.title || '').startsWith('Changed ')) {
+        return left + ' · ' + displayFieldLabel(right);
+      }
+    }
+    return sub;
+  }
+
+  function displayEventBody(ev) {
+    const body = String((ev && ev.body) || '');
+    if (!body || !ev) return body;
+    if (ev.kind === 'build' && ev.provider === 'github') {
+      return body.replace(/^Conclusion: (.+)$/m, (_, c) => 'Conclusion: ' + displayStatus(c));
+    }
+    if (ev.kind !== 'status' || ev.provider !== 'kerjan') return body;
+    const nlIdx = body.indexOf('\n');
+    const firstLine = nlIdx >= 0 ? body.slice(0, nlIdx) : body;
+    const rest = nlIdx >= 0 ? body.slice(nlIdx) : '';
+
+    const mStatusChanged = /^Status changed from (.+) to (.+)\.$/.exec(firstLine);
+    if (mStatusChanged) {
+      return 'Status changed from ' + displayStatus(mStatusChanged[1]) + ' to ' + displayStatus(mStatusChanged[2]) + '.' + rest;
+    }
+    const mTicketStatus = /^Ticket status: (.+)\.$/.exec(firstLine);
+    if (mTicketStatus) {
+      return 'Ticket status: ' + displayStatus(mTicketStatus[1]) + '.' + rest;
+    }
+    const mFieldBoth = /^Changed ([^\s]+) from (.+) to (.+)\.$/.exec(firstLine);
+    if (mFieldBoth) {
+      return 'Changed ' + displayFieldLabel(mFieldBoth[1]) + ' from ' + mFieldBoth[2] + ' to ' + mFieldBoth[3] + '.' + rest;
+    }
+    const mFieldTo = /^Changed ([^\s]+) to (.+)\.$/.exec(firstLine);
+    if (mFieldTo) {
+      return 'Changed ' + displayFieldLabel(mFieldTo[1]) + ' to ' + mFieldTo[2] + '.' + rest;
+    }
+    const mFieldFrom = /^Changed ([^\s]+) from (.+)\.$/.exec(firstLine);
+    if (mFieldFrom) {
+      return 'Changed ' + displayFieldLabel(mFieldFrom[1]) + ' from ' + mFieldFrom[2] + '.' + rest;
+    }
+    const mFieldOnly = /^Changed ([^\s]+)\.$/.exec(firstLine);
+    if (mFieldOnly) {
+      return 'Changed ' + displayFieldLabel(mFieldOnly[1]) + '.' + rest;
+    }
+    return body;
+  }
+
   function tag(label, cls) {
     return '<span class="tag ' + esc(cls || 'gray') + '">' + esc(label) + '</span>';
   }
@@ -379,7 +542,7 @@
     const keyLabel = ev.ticketKey ? ev.ticketKey + ' · ' : '';
     const href = safeHref(ev.url);
     box.innerHTML =
-      '<div class="grow"><b>' + esc(keyLabel + ev.title) + '</b>' +
+      '<div class="grow"><b>' + esc(keyLabel + displayEventTitle(ev)) + '</b>' +
       '<div class="tiny">' + esc((PROVIDER_NAMES[ev.provider] || ev.provider) + ' · ' + ev.author) + '</div></div>' +
       '<div class="line" style="gap:10px">' +
       (href ? '<button type="button" data-action="open-external" data-url="' + esc(href) + '">Source</button>' : '') +
@@ -492,8 +655,11 @@
         ticket ? ticket.repo : '',
         ev.repo || '',
         ev.title,
+        displayEventTitle(ev),
         ev.body,
+        displayEventBody(ev),
         ev.subtitle,
+        displayEventSubtitle(ev),
         ev.author,
         PROVIDER_NAMES[ev.provider] || ''
       ].join(' ').toLowerCase();
@@ -515,6 +681,7 @@
         ticket.title,
         ticket.repo,
         ticket.state,
+        displayStatus(ticket.state),
         ticket.assignee || '',
         ticket.creator || '',
         PROVIDER_NAMES[provider] || ''
@@ -664,7 +831,7 @@
       '<span class="src-label">' + esc(provName) + '</span><span class="mono work-card-key">' + esc(t.key) + '</span></span>' +
       '<span class="tiny work-card-time">' + esc(relTime(t.updatedAt)) + '</span></span>' +
       '<span class="cut" style="font-weight:550;font-size:12.5px">' + esc(t.title) + '</span>' +
-      '<span class="line">' + tag(t.state, t.tone) + draftBadge(t.key) + (t.storyKey ? '<span class="tiny">Story <span class="mono">' + esc(t.storyKey) + '</span></span>' : '') + '</span>' +
+      '<span class="line">' + tag(displayStatus(t.state), t.tone) + draftBadge(t.key) + (t.storyKey ? '<span class="tiny">Story <span class="mono">' + esc(t.storyKey) + '</span></span>' : '') + '</span>' +
       (people.length ? '<span class="people-line">' + people.map((p) => '<span>' + p + '</span>').join('') + '</span>' : '') +
       '</button>' +
       (canQuick
@@ -766,8 +933,9 @@
         else if (t.statusBucket === 'review') cols[2].items.push(t);
         else if (t.statusBucket === 'done') cols[3].items.push(t);
         else {
-          const cid = 'other:' + t.state;
-          if (!customCols[cid]) customCols[cid] = { id: cid, label: t.state, items: [] };
+          const label = displayStatus(t.state, 'Other');
+          const cid = 'other:' + label.toLowerCase();
+          if (!customCols[cid]) customCols[cid] = { id: cid, label, items: [] };
           customCols[cid].items.push(t);
         }
       }
@@ -895,14 +1063,14 @@
         const keyText = e.ticketKey || (e.correlation && e.correlation.status === 'ambigu' ? 'AMBIGUOUS' : 'UNLINKED');
         return (
           '<button type="button" class="item ' + (focus ? 'active' : '') + '" data-action="choose-event" data-id="' + esc(e.id) + '" ' +
-          'aria-label="' + esc(keyText + ' ' + e.title) + '"' + (focus ? ' aria-current="true"' : '') + '>' +
+          'aria-label="' + esc(keyText + ' ' + displayEventTitle(e)) + '"' + (focus ? ' aria-current="true"' : '') + '>' +
           mark(e.provider) +
           '<span class="grow">' +
           '<span class="spread"><span class="line"><span class="mono">' + esc(keyText) + '</span>' +
           (e.unread ? '<span class="unread" title="Unread"></span>' : '') +
           '</span><span class="tiny">' + esc(relTime(e.timestamp)) + '</span></span>' +
-          '<span class="cut title ' + (!e.unread && !focus ? 'read' : '') + '">' + esc(e.title) + (e.ticketKey ? draftBadge(e.ticketKey) : '') + '</span>' +
-          '<span class="cut sub">' + esc(e.subtitle) + '</span>' +
+          '<span class="cut title ' + (!e.unread && !focus ? 'read' : '') + '">' + esc(displayEventTitle(e)) + (e.ticketKey ? draftBadge(e.ticketKey) : '') + '</span>' +
+          '<span class="cut sub">' + esc(displayEventSubtitle(e)) + '</span>' +
           '</span></button>'
         );
       }).join('');
@@ -952,7 +1120,7 @@
         (hasUnread ? '<span class="unread" title="Has unread activity"></span>' : '') +
         '</span><span class="tiny">' + esc(relTime(t.updatedAt)) + '</span></span>' +
         '<span class="cut title">' + esc(t.title) + '</span>' +
-        '<span class="line">' + tag(t.state, t.tone) + draftBadge(t.key) + (t.follow ? icon('bell', 13) : '') + '</span>' +
+        '<span class="line">' + tag(displayStatus(t.state), t.tone) + draftBadge(t.key) + (t.follow ? icon('bell', 13) : '') + '</span>' +
         (people.length > 0 ? '<span class="people-line">' + people.map((p) => '<span>' + p + '</span>').join('') + '</span>' : '') +
         '</span></button>' +
         (canQuick
@@ -1003,10 +1171,10 @@
       '<div class="spread">' +
       '<div class="line grow">' + mark(ev.provider) +
       '<div class="grow"><div class="cut by"><strong>' + esc(ev.author) + '</strong> <span class="s">· ' + esc(PROVIDER_NAMES[ev.provider] || ev.provider) + '</span></div>' +
-      '<span class="tiny cut">' + esc(ev.title) + '</span></div></div>' +
+      '<span class="tiny cut">' + esc(displayEventTitle(ev)) + '</span></div></div>' +
       '<span class="when">' + esc(relTime(ev.timestamp)) + (Date.now() - ev.timestamp >= 60000 ? ' ago' : '') + '</span>' +
       '</div>' +
-      '<p>' + esc(ev.body) + '</p>' +
+      '<p>' + esc(displayEventBody(ev)) + '</p>' +
       (ev.logSnippet ? '<pre>' + esc(ev.logSnippet) + '</pre>' : '') +
       (ev.url
         ? '<div class="event-foot">' +
@@ -1371,8 +1539,8 @@
       '<div class="quick-status-menu" role="menu" aria-label="Change status for ' + esc(key) + '">' +
       meta.statusOptions.map((o) =>
         o.requiresExtraFields
-          ? '<div class="tiny" style="padding:4px 6px">' + esc(o.label) + ': ' + esc(o.blockedReason || 'Requires extra fields.') + '</div>'
-          : '<button type="button" role="menuitem" class="quick-status-opt" data-action="apply-quick-status" data-key="' + esc(key) + '" data-provider="' + esc(provider) + '" data-status-id="' + esc(o.id) + '" data-confirm-final="' + (o.confirmFinal ? '1' : '0') + '"' + (busy ? ' disabled' : '') + '>' + esc(o.label) + '</button>'
+          ? '<div class="tiny" style="padding:4px 6px">' + esc(displayStatus(o.label)) + ': ' + esc(o.blockedReason || 'Requires extra fields.') + '</div>'
+          : '<button type="button" role="menuitem" class="quick-status-opt" data-action="apply-quick-status" data-key="' + esc(key) + '" data-provider="' + esc(provider) + '" data-status-id="' + esc(o.id) + '" data-confirm-final="' + (o.confirmFinal ? '1' : '0') + '"' + (busy ? ' disabled' : '') + '>' + esc(displayStatus(o.label)) + '</button>'
       ).join('') +
       '<button type="button" class="btn btn-sm" data-action="close-quick-status">Close</button></div>'
     );
@@ -1423,7 +1591,7 @@
         '<option value="">Choose status…</option>' +
         meta.statusOptions.map((o) =>
           '<option value="' + esc(o.id) + '"' + (d.statusId === o.id ? ' selected' : '') + (o.requiresExtraFields ? ' disabled' : '') + '>' +
-          esc(o.label + (o.requiresExtraFields ? ' (needs fields)' : o.confirmFinal ? ' (final)' : '')) + '</option>'
+          esc(displayStatus(o.label) + (o.requiresExtraFields ? ' (needs fields)' : o.confirmFinal ? ' (final)' : '')) + '</option>'
         ).join('') +
         '</select>' +
         '<button type="button" class="btn btn-sm primary" data-action="submit-write-status" data-key="' + esc(key) + '" data-provider="' + esc(provider) + '"' + (busy ? ' disabled' : '') + '>' + (busy ? 'Updating…' : 'Update status') + '</button>' +
@@ -1434,7 +1602,7 @@
             '<button type="button" class="btn btn-sm" data-action="cancel-status-done" data-key="' + esc(key) + '">Cancel</button></div>'
           : '') +
         meta.statusOptions.filter((o) => o.requiresExtraFields && o.blockedReason).map((o) =>
-          '<div class="tiny">' + esc(o.label) + ': ' + esc(o.blockedReason) + (t && t.url ? ' <button type="button" class="textbtn" data-action="open-external" data-url="' + esc(t.url) + '">Open source</button>' : '') + '</div>'
+          '<div class="tiny">' + esc(displayStatus(o.label)) + ': ' + esc(o.blockedReason) + (t && t.url ? ' <button type="button" class="textbtn" data-action="open-external" data-url="' + esc(t.url) + '">Open source</button>' : '') + '</div>'
         ).join('') +
         '</div>'
       : (meta.statusBlockedReason ? '<div class="write-group"><div class="tiny"><b>Status:</b> ' + esc(meta.statusBlockedReason) + '</div></div>' : '');
@@ -1659,8 +1827,8 @@
 
     const activeEv = ev || (ticket ? snap.events.find((x) => x.ticketKey === ticket.key) : null);
     const keyLabel = ticket ? ticket.key : (activeEv && activeEv.ticketKey ? activeEv.ticketKey : 'Not linked');
-    const title = ticket ? ticket.title : (activeEv ? activeEv.title : 'Activity');
-    const stateBadge = ticket ? tag(ticket.state, ticket.tone) : (activeEv && activeEv.stateLabel ? tag(activeEv.stateLabel, activeEv.stateTone) : '');
+    const title = ticket ? ticket.title : (activeEv ? displayEventTitle(activeEv) : 'Activity');
+    const stateBadge = ticket ? tag(displayStatus(ticket.state), ticket.tone) : (activeEv && activeEv.stateLabel ? tag(displayStatus(activeEv.stateLabel), activeEv.stateTone) : '');
     const corr = (ticket && ticket.correlation) || (activeEv && activeEv.correlation) || { status: 'belum_terhubung', reason: '' };
     const corrMeta = CORR_META[corr.status] || CORR_META.belum_terhubung;
     const ticketLinks = ticket ? (snap.links[ticket.key] || []) : [];
@@ -1696,12 +1864,12 @@
         '<div class="spread"><b class="section">Ticket activity</b>' +
         '<button type="button" class="textbtn" data-action="open-history">History ' + icon('arrow', 13) + '</button></div>' +
         '<div class="track">' +
-        renderStep(primaryTracker, PROVIDER_NAMES[primaryTracker], primaryStepSub, tag(ticket.state, ticket.tone), ticket.url) +
+        renderStep(primaryTracker, PROVIDER_NAMES[primaryTracker], primaryStepSub, tag(displayStatus(ticket.state), ticket.tone), ticket.url) +
         renderStep(
           mrProvider,
           (mrIsGitHub ? 'GitHub PR' : 'GitLab') + (ticket.mr ? (mrIsGitHub ? ' · #' : ' · !') + ticket.mr.iid : ''),
           ticket.mr ? ticket.mr.repo + ' → ' + ticket.mr.targetBranch : 'No merge request yet',
-          ticket.mr ? tag(ticket.mr.reviewLabel, ticket.mr.reviewTone) : '',
+          ticket.mr ? tag(displayStatus(ticket.mr.reviewLabel), ticket.mr.reviewTone) : '',
           ticket.mr && ticket.mr.url
         ) +
         renderStep(
@@ -1710,7 +1878,7 @@
           ticket.build
             ? (ticket.build.jobName + (ticket.build.branch && !ticket.build.jobName.includes(ticket.build.branch) ? ' · ' + ticket.build.branch : ''))
             : 'No build yet',
-          ticket.build ? tag(ticket.build.resultLabel, ticket.build.resultTone) : '',
+          ticket.build ? tag(displayStatus(ticket.build.resultLabel), ticket.build.resultTone) : '',
           ticket.build && ticket.build.url
         ) +
         '</div>'
@@ -1773,7 +1941,7 @@
     if (state.loading && !state.snapshot) {
       base.innerHTML =
         '<div class="empty" style="padding-top:90px">' + icon('refresh', 26) +
-        '<p style="margin-top:12px">Loading Delivery Desk v0.3.3…</p></div>';
+        '<p style="margin-top:12px">Loading Delivery Desk v0.3.4…</p></div>';
       return;
     }
     if (state.loadError && !state.snapshot) {
@@ -2944,7 +3112,7 @@
       chatMode: '', // explicit selection required
       confirmHome: false,
       chatId: '',
-      chatTitle: (frozenTicket ? frozenTicket.key + ' · ' + frozenTicket.title : frozenEvent.title).slice(0, 80),
+      chatTitle: (frozenTicket ? frozenTicket.key + ' · ' + frozenTicket.title : displayEventTitle(frozenEvent)).slice(0, 80),
       agentId: '',
       agentName: '',
       workspaceId: '',
@@ -2956,7 +3124,7 @@
       includeMr: Boolean(frozenTicket && frozenTicket.mr),
       includeBuild: Boolean(frozenTicket && frozenTicket.build),
       includeLog: false, // ALWAYS opt-in default OFF
-      subject: ((frozenTicket ? frozenTicket.key + ' · ' : '') + frozenEvent.title).slice(0, 120),
+      subject: ((frozenTicket ? frozenTicket.key + ' · ' : '') + displayEventTitle(frozenEvent)).slice(0, 120),
       message: '',
       sendRequestId: makeRequestId()
     };
@@ -3088,7 +3256,7 @@
 
     const body =
       '<div class="focus"><div class="mono">' + esc((ticket ? ticket.key : (ev.ticketKey || 'Unlinked')) + ' · ' + PROVIDER_NAMES[ev.provider]) + '</div>' +
-      '<strong class="cut">' + esc(ev.title) + '</strong></div>' +
+      '<strong class="cut">' + esc(displayEventTitle(ev)) + '</strong></div>' +
       (draftMode === 'demo' ? '<div class="hint-box warn">Demo mode is on. Targets are synthetic and sending only simulates locally.</div>' : '') +
       (senderBlocked ? '<div class="hint-box warn">' + esc(senderIdentityWarningText()) + '</div>' : '') +
       '<div class="switch group">' +
@@ -3122,14 +3290,14 @@
     if (!ev) return '';
     const task = INSTRUCTIONS[d.action] || '';
     const lines = [
-      ticket ? ticket.key + ' · ' + ticket.title : (ev.ticketKey ? ev.ticketKey + ' · ' : '') + ev.title,
-      PROVIDER_NAMES[ev.provider] + ' · ' + ev.title + ' · ' + ev.author,
-      '“' + ev.body + '”',
+      ticket ? ticket.key + ' · ' + ticket.title : (ev.ticketKey ? ev.ticketKey + ' · ' : '') + displayEventTitle(ev),
+      PROVIDER_NAMES[ev.provider] + ' · ' + displayEventTitle(ev) + ' · ' + ev.author,
+      '“' + displayEventBody(ev) + '”',
       d.includeMr && ticket && ticket.mr
-        ? (ticket.mr.provider === 'github' ? 'GitHub PR #' : 'GitLab !') + ticket.mr.iid + ' · ' + ticket.mr.reviewLabel + (ticket.mr.sha ? ' (' + ticket.mr.sha.slice(0, 7) + ')' : '') + (safeHref(ticket.mr.url) ? ' · ' + safeHref(ticket.mr.url) : '')
+        ? (ticket.mr.provider === 'github' ? 'GitHub PR #' : 'GitLab !') + ticket.mr.iid + ' · ' + displayStatus(ticket.mr.reviewLabel) + (ticket.mr.sha ? ' (' + ticket.mr.sha.slice(0, 7) + ')' : '') + (safeHref(ticket.mr.url) ? ' · ' + safeHref(ticket.mr.url) : '')
         : '',
       d.includeBuild && ticket && ticket.build
-        ? (ticket.build.provider === 'github' ? 'GitHub Actions #' : 'Jenkins #') + ticket.build.number + ' · ' + ticket.build.resultLabel + (ticket.build.sha ? ' (' + ticket.build.sha.slice(0, 7) + ')' : '') + (safeHref(ticket.build.url) ? ' · ' + safeHref(ticket.build.url) : '')
+        ? (ticket.build.provider === 'github' ? 'GitHub Actions #' : 'Jenkins #') + ticket.build.number + ' · ' + displayStatus(ticket.build.resultLabel) + (ticket.build.sha ? ' (' + ticket.build.sha.slice(0, 7) + ')' : '') + (safeHref(ticket.build.url) ? ' · ' + safeHref(ticket.build.url) : '')
         : '',
       d.includeLog && ev.logSnippet ? '\n[Redacted log excerpt]\n' + ev.logSnippet : '',
       task ? '\n' + task : ''

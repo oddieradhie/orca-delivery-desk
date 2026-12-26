@@ -214,8 +214,8 @@ describe('storage and panel payload bounds', () => {
   test('boundSnapshotForResult stays under 1 MiB and object cap including links/notifications', () => {
     const state = makeHugeState()
     const snapshot: AppSnapshot = {
-      version: '0.3.3',
-      versionLabel: 'v0.3.3',
+      version: '0.3.4',
+      versionLabel: 'v0.3.4',
       brand: 'Delivery Desk',
       mode: 'live',
       revision: 1,

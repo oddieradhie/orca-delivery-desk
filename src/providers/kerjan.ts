@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { ActivityEvent, BadgeTone, DeliverySettings, ProviderFetchResult, TicketRecord } from '../protocol'
 import { APP_BRAND, APP_VERSION } from '../protocol'
 import { redactSecrets, sanitizePersonName, truncateText, validateExternalLink, validateServiceUrl } from '../core/security'
-import { mapTicketBucket } from '../core/ticketStatus'
+import { formatFieldLabel, formatStatusLabel, mapTicketBucket } from '../core/ticketStatus'
 import { ProviderHttpError, safeFetchText } from './http'
 
 const MCP_PROTOCOL_VERSION = '2025-03-26'
@@ -962,7 +962,7 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
       body: descForTicket,
       url,
       repo,
-      stateLabel: state,
+      stateLabel: formatStatusLabel(state),
       stateTone: mapTicketTone(state),
       timestamp: createdAtTs ?? updatedAt,
       ...(ticketSelfAuthored ? { selfAuthored: true } : {})
@@ -1001,7 +1001,7 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
         body,
         url,
         repo,
-        stateLabel: state,
+        stateLabel: formatStatusLabel(state),
         stateTone: mapTicketTone(state),
         timestamp: ts,
         ...(selfAuthored ? { selfAuthored: true } : {})
@@ -1030,8 +1030,10 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
       if (!field || field === 'status') {
         const from = pickString(h, ['old_value', 'from', 'old_status', 'previous_status'])
         const to = pickString(h, ['new_value', 'to', 'new_status', 'status', 'state']) || state
+        const fromLabel = formatStatusLabel(from)
+        const toLabel = formatStatusLabel(to)
         const body = redactSecrets(
-          [from ? `Status changed from ${from} to ${to}.` : `Ticket status: ${to}.`, note].filter(Boolean).join('\n'),
+          [from ? `Status changed from ${fromLabel} to ${toLabel}.` : `Ticket status: ${toLabel}.`, note].filter(Boolean).join('\n'),
           extraSecrets
         )
         events.push({
@@ -1039,13 +1041,13 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
           provider: 'kerjan',
           ticketKey: baseKey,
           kind: 'status',
-          title: `Status: ${to}`,
+          title: `Status: ${toLabel}`,
           author: actor,
-          subtitle: from ? `${from} → ${to}` : `${baseKey} · ${to}`,
+          subtitle: from ? `${fromLabel} → ${toLabel}` : `${baseKey} · ${toLabel}`,
           body,
           url,
           repo,
-          stateLabel: to,
+          stateLabel: toLabel,
           stateTone: mapTicketTone(to),
           timestamp: ts,
           ...(selfAuthored ? { selfAuthored: true } : {})
@@ -1069,7 +1071,7 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
           body,
           url,
           repo,
-          stateLabel: state,
+          stateLabel: formatStatusLabel(state),
           stateTone: mapTicketTone(state),
           timestamp: ts,
           ...(selfAuthored ? { selfAuthored: true } : {})
@@ -1077,11 +1079,12 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
       } else {
         const oldVal = pickString(h, ['old_value', 'from'])
         const newVal = pickString(h, ['new_value', 'to'])
+        const fieldLabel = formatFieldLabel(field)
         const body = redactSecrets(
           [
             oldVal || newVal
-              ? `Changed ${field}${oldVal ? ` from ${oldVal}` : ''}${newVal ? ` to ${newVal}` : ''}.`
-              : `Changed ${field}.`,
+              ? `Changed ${fieldLabel}${oldVal ? ` from ${oldVal}` : ''}${newVal ? ` to ${newVal}` : ''}.`
+              : `Changed ${fieldLabel}.`,
             note
           ]
             .filter(Boolean)
@@ -1093,13 +1096,13 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
           provider: 'kerjan',
           ticketKey: baseKey,
           kind: 'status',
-          title: `Changed ${field}`,
+          title: `Changed ${fieldLabel}`,
           author: actor,
-          subtitle: oldVal && newVal ? `${field}: ${oldVal} → ${newVal}` : `${baseKey} · ${field}`,
+          subtitle: oldVal && newVal ? `${fieldLabel}: ${oldVal} → ${newVal}` : `${baseKey} · ${fieldLabel}`,
           body,
           url,
           repo,
-          stateLabel: state,
+          stateLabel: formatStatusLabel(state),
           stateTone: mapTicketTone(state),
           timestamp: ts,
           ...(selfAuthored ? { selfAuthored: true } : {})

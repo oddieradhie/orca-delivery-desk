@@ -84,7 +84,7 @@ import {
   isWritableProvider,
   updateLiveTicketStatus
 } from './core/ticketWrites'
-import { bucketTone, mapTicketBucket } from './core/ticketStatus'
+import { bucketTone, formatEventTitle, mapTicketBucket } from './core/ticketStatus'
 import type {
   TicketCommentInput,
   TicketDetailRequest,
@@ -491,7 +491,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       try {
         await orca.host.call('notifications.show', {
           title,
-          body: `${top.title} (${top.author})`
+          body: `${formatEventTitle(top)} (${top.author})`
         })
       } catch {
         // Notification refused/unavailable

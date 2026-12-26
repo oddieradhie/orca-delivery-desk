@@ -1,7 +1,7 @@
 import type { ActivityEvent, BadgeTone, DeliverySettings, ProviderFetchResult, TicketRecord } from '../protocol'
 import { linearTicketKey } from '../core/keys'
 import { redactSecrets, sanitizePersonName, truncateText, validateExternalLink } from '../core/security'
-import { mapTicketBucket } from '../core/ticketStatus'
+import { formatStatusLabel, mapTicketBucket } from '../core/ticketStatus'
 import { parseScopeList } from './gitlab'
 import { ProviderHttpError, parseRetryAfterMs, safeFetchText } from './http'
 
@@ -241,7 +241,7 @@ function collectIssue(
       subtitle: `${identifier} · ${teamKey}`,
       body: title,
       url: issueUrl,
-      stateLabel: statusName,
+      stateLabel: formatStatusLabel(statusName),
       stateTone: tone,
       timestamp: createdAt ?? updatedAt,
       ...(ticketSelfAuthored ? { selfAuthored: true } : {})
@@ -280,12 +280,12 @@ function collectIssue(
         provider: 'linear',
         ticketKey,
         kind: 'status',
-        title: `Status ${statusName}`,
+        title: `Status ${formatStatusLabel(statusName)}`,
         author: 'Linear',
         subtitle: `${identifier} · ${teamKey}`,
         body: title,
         url: issueUrl,
-        stateLabel: statusName,
+        stateLabel: formatStatusLabel(statusName),
         stateTone: tone,
         timestamp: updatedAt
       })
@@ -300,7 +300,7 @@ function collectIssue(
         subtitle: `${identifier} · ${teamKey}`,
         body: title,
         url: issueUrl,
-        stateLabel: statusName,
+        stateLabel: formatStatusLabel(statusName),
         stateTone: tone,
         timestamp: updatedAt
       })

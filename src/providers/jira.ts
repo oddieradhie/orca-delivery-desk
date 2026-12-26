@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { ActivityEvent, BadgeTone, DeliverySettings, ProviderFetchResult, TicketRecord } from '../protocol'
 import { jiraTicketKey } from '../core/keys'
 import { redactSecrets, sanitizePersonName, truncateText, validateExternalLink, validateServiceUrl } from '../core/security'
-import { mapTicketBucket } from '../core/ticketStatus'
+import { formatStatusLabel, mapTicketBucket } from '../core/ticketStatus'
 import { parseScopeList } from './gitlab'
 import { ProviderHttpError, safeFetchText } from './http'
 
@@ -393,7 +393,7 @@ function collectIssue(
       subtitle: `${key} · ${projectKey}`,
       body: title,
       url: issueUrl,
-      stateLabel: statusName,
+      stateLabel: formatStatusLabel(statusName),
       stateTone: tone,
       timestamp: createdAt ?? updatedAt,
       ...(ticketSelfAuthored ? { selfAuthored: true } : {})
@@ -439,12 +439,12 @@ function collectIssue(
         provider: 'jira',
         ticketKey,
         kind: 'status',
-        title: `Status ${statusName}`,
+        title: `Status ${formatStatusLabel(statusName)}`,
         author: 'Jira',
         subtitle: `${key} · ${projectKey}`,
         body: title,
         url: issueUrl,
-        stateLabel: statusName,
+        stateLabel: formatStatusLabel(statusName),
         stateTone: tone,
         timestamp: updatedAt
       })
@@ -459,7 +459,7 @@ function collectIssue(
         subtitle: `${key} · ${projectKey}`,
         body: title,
         url: issueUrl,
-        stateLabel: statusName,
+        stateLabel: formatStatusLabel(statusName),
         stateTone: tone,
         timestamp: updatedAt
       })

@@ -70,12 +70,12 @@ describe('worker integration', () => {
     await second.deactivate()
   })
 
-  test('enforces version v0.3.3, live/demo isolation, and statusBar updates', async () => {
+  test('enforces version v0.3.4, live/demo isolation, and statusBar updates', async () => {
     const worker = await mountTestWorker(workerModule, { secretProtection: 'os-keyring' })
 
     const liveSnap = await worker.request<AppSnapshot>('delivery.getState')
-    assert.equal(liveSnap.version, '0.3.3')
-    assert.equal(liveSnap.versionLabel, 'v0.3.3')
+    assert.equal(liveSnap.version, '0.3.4')
+    assert.equal(liveSnap.versionLabel, 'v0.3.4')
     assert.equal(liveSnap.mode, 'live')
     assert.equal(liveSnap.events.length, 0)
 
@@ -149,7 +149,7 @@ describe('worker integration', () => {
     assert.ok(toggleOut.includes('paused'))
 
     const statusOut = await worker.command<string>('delivery-desk.status')
-    assert.ok(statusOut.includes('v0.3.3'))
+    assert.ok(statusOut.includes('v0.3.4'))
 
     assert.deepEqual(worker.refusals, [])
     await worker.deactivate()
@@ -6737,7 +6737,7 @@ describe('worker integration', () => {
         seenAuth = h.get('authorization')
         seenUa = h.get('user-agent')
         if (mode === 'fail') return new Response('rate limit', { status: 429 })
-        const tag = mode === 'newer' ? 'v0.3.4' : mode === 'same' ? 'v0.3.3' : 'v0.3.2'
+        const tag = mode === 'newer' ? 'v0.3.5' : mode === 'same' ? 'v0.3.4' : 'v0.3.3'
         return new Response(
           JSON.stringify({
             tag_name: tag,
@@ -6774,15 +6774,15 @@ describe('worker integration', () => {
       assert.equal(seenUa, 'delivery-desk')
       const snap = await h.request<AppSnapshot>('delivery.getState')
       assert.deepEqual(snap.updateAvailable, {
-        version: '0.3.4',
-        tag: 'v0.3.4',
-        url: 'https://github.com/oddieradhie/orca-delivery-desk/releases/tag/v0.3.4'
+        version: '0.3.5',
+        tag: 'v0.3.5',
+        url: 'https://github.com/oddieradhie/orca-delivery-desk/releases/tag/v0.3.5'
       })
       assert.equal(snap.unreadCount, 0)
       assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 0)
       const stored = h.data().storage['deliveryDesk.updateCheck.v1'] as Record<string, unknown>
       assert.deepEqual(Object.keys(stored).sort(), ['lastCheckAt', 'latestVersion'])
-      assert.equal(stored.latestVersion, '0.3.4')
+      assert.equal(stored.latestVersion, '0.3.5')
       assert.equal(typeof stored.lastCheckAt, 'number')
       assert.equal(JSON.stringify(stored).includes(ghToken), false)
 
@@ -6792,9 +6792,9 @@ describe('worker integration', () => {
       h = await mountTestWorker(workerModule, savedRecent)
       await new Promise((r) => setTimeout(r, 50))
       assert.equal(calls, 1)
-      assert.equal((await h.request<AppSnapshot>('delivery.getState')).updateAvailable?.tag, 'v0.3.4')
+      assert.equal((await h.request<AppSnapshot>('delivery.getState')).updateAvailable?.tag, 'v0.3.5')
 
-      // 3. Restart after 24 hours with HTTP 429 failure: silent, keeps last known v0.3.4, updates lastCheckAt.
+      // 3. Restart after 24 hours with HTTP 429 failure: silent, keeps last known v0.3.5, updates lastCheckAt.
       const savedStaleFail = JSON.parse(JSON.stringify(h.data()))
       const oldTs = Date.now() - 25 * 60 * 60 * 1000
       savedStaleFail.storage['deliveryDesk.updateCheck.v1'].lastCheckAt = oldTs
@@ -6804,11 +6804,11 @@ describe('worker integration', () => {
       await waitFor(() => calls === 2)
       await new Promise((r) => setTimeout(r, 25))
       const afterFail = await h.request<AppSnapshot>('delivery.getState')
-      assert.equal(afterFail.updateAvailable?.tag, 'v0.3.4')
+      assert.equal(afterFail.updateAvailable?.tag, 'v0.3.5')
       assert.equal(afterFail.providers.github.state, 'disabled')
       assert.ok((h.data().storage['deliveryDesk.updateCheck.v1'] as { lastCheckAt: number }).lastCheckAt > oldTs)
 
-      // 4. Restart after 24 hours returning same version (v0.3.3): mark clears.
+      // 4. Restart after 24 hours returning same version (v0.3.4): mark clears.
       const savedStaleSame = JSON.parse(JSON.stringify(h.data()))
       savedStaleSame.storage['deliveryDesk.updateCheck.v1'].lastCheckAt = oldTs
       mode = 'same'
@@ -6818,7 +6818,7 @@ describe('worker integration', () => {
       await new Promise((r) => setTimeout(r, 25))
       assert.equal((await h.request<AppSnapshot>('delivery.getState')).updateAvailable, undefined)
 
-      // 5. Restart after 24 hours returning older version (v0.3.2): mark stays absent.
+      // 5. Restart after 24 hours returning older version (v0.3.3): mark stays absent.
       const savedStaleOld = JSON.parse(JSON.stringify(h.data()))
       savedStaleOld.storage['deliveryDesk.updateCheck.v1'].lastCheckAt = oldTs
       mode = 'older'
@@ -6831,7 +6831,7 @@ describe('worker integration', () => {
       // 6. Setting off: no request and no mark even with stored newer version.
       const savedOff = JSON.parse(JSON.stringify(h.data()))
       savedOff.settings = { ...savedOff.settings, checkForUpdates: false }
-      savedOff.storage['deliveryDesk.updateCheck.v1'] = { lastCheckAt: oldTs, latestVersion: '0.3.3' }
+      savedOff.storage['deliveryDesk.updateCheck.v1'] = { lastCheckAt: oldTs, latestVersion: '0.3.4' }
       await h.deactivate()
       h = await mountTestWorker(workerModule, savedOff)
       await new Promise((r) => setTimeout(r, 50))
@@ -6841,7 +6841,7 @@ describe('worker integration', () => {
       // 7. Demo mode: no request and no mark even with checkForUpdates on and stored newer version.
       const savedDemo = JSON.parse(JSON.stringify(h.data()))
       savedDemo.settings = { ...savedDemo.settings, demoMode: true, checkForUpdates: true }
-      savedDemo.storage['deliveryDesk.updateCheck.v1'] = { lastCheckAt: oldTs, latestVersion: '0.3.3' }
+      savedDemo.storage['deliveryDesk.updateCheck.v1'] = { lastCheckAt: oldTs, latestVersion: '0.3.4' }
       await h.deactivate()
       h = await mountTestWorker(workerModule, savedDemo)
       await new Promise((r) => setTimeout(r, 50))
@@ -6957,6 +6957,155 @@ describe('worker integration', () => {
       })
       assert.equal(blocked.ok, false)
       assert.match(blocked.message ?? '', /kj-det\.example\.invalid/)
+    } finally {
+      await h.deactivate()
+      globalThis.fetch = origFetch
+    }
+  })
+
+  test('v0.3.4 readable status labels: raw id still sent on status update, upgrade from v0.3.3 state silent, notification text formatted', async () => {
+    const origFetch = globalThis.fetch
+    let movedStatusArg = ''
+    let addNewHistory = false
+    const nowIso = new Date().toISOString()
+    globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/mcp')) {
+        const rpc = JSON.parse(String(init?.body ?? '{}')) as {
+          id: number
+          method: string
+          params?: { name?: string; arguments?: Record<string, unknown> }
+        }
+        if (rpc.method === 'initialize') {
+          return new Response(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { protocolVersion: '2025-03-26' } }), { status: 200 })
+        }
+        if (rpc.method === 'notifications/initialized') return new Response('', { status: 204 })
+        if (rpc.method === 'tools/list') {
+          return new Response(JSON.stringify({
+            jsonrpc: '2.0',
+            id: rpc.id,
+            result: {
+              tools: [
+                { name: 'list_tickets', inputSchema: { type: 'object', properties: {} } },
+                { name: 'get_ticket', inputSchema: { type: 'object', properties: { key: { type: 'string' } } } },
+                { name: 'move_task', inputSchema: { type: 'object', properties: { key: { type: 'string' }, status: { type: 'string' } }, additionalProperties: false } }
+              ]
+            }
+          }), { status: 200 })
+        }
+        if (rpc.params?.name === 'list_tickets') {
+          return new Response(JSON.stringify({
+            jsonrpc: '2.0',
+            id: rpc.id,
+            result: {
+              structuredContent: {
+                tickets: [{ key: 'SL-1', kind: 'task', title: 'Status label check', status: movedStatusArg || 'in_progress', assignee_id: 1, updated_at: nowIso }]
+              }
+            }
+          }), { status: 200 })
+        }
+        if (rpc.params?.name === 'move_task') {
+          movedStatusArg = String(rpc.params.arguments?.status ?? '')
+          return new Response(JSON.stringify({
+            jsonrpc: '2.0',
+            id: rpc.id,
+            result: { structuredContent: { ok: true } }
+          }), { status: 200 })
+        }
+        const history = [{ id: 'h1', field: 'status', old_value: 'todo', new_value: 'in_progress', created_at: nowIso }]
+        if (addNewHistory) {
+          history.push({ id: 'h2', field: 'status', old_value: 'in_progress', new_value: 'waiting_for_customer', created_at: nowIso })
+        }
+        return new Response(JSON.stringify({
+          jsonrpc: '2.0',
+          id: rpc.id,
+          result: {
+            structuredContent: {
+              ticket: { key: 'SL-1', kind: 'task', title: 'Status label check', status: movedStatusArg || 'in_progress', assignee_id: 1, updated_at: nowIso },
+              history
+            }
+          }
+        }), { status: 200 })
+      }
+      return new Response('{}', { status: 404 })
+    }
+
+    const oldTs = Date.now() - 10_000
+    const seeded = {
+      secretProtection: 'os-keyring' as const,
+      settings: {
+        ...DEFAULT_SETTINGS,
+        demoMode: false,
+        desktopNotifications: true,
+        allowTicketWrites: true,
+        checkForUpdates: false,
+        kerjanEnabled: true,
+        kerjanUrl: 'https://kj-sl.example.invalid/mcp'
+      },
+      secrets: { 'kerjan.token': 'kj-sl-tok' },
+      storage: {
+        [LIVE_STORAGE_KEY]: {
+          tickets: [{ key: 'SL-1', title: 'Status label check', state: 'in_progress', provider: 'kerjan', statusBucket: 'in_progress', tone: 'blue', repo: '', follow: false, updatedAt: oldTs }],
+          events: [{
+            id: 'kerjan:status:SL-1:h1',
+            provider: 'kerjan',
+            ticketKey: 'SL-1',
+            kind: 'status',
+            title: 'Status: in_progress',
+            author: 'Sarah',
+            subtitle: 'todo → in_progress',
+            body: 'Status changed from todo to in_progress.',
+            stateLabel: 'in_progress',
+            stateTone: 'blue',
+            timestamp: oldTs,
+            unread: false,
+            isBaseline: true,
+            correlation: { status: 'belum_terhubung', reason: '' }
+          }],
+          seenIds: { kerjan: ['kerjan:ticket:SL-1', 'kerjan:status:SL-1:h1'] },
+          baselineDone: ['kerjan'],
+          baselineScopes: ['kerjan:v030:real-shapes', 'kerjan:detail:SL-1'],
+          links: {},
+          followedKeys: [],
+          lastPollAt: oldTs,
+          nextPollAt: null,
+          paused: false,
+          providerHealth: {
+            kerjan: { provider: 'kerjan', state: 'ok', lastAttemptAt: oldTs, lastSuccessAt: oldTs, nextRetryAt: null, consecutiveErrors: 0, lastError: null, baselineDone: true, itemCount: 1 }
+          }
+        }
+      }
+    }
+
+    const h = await mountTestWorker(workerModule, seeded)
+    try {
+      // Upgrade poll from v0.3.3 state stays silent (0 new unread, 0 notifications), refreshes display text, keeps ticket.state raw.
+      const beforeNotif = h.callsOf('notifications.show').length
+      const snap = await h.request<AppSnapshot>('delivery.pollNow')
+      assert.equal(snap.unreadCount, 0)
+      assert.equal(h.callsOf('notifications.show').length, beforeNotif)
+      assert.equal(snap.tickets.find((t) => t.key === 'SL-1')?.state, 'in_progress')
+
+      // New status event notification uses readable status label.
+      addNewHistory = true
+      await h.request<AppSnapshot>('delivery.pollNow')
+      const notifs = h.callsOf('notifications.show')
+      assert.equal(notifs.length, beforeNotif + 1)
+      const nPayload = notifs[notifs.length - 1].params as { body?: string } | undefined
+      assert.match(nPayload?.body ?? '', /Status: Waiting for customer/)
+
+      // Status update sends the raw status id ('todo') and formats feedback message.
+      const meta = await h.request<import('../src/protocol').TicketWriteMeta>('delivery.getTicketWriteMeta', { ticketKey: 'SL-1', provider: 'kerjan' })
+      assert.equal(meta.ok, true)
+      const res = await h.request<import('../src/protocol').TicketWriteResult>('delivery.updateTicketStatus', {
+        provider: 'kerjan',
+        ticketKey: 'SL-1',
+        binding: meta.binding!,
+        statusId: 'todo'
+      })
+      assert.equal(res.ok, true)
+      assert.equal(movedStatusArg, 'todo')
+      assert.match(res.message, /To do/)
     } finally {
       await h.deactivate()
       globalThis.fetch = origFetch
