@@ -212,6 +212,18 @@
       quickMenuLoading: false,
       quickMenuError: ''
     },
+    ticketDetail: {
+      epoch: 0,
+      sourceSig: '',
+      dataByKey: {},
+      loadingByKey: {},
+      errorByKey: {},
+      reqSeqByKey: {},
+      editOpenByKey: {},
+      targetCommentEventId: null,
+      scrolledForEventId: null,
+      openedFromEvent: false
+    },
     query: '',
     filter: 'All',
     selectedEventId: null,
@@ -1005,6 +1017,157 @@
     );
   }
 
+  function isDetailSourceId(p) {
+    return p === 'kerjan' || p === 'jira' || p === 'linear' || p === 'github';
+  }
+
+  function detailSourceSig(snap) {
+    if (!snap || !snap.settings) return '';
+    const s = snap.settings;
+    const c = (snap.secretStatus && snap.secretStatus.configured) || {};
+    return JSON.stringify([
+      snap.mode,
+      Boolean(s.kerjanEnabled), s.kerjanUrl || '', Boolean(c.kerjan),
+      Boolean(s.jiraEnabled), s.jiraUrl || '', s.jiraEmail || '', Boolean(c.jira),
+      Boolean(s.linearEnabled), Boolean(c.linear),
+      Boolean(s.githubEnabled), Boolean(c.github),
+      Boolean(s.allowLocalHttp), Boolean(s.allowPrivateHttp)
+    ]);
+  }
+
+  function formatDateTime(ts) {
+    if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) return '';
+    try {
+      const d = new Date(ts);
+      const pad = (n) => String(n).padStart(2, '0');
+      return (
+        d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
+        ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes())
+      );
+    } catch {
+      return '';
+    }
+  }
+
+  function isFieldFocusedInDetail() {
+    const active = document.activeElement;
+    return Boolean(
+      active &&
+      active.closest &&
+      active.closest('.detail') &&
+      (active.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/i.test(String(active.tagName || '')))
+    );
+  }
+
+  function rerenderDetailPreservingTyping(targetKey) {
+    if (!state.detailOpen || (targetKey && state.selectedTicketKey !== targetKey)) return;
+    const detailEl = document.querySelector('.detail');
+    if (!detailEl || !state.snapshot) return;
+    const bodyBefore = detailEl.querySelector('.detailbody');
+    const prevScroll = bodyBefore ? bodyBefore.scrollTop : 0;
+    const active = document.activeElement;
+    let focusInfo = null;
+    if (active && active.closest && active.closest('.detail')) {
+      const wf = active.getAttribute && active.getAttribute('data-write-field');
+      const wk = active.getAttribute && active.getAttribute('data-key');
+      if (wf && wk) {
+        focusInfo = {
+          wf,
+          wk,
+          start: typeof active.selectionStart === 'number' ? active.selectionStart : null,
+          end: typeof active.selectionEnd === 'number' ? active.selectionEnd : null
+        };
+      }
+    }
+    detailEl.innerHTML = renderDetail(state.snapshot);
+    const bodyAfter = detailEl.querySelector('.detailbody');
+    if (bodyAfter) bodyAfter.scrollTop = prevScroll;
+    if (focusInfo) {
+      const selector = '[data-write-field="' + cssAttrVal(focusInfo.wf) + '"][data-key="' + cssAttrVal(focusInfo.wk) + '"]';
+      const restored = detailEl.querySelector(selector);
+      if (restored) {
+        restored.focus();
+        if (focusInfo.start !== null && typeof restored.setSelectionRange === 'function') {
+          try {
+            restored.setSelectionRange(focusInfo.start, focusInfo.end !== null ? focusInfo.end : focusInfo.start);
+          } catch {
+            // Non-text inputs (e.g. select) do not support selection ranges
+          }
+        }
+      }
+    }
+    scrollTargetCommentOnce();
+  }
+
+  function updateDetailContentSlotIfTyping(key) {
+    const slot = document.getElementById('detailContentSlot');
+    if (!slot || state.selectedTicketKey !== key || !state.snapshot) return false;
+    const detailEl = document.querySelector('.detail');
+    const bodyBefore = detailEl && detailEl.querySelector('.detailbody');
+    const prevScroll = bodyBefore ? bodyBefore.scrollTop : 0;
+    const tObj = currentTicket();
+    if (!tObj) return false;
+    slot.innerHTML = renderDetailContentInner(tObj, state.snapshot);
+    if (bodyBefore) bodyBefore.scrollTop = prevScroll;
+    scrollTargetCommentOnce();
+    return true;
+  }
+
+  function scrollTargetCommentOnce() {
+    const td = state.ticketDetail;
+    if (!td.targetCommentEventId || td.scrolledForEventId === td.targetCommentEventId) return;
+    const target = document.querySelector('.detail [data-comment-target="true"]');
+    if (target) {
+      td.scrolledForEventId = td.targetCommentEventId;
+      if (typeof target.scrollIntoView === 'function') {
+        target.scrollIntoView({ block: 'center', behavior: 'auto' });
+      }
+    }
+  }
+
+  async function loadTicketDetail(key, provider, opts) {
+    if (!key || !isDetailSourceId(provider)) return;
+    const td = state.ticketDetail;
+    const force = Boolean(opts && opts.force);
+    const existing = td.dataByKey[key];
+    if (!force && existing && td.loadingByKey[key]) return;
+    const seq = (td.reqSeqByKey[key] || 0) + 1;
+    td.reqSeqByKey[key] = seq;
+    const epoch = td.epoch;
+    const tObj = (state.snapshot && state.snapshot.tickets.find((t) => t.key === key)) || state.workTicketsByKey[key];
+    const baseUpdatedAt = (tObj && typeof tObj.updatedAt === 'number') ? tObj.updatedAt : 0;
+    td.loadingByKey[key] = true;
+    delete td.errorByKey[key];
+    if (state.detailOpen && state.selectedTicketKey === key) {
+      if (isFieldFocusedInDetail()) updateDetailContentSlotIfTyping(key);
+      else rerenderDetailPreservingTyping(key);
+    }
+    try {
+      const res = await req('delivery.getTicketDetail', { ticketKey: key, provider, ...(force ? { force: true } : {}) });
+      if (td.epoch !== epoch || td.reqSeqByKey[key] !== seq) return;
+      if (res && res.ok) {
+        td.dataByKey[key] = {
+          ...res,
+          fetchedForUpdatedAt: Math.max(baseUpdatedAt, (typeof res.updatedAt === 'number' ? res.updatedAt : 0))
+        };
+        delete td.errorByKey[key];
+      } else {
+        td.errorByKey[key] = (res && res.message) || 'Could not load full ticket details.';
+      }
+    } catch (err) {
+      if (td.epoch !== epoch || td.reqSeqByKey[key] !== seq) return;
+      td.errorByKey[key] = safeErrText(err);
+    } finally {
+      if (td.epoch === epoch && td.reqSeqByKey[key] === seq) {
+        td.loadingByKey[key] = false;
+        if (state.detailOpen && state.selectedTicketKey === key) {
+          if (isFieldFocusedInDetail()) updateDetailContentSlotIfTyping(key);
+          else rerenderDetailPreservingTyping(key);
+        }
+      }
+    }
+  }
+
   function isWritableProviderId(p) {
     return p === 'kerjan' || p === 'jira' || p === 'linear';
   }
@@ -1062,8 +1225,21 @@
       const res = await req('delivery.getTicketWriteMeta', { ticketKey: key, provider });
       tw.metaByKey[key] = res;
       if (res && res.ok && res.ticket) {
-        if (!tw.draftByKey[key]) {
+        const prev = tw.draftByKey[key];
+        if (!prev) {
           ensureWriteDraft(key, res);
+        } else if (!prev.expected || Object.keys(prev.expected).length === 0) {
+          const t = res.ticket;
+          prev.title = prev.title || t.title;
+          prev.description = prev.description || t.description;
+          prev.estimate = prev.estimate || (t.estimate !== null && t.estimate !== undefined ? String(t.estimate) : '');
+          prev.assigneeId = prev.assigneeId || (t.assigneeId ? t.assigneeId : '');
+          prev.expected = {
+            title: t.title,
+            description: t.description,
+            estimate: t.estimate !== null && t.estimate !== undefined ? t.estimate : null,
+            assigneeId: t.assigneeId || null
+          };
         }
       }
     } catch (err) {
@@ -1071,8 +1247,10 @@
     } finally {
       tw.loadingByKey[key] = false;
     }
-    if (state.selectedTicketKey === key || tw.quickMenuKey === key) {
+    if (tw.quickMenuKey === key) {
       render();
+    } else if (state.selectedTicketKey === key && state.detailOpen) {
+      rerenderDetailPreservingTyping(key);
     }
   }
 
@@ -1109,34 +1287,33 @@
     );
   }
 
-  function renderTicketWriteSection(ticket, snap) {
+  function renderTicketEditPanel(ticket, snap) {
     if (!ticket || !snap.settings || !snap.settings.allowTicketWrites) return '';
     const provider = ticket.provider || trackerOfKey(ticket.key);
     if (!isWritableProviderId(provider)) return '';
-    const tw = state.ticketWrite;
     const key = ticket.key;
+    if (!state.ticketDetail.editOpenByKey[key]) return '';
+    const tw = state.ticketWrite;
     const meta = tw.metaByKey[key];
     const busy = Boolean(tw.busyByKey[key]);
     const fb = tw.feedbackByKey[key];
     const conflict = tw.conflictByKey[key];
 
-    if (!meta && !tw.loadingByKey[key]) {
+    if (tw.loadingByKey[key] && !meta) {
       return (
         '<div class="write-panel" data-write-panel="' + esc(key) + '">' +
-        '<div class="spread"><b class="section">Ticket updates</b>' +
-        '<button type="button" class="btn btn-sm" data-action="load-write-meta" data-key="' + esc(key) + '" data-provider="' + esc(provider) + '">Load controls</button></div>' +
-        '</div>'
+        '<div class="spread"><b class="section">Edit ticket</b>' +
+        '<button type="button" class="btn btn-sm" data-action="cancel-edit-ticket" data-key="' + esc(key) + '">Cancel</button></div>' +
+        '<div class="tiny">Loading edit controls…</div></div>'
       );
-    }
-    if (tw.loadingByKey[key] && !meta) {
-      return '<div class="write-panel" data-write-panel="' + esc(key) + '"><b class="section">Ticket updates</b><div class="tiny">Loading update controls…</div></div>';
     }
     if (!meta || !meta.ok) {
       return (
         '<div class="write-panel" data-write-panel="' + esc(key) + '">' +
-        '<div class="spread"><b class="section">Ticket updates</b>' +
-        '<button type="button" class="btn btn-sm" data-action="load-write-meta" data-key="' + esc(key) + '" data-provider="' + esc(provider) + '">Retry</button></div>' +
-        '<div class="hint-box warn" role="alert">' + esc((meta && meta.message) || 'Could not load update controls.') + '</div></div>'
+        '<div class="spread"><b class="section">Edit ticket</b>' +
+        '<div class="line"><button type="button" class="btn btn-sm" data-action="retry-write-meta" data-key="' + esc(key) + '" data-provider="' + esc(provider) + '">Retry</button>' +
+        '<button type="button" class="btn btn-sm" data-action="cancel-edit-ticket" data-key="' + esc(key) + '">Cancel</button></div></div>' +
+        '<div class="hint-box warn" role="alert">' + esc((meta && meta.message) || 'Could not load edit controls.') + '</div></div>'
       );
     }
 
@@ -1171,12 +1348,6 @@
         '</div>'
       : (meta.statusBlockedReason ? '<div class="write-group"><div class="tiny"><b>Status:</b> ' + esc(meta.statusBlockedReason) + '</div></div>' : '');
 
-    const commentHtml = meta.canComment
-      ? '<div class="write-group"><label class="field"><span>Comment (plain text)</span>' +
-        '<textarea rows="2" data-write-field="comment" data-key="' + esc(key) + '" placeholder="Write a comment…">' + esc(d.comment) + '</textarea></label>' +
-        '<button type="button" class="btn btn-sm primary" data-action="submit-write-comment" data-key="' + esc(key) + '" data-provider="' + esc(provider) + '"' + (busy ? ' disabled' : '') + '>' + (busy ? 'Sending…' : 'Send comment') + '</button></div>'
-      : '';
-
     const conflictHtml = conflict && Array.isArray(conflict.conflicts) && conflict.conflicts.length > 0
       ? '<div class="hint-box warn" role="alert" data-write-conflict="true"><b>Someone else updated this ticket.</b>' +
         conflict.conflicts.map((c) =>
@@ -1189,7 +1360,7 @@
       : '';
 
     const editHtml = meta.canEdit && t
-      ? '<div class="write-group"><div class="tiny"><b>Edit ticket</b></div>' +
+      ? '<div class="write-group">' +
         '<label class="field"><span>Title</span><input type="text" data-write-field="title" data-key="' + esc(key) + '" value="' + esc(d.title) + '"></label>' +
         (t.descriptionEditable
           ? '<label class="field"><span>Description</span><textarea rows="3" data-write-field="description" data-key="' + esc(key) + '">' + esc(d.description) + '</textarea></label>'
@@ -1214,13 +1385,147 @@
           })()
           : '') +
         conflictHtml +
-        '<button type="button" class="btn btn-sm primary" data-action="submit-write-edit" data-key="' + esc(key) + '" data-provider="' + esc(provider) + '"' + (busy ? ' disabled' : '') + '>' + (busy ? 'Saving…' : 'Save changes') + '</button></div>'
-      : '';
+        '<div class="line" style="flex-wrap:wrap;margin-top:4px">' +
+        '<button type="button" class="btn btn-sm primary" data-action="submit-write-edit" data-key="' + esc(key) + '" data-provider="' + esc(provider) + '"' + (busy ? ' disabled' : '') + '>' + (busy ? 'Saving…' : 'Save changes') + '</button>' +
+        '<button type="button" class="btn btn-sm" data-action="cancel-edit-ticket" data-key="' + esc(key) + '">Cancel</button>' +
+        '</div></div>'
+      : '<div class="line" style="margin-top:4px"><button type="button" class="btn btn-sm" data-action="cancel-edit-ticket" data-key="' + esc(key) + '">Cancel</button></div>';
 
     return (
       '<div class="write-panel" data-write-panel="' + esc(key) + '">' +
-      '<div class="spread"><b class="section">Ticket updates</b><span class="tiny">' + esc(meta.mode === 'demo' ? 'Demo only' : PROVIDER_NAMES[provider]) + '</span></div>' +
-      fbHtml + statusHtml + commentHtml + editHtml +
+      '<div class="spread"><b class="section">Edit ticket</b><span class="tiny">' + esc(meta.mode === 'demo' ? 'Demo only' : PROVIDER_NAMES[provider]) + '</span></div>' +
+      fbHtml + statusHtml + editHtml +
+      '</div>'
+    );
+  }
+
+  function renderDetailContentInner(ticket, snap) {
+    const key = ticket.key;
+    const provider = ticket.provider || trackerOfKey(key);
+    if (!isDetailSourceId(provider)) return '';
+    const td = state.ticketDetail;
+    const data = td.dataByKey[key];
+    const loading = Boolean(td.loadingByKey[key]);
+    const err = td.errorByKey[key];
+    const fallbackTicketEv = snap.events.find((e) => e.ticketKey === key && e.kind === 'ticket' && e.body);
+    const sourceUrl = safeHref((data && data.sourceUrl) || ticket.url);
+    const sourceLabel = PROVIDER_NAMES[provider] || provider;
+
+    if (!data && loading) {
+      return '<div class="detail-loading tiny" data-detail-loading="true">Loading full description and comments…</div>';
+    }
+    if (!data && err) {
+      return (
+        '<div class="detail-error hint-box warn" role="alert" data-detail-error="true">' +
+        '<div>' + esc(err) + '</div>' +
+        '<div style="margin-top:6px"><button type="button" class="btn btn-sm" data-action="retry-ticket-detail" data-key="' + esc(key) + '" data-provider="' + esc(provider) + '">Retry</button></div>' +
+        '</div>' +
+        (fallbackTicketEv
+          ? '<div class="detail-section"><div class="section">Description <span class="tiny">(shortened preview)</span></div>' +
+            '<div class="detail-text">' + esc(fallbackTicketEv.body) + '</div></div>'
+          : '')
+      );
+    }
+
+    const descText = data && typeof data.description === 'string' ? data.description : '';
+    const comments = data && Array.isArray(data.comments) ? data.comments : [];
+    const targetEvId = td.targetCommentEventId;
+    const targetEv = targetEvId ? snap.events.find((e) => e.id === targetEvId && e.ticketKey === key && e.kind === 'comment') : null;
+    const targetSuffix = targetEv ? targetEv.id.split(':').pop() : null;
+
+    const commentsHtml = comments.length === 0
+      ? '<div class="detail-empty tiny">No comments yet.</div>'
+      : '<div class="detail-comments">' + comments.map((c) => {
+        const isTarget = Boolean(targetSuffix && (c.id === targetSuffix || (targetEv && targetEv.id.endsWith(':' + c.id))));
+        const when = formatDateTime(c.createdAt);
+        return (
+          '<article class="detail-comment' + (isTarget ? ' is-target' : '') + '"' + (isTarget ? ' data-comment-target="true"' : '') + ' data-comment-id="' + esc(c.id) + '">' +
+          '<div class="spread detail-comment-head">' +
+          '<strong class="detail-comment-author">' + esc(c.author || 'Unknown') + '</strong>' +
+          (when ? '<span class="tiny">' + esc(when) + '</span>' : '') +
+          '</div>' +
+          '<div class="detail-text">' + esc(c.body || '') + '</div>' +
+          '</article>'
+        );
+      }).join('') + '</div>';
+
+    const truncHtml = data && data.truncated && data.truncatedMessage
+      ? '<div class="hint-box warn" role="note" data-detail-truncated="true">' + esc(data.truncatedMessage) +
+        (sourceUrl ? ' <button type="button" class="textbtn" data-action="open-external" data-url="' + esc(sourceUrl) + '">Open in ' + esc(sourceLabel) + '</button>' : '') +
+        '</div>'
+      : '';
+
+    return (
+      '<div class="detail-section" data-detail-description="true">' +
+      '<div class="spread"><b class="section">Description</b>' + (loading ? '<span class="tiny">Refreshing…</span>' : '') + '</div>' +
+      (descText.trim()
+        ? '<div class="detail-text">' + esc(descText) + '</div>'
+        : '<div class="detail-empty tiny">No description.</div>') +
+      '</div>' +
+      '<div class="detail-section" data-detail-comments="true">' +
+      '<b class="section">Comments (' + comments.length + ')</b>' +
+      commentsHtml +
+      truncHtml +
+      '</div>'
+    );
+  }
+
+  function renderCommentComposer(ticket, snap) {
+    if (!ticket) return '';
+    const key = ticket.key;
+    const provider = ticket.provider || trackerOfKey(key);
+    if (!isDetailSourceId(provider)) return '';
+    const data = state.ticketDetail.dataByKey[key];
+    const sourceUrl = safeHref((data && data.sourceUrl) || ticket.url);
+    if (provider === 'github') {
+      return (
+        '<div class="hint-box detail-comment-hint" role="note" data-comment-readonly="true">' +
+        'GitHub comments are read-only here.' +
+        (sourceUrl ? ' <button type="button" class="textbtn" data-action="open-external" data-url="' + esc(sourceUrl) + '">Open in GitHub</button>' : '') +
+        '</div>'
+      );
+    }
+    if (!snap.settings || !snap.settings.allowTicketWrites) {
+      return (
+        '<div class="hint-box detail-comment-hint" role="note" data-comment-disabled="true">' +
+        'To add a comment, turn on Settings &gt; Mode &amp; safety options &gt; Allow ticket updates. ' +
+        '<button type="button" class="textbtn" data-action="open-settings">Open Settings</button>' +
+        '</div>'
+      );
+    }
+    const tw = state.ticketWrite;
+    const meta = tw.metaByKey[key];
+    const busy = Boolean(tw.busyByKey[key]);
+    const fb = tw.feedbackByKey[key];
+    if (meta && meta.ok && meta.canComment === false) {
+      return (
+        '<div class="hint-box detail-comment-hint" role="note" data-comment-blocked="true">' +
+        esc(meta.commentBlockedReason || 'Comments are not available for this ticket.') +
+        '</div>'
+      );
+    }
+    if (meta && !meta.ok) {
+      return (
+        '<div class="hint-box warn detail-comment-hint" role="alert" data-comment-blocked="true">' +
+        esc(meta.message || 'Could not load comment controls.') +
+        ' <button type="button" class="textbtn" data-action="retry-write-meta" data-key="' + esc(key) + '" data-provider="' + esc(provider) + '">Retry</button>' +
+        '</div>'
+      );
+    }
+    const draft = ensureWriteDraft(key, meta);
+    const fbHtml = !state.ticketDetail.editOpenByKey[key] && fb
+      ? '<div class="hint-box ' + (fb.ok ? 'ok' : 'warn') + '" role="' + (fb.ok ? 'status' : 'alert') + '" data-write-feedback="true">' + esc(fb.message) + '</div>'
+      : '';
+    return (
+      '<div class="comment-box" data-comment-box="' + esc(key) + '">' +
+      '<label class="field"><span>Add a comment</span>' +
+      '<textarea rows="3" data-write-field="comment" data-key="' + esc(key) + '" placeholder="Write a comment…">' + esc(draft.comment) + '</textarea></label>' +
+      '<div class="line" style="flex-wrap:wrap">' +
+      '<button type="button" class="btn btn-sm primary" data-action="submit-write-comment" data-key="' + esc(key) + '" data-provider="' + esc(provider) + '"' + (busy || !meta || !meta.ok ? ' disabled' : '') + '>' +
+      (busy ? 'Sending…' : 'Send comment') + '</button>' +
+      (tw.loadingByKey[key] && !meta ? '<span class="tiny">Checking permissions…</span>' : '') +
+      '</div>' +
+      fbHtml +
       '</div>'
     );
   }
@@ -1314,10 +1619,17 @@
       '</div>' +
       '<h2>' + esc(title) + '</h2>' +
       '<div class="s">' + esc((ticket && ticket.repo) || (activeEv && activeEv.repo) || 'Source not linked to a repo') + '</div>' +
+      (ticket && snap.settings && snap.settings.allowTicketWrites && isWritableProviderId(primaryTracker)
+        ? '<div class="detail-edit-bar"><button type="button" class="btn btn-sm" data-action="toggle-edit-ticket" data-key="' + esc(ticket.key) + '" data-provider="' + esc(primaryTracker) + '" aria-expanded="' + (state.ticketDetail.editOpenByKey[ticket.key] ? 'true' : 'false') + '">' +
+          (state.ticketDetail.editOpenByKey[ticket.key] ? 'Hide edit form' : 'Edit ticket') + '</button>' + draftBadge(ticket.key) + '</div>'
+        : '') +
       (snap.truncated && snap.truncatedNotice ? '<div class="hint-box warn">' + esc(snap.truncatedNotice) + '</div>' : '') +
       corrWarning +
-      (activeEv ? renderEventCard(activeEv) : '') +
-      renderTicketWriteSection(ticket, snap) +
+      renderTicketEditPanel(ticket, snap) +
+      (activeEv && state.ticketDetail.openedFromEvent && activeEv.kind !== 'ticket' && activeEv.kind !== 'comment' ? renderEventCard(activeEv) : '') +
+      (ticket && isDetailSourceId(primaryTracker)
+        ? '<div id="detailContentSlot">' + renderDetailContentInner(ticket, snap) + '</div>' + renderCommentComposer(ticket, snap)
+        : (activeEv && (!state.ticketDetail.openedFromEvent || activeEv.kind === 'ticket' || activeEv.kind === 'comment') ? renderEventCard(activeEv) : '')) +
       timeline +
       '</div>' +
       '<div class="action">' +
@@ -1348,7 +1660,7 @@
     if (state.loading && !state.snapshot) {
       base.innerHTML =
         '<div class="empty" style="padding-top:90px">' + icon('refresh', 26) +
-        '<p style="margin-top:12px">Loading Delivery Desk v0.3.1…</p></div>';
+        '<p style="margin-top:12px">Loading Delivery Desk v0.3.2…</p></div>';
       return;
     }
     if (state.loadError && !state.snapshot) {
@@ -2986,14 +3298,27 @@
       state.filter = 'All';
       state.query = '';
       state.selectedEventId = id;
+      const ev = state.snapshot && state.snapshot.events.find((e) => e.id === id);
+      if (ev && ev.ticketKey) state.selectedTicketKey = ev.ticketKey;
+      state.ticketDetail.openedFromEvent = true;
+      state.ticketDetail.targetCommentEventId = ev && ev.kind === 'comment' ? id : null;
+      state.ticketDetail.scrolledForEventId = null;
       state.detailOpen = true;
       $('toast').textContent = '';
       render();
+      if (ev && ev.ticketKey) {
+        const prov = trackerOfKey(ev.ticketKey);
+        if (isDetailSourceId(prov)) void loadTicketDetail(ev.ticketKey, prov);
+        if (state.snapshot && state.snapshot.settings && state.snapshot.settings.allowTicketWrites && isWritableProviderId(prov)) {
+          void loadTicketWriteMeta(ev.ticketKey, prov);
+        }
+      }
       try {
         const snap = await req('delivery.markRead', { eventId: id });
         if (snap && Array.isArray(snap.events)) {
           state.snapshot = snap;
-          render();
+          if (isFieldFocusedInDetail()) updateCountdown();
+          else render();
         }
       } catch {
         // Keep the detail pane open even if markRead fails.
@@ -3008,15 +3333,26 @@
       state.selectedEventId = id;
       const ev = state.snapshot && state.snapshot.events.find((e) => e.id === id);
       if (ev && ev.ticketKey) state.selectedTicketKey = ev.ticketKey;
+      state.ticketDetail.openedFromEvent = true;
+      state.ticketDetail.targetCommentEventId = ev && ev.kind === 'comment' ? id : null;
+      state.ticketDetail.scrolledForEventId = null;
       state.detailOpen = true;
       $('toast').textContent = '';
       render();
+      if (ev && ev.ticketKey) {
+        const prov = trackerOfKey(ev.ticketKey);
+        if (isDetailSourceId(prov)) void loadTicketDetail(ev.ticketKey, prov);
+        if (state.snapshot && state.snapshot.settings && state.snapshot.settings.allowTicketWrites && isWritableProviderId(prov)) {
+          void loadTicketWriteMeta(ev.ticketKey, prov);
+        }
+      }
       if (ev && ev.unread) {
         try {
           const snap = await req('delivery.markRead', { eventId: id });
           if (snap && Array.isArray(snap.events)) {
             state.snapshot = snap;
-            render();
+            if (isFieldFocusedInDetail()) updateCountdown();
+            else render();
           }
         } catch {
           // Keep the detail pane open even if markRead fails.
@@ -3033,17 +3369,48 @@
       state.selectedTicketKey = key;
       const ev = state.snapshot && state.snapshot.events.find((e) => e.ticketKey === key);
       if (ev) state.selectedEventId = ev.id;
+      state.ticketDetail.openedFromEvent = false;
+      state.ticketDetail.targetCommentEventId = null;
+      state.ticketDetail.scrolledForEventId = null;
       state.detailOpen = true;
       render();
       const tObj = currentTicket();
       const prov = (tObj && tObj.provider) || trackerOfKey(key);
+      if (isDetailSourceId(prov)) {
+        void loadTicketDetail(key, prov);
+      }
       if (state.snapshot && state.snapshot.settings && state.snapshot.settings.allowTicketWrites && isWritableProviderId(prov)) {
         void loadTicketWriteMeta(key, prov);
       }
       return;
     }
 
-    if (action === 'load-write-meta') {
+    if (action === 'toggle-edit-ticket') {
+      const key = el.getAttribute('data-key');
+      const prov = el.getAttribute('data-provider');
+      const nextOpen = !state.ticketDetail.editOpenByKey[key];
+      state.ticketDetail.editOpenByKey[key] = nextOpen;
+      rerenderDetailPreservingTyping(key);
+      if (nextOpen && !state.ticketWrite.metaByKey[key] && isWritableProviderId(prov)) {
+        void loadTicketWriteMeta(key, prov);
+      }
+      return;
+    }
+
+    if (action === 'cancel-edit-ticket') {
+      const key = el.getAttribute('data-key');
+      state.ticketDetail.editOpenByKey[key] = false;
+      // Keep unsaved draft intact; show Draft badge on row/card/button.
+      render();
+      return;
+    }
+
+    if (action === 'retry-ticket-detail') {
+      await loadTicketDetail(el.getAttribute('data-key'), el.getAttribute('data-provider'), { force: true });
+      return;
+    }
+
+    if (action === 'retry-write-meta') {
       await loadTicketWriteMeta(el.getAttribute('data-key'), el.getAttribute('data-provider'));
       return;
     }
@@ -3116,6 +3483,9 @@
           draft.statusId = '';
           tw.quickMenuKey = null;
           state.snapshot = await req('delivery.getState');
+          if (state.detailOpen && state.selectedTicketKey === key) {
+            void loadTicketDetail(key, prov, { force: true });
+          }
         }
       } catch (err) {
         tw.feedbackByKey[key] = { ok: false, message: safeErrText(err) };
@@ -3149,6 +3519,9 @@
         if (res.ticket) {
           meta.ticket = res.ticket;
           state.snapshot = await req('delivery.getState');
+        }
+        if (res.ok) {
+          void loadTicketDetail(key, prov, { force: true });
         }
       } catch (err) {
         tw.feedbackByKey[key] = { ok: false, message: safeErrText(err) };
@@ -3235,6 +3608,9 @@
             };
           }
           state.snapshot = await req('delivery.getState');
+          if (res.ok || saved.size > 0) {
+            void loadTicketDetail(key, prov, { force: true });
+          }
         }
       } catch (err) {
         tw.feedbackByKey[key] = { ok: false, message: safeErrText(err) };
@@ -3916,8 +4292,8 @@
       }
       const wf = el.getAttribute && el.getAttribute('data-write-field');
       const wk = el.getAttribute && el.getAttribute('data-key');
-      if (wf && wk && state.ticketWrite.draftByKey[wk]) {
-        state.ticketWrite.draftByKey[wk][wf] = el.value;
+      if (wf && wk) {
+        ensureWriteDraft(wk, state.ticketWrite.metaByKey[wk])[wf] = el.value;
       }
     });
 
@@ -3925,8 +4301,8 @@
       const el = e.target;
       const wf = el.getAttribute && el.getAttribute('data-write-field');
       const wk = el.getAttribute && el.getAttribute('data-key');
-      if (wf && wk && state.ticketWrite.draftByKey[wk]) {
-        state.ticketWrite.draftByKey[wk][wf] = el.value;
+      if (wf && wk) {
+        ensureWriteDraft(wk, state.ticketWrite.metaByKey[wk])[wf] = el.value;
         return;
       }
       const githubRepo = el.getAttribute && el.getAttribute('data-github-repo');
@@ -4106,7 +4482,17 @@
     const prevNextPoll = state.snapshot && state.snapshot.nextPollAt;
     const nextProt = snap.secretStatus && snap.secretStatus.protection;
     const protChanged = Boolean(nextProt && prevProt && prevProt !== nextProt);
+    const prevSig = state.ticketDetail.sourceSig;
+    const nextSig = detailSourceSig(snap);
     state.snapshot = snap;
+    if (prevSig && nextSig && prevSig !== nextSig) {
+      state.ticketDetail.epoch += 1;
+      state.ticketDetail.dataByKey = {};
+      state.ticketDetail.loadingByKey = {};
+      state.ticketDetail.errorByKey = {};
+      state.ticketWrite.metaByKey = {};
+    }
+    state.ticketDetail.sourceSig = nextSig;
     if (snap.nextPollAt !== prevNextPoll) {
       state.countdownZeroAt = null;
       if (snap.nextPollAt && snap.nextPollAt > Date.now()) {
@@ -4117,7 +4503,7 @@
     const inWriteForm = Boolean(
       active &&
       active.closest &&
-      active.closest('[data-write-panel]') &&
+      (active.closest('[data-write-panel]') || active.closest('[data-comment-box]')) &&
       (active.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/i.test(String(active.tagName || '')))
     );
     const updateActivityBadge = () => {
@@ -4134,7 +4520,7 @@
       updateCountdown();
       updateActivityBadge();
     } else if (inWriteForm) {
-      // Preserve focus, caret, selection, text composition, and open selects inside the ticket write form.
+      // Preserve focus, caret, selection, text composition, and open selects inside the comment/edit forms.
       updateCountdown();
       updateActivityBadge();
       const listEl = $('items');
@@ -4153,6 +4539,16 @@
           inp.focus();
           if (selStart !== null) inp.setSelectionRange(selStart, selStart);
         }
+      }
+    }
+    // Reload open ticket detail ONLY when polling brings a newer updatedAt.
+    if (state.detailOpen && state.selectedTicketKey) {
+      const openKey = state.selectedTicketKey;
+      const openTicket = snap.tickets.find((t) => t.key === openKey);
+      const loaded = state.ticketDetail.dataByKey[openKey];
+      if (openTicket && loaded && typeof openTicket.updatedAt === 'number' && openTicket.updatedAt > (loaded.fetchedForUpdatedAt || 0) && !state.ticketDetail.loadingByKey[openKey]) {
+        const prov = openTicket.provider || trackerOfKey(openKey);
+        if (isDetailSourceId(prov)) void loadTicketDetail(openKey, prov, { force: true });
       }
     }
     if (state.drawerKind === 'settings') {

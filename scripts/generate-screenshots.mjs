@@ -393,8 +393,8 @@ function showcaseHtml(mode) {
     return `<!doctype html><html lang="en"><head><meta charset="utf-8"><style>${baseCss}</style></head><body>
       <div class="canvas shot">
         <div class="heading">
-          <span class="eyebrow">Correlation</span>
-          <h1>Tickets linked to merge requests and builds</h1>
+          <span class="eyebrow">Ticket detail</span>
+          <h1>Full description and all comments in one view</h1>
         </div>
         <div class="stage" style="gap:36px;">
           <div class="frame" style="width:510px;height:668px;">
@@ -603,7 +603,7 @@ async function main() {
           const row = [...d2.querySelectorAll('.item')].find(x => x.textContent.includes('DEMO-101'));
           if (row) row.click();
         `)
-        await waitFor(cdp, `Boolean(document.getElementById('p2')?.contentDocument?.querySelector('.detailbody'))`)
+        await waitFor(cdp, `Boolean(document.getElementById('p2')?.contentDocument?.querySelector('[data-detail-comments="true"]'))`)
         await evalInPage(cdp, `
           const d2 = document.getElementById('p2').contentDocument;
           const body = d2.querySelector('.detailbody');
@@ -709,7 +709,7 @@ async function main() {
           const row = [...d2.querySelectorAll('.item')].find(b => b.textContent.includes('DEMO-101'));
           if (row) row.click();
         `)
-        await waitFor(cdp, `Boolean(document.getElementById('p2')?.contentDocument?.querySelector('.detailbody'))`)
+        await waitFor(cdp, `Boolean(document.getElementById('p2')?.contentDocument?.querySelector('[data-detail-comments="true"]'))`)
         await evalInPage(cdp, `
           const d2 = document.getElementById('p2').contentDocument;
           const body = d2.querySelector('.detailbody');
@@ -745,20 +745,22 @@ async function main() {
             if (row) row.click();
           }
         `)
-        await waitFor(cdp, `Boolean(document.getElementById('p1')?.contentDocument?.querySelector('[data-write-panel="DEMO-101"] select#writeStatusSel')) && Boolean(document.getElementById('p2')?.contentDocument?.querySelector('[data-write-panel="DEMO-101"] [data-action="submit-write-edit"]'))`)
+        await waitFor(cdp, `Boolean(document.getElementById('p1')?.contentDocument?.querySelector('[data-comment-box="DEMO-101"]')) && Boolean(document.getElementById('p2')?.contentDocument?.querySelector('[data-action="toggle-edit-ticket"][data-key="DEMO-101"]'))`)
+        await evalInPage(cdp, `
+          const d2 = document.getElementById('p2').contentDocument;
+          d2.querySelector('[data-action="toggle-edit-ticket"][data-key="DEMO-101"]').click();
+        `)
+        await waitFor(cdp, `Boolean(document.getElementById('p2')?.contentDocument?.querySelector('[data-write-panel="DEMO-101"] [data-action="submit-write-edit"]'))`)
         await evalInPage(cdp, `
           const d1 = document.getElementById('p1').contentDocument;
           const b1 = d1.querySelector('.detailbody');
-          const wp1 = d1.querySelector('[data-write-panel="DEMO-101"]');
-          if (b1 && wp1) b1.scrollTop = Math.max(0, wp1.offsetTop - b1.offsetTop - 8);
+          const c1 = d1.querySelector('[data-detail-comments="true"]');
+          if (b1 && c1) b1.scrollTop = Math.max(0, b1.scrollHeight - b1.clientHeight);
 
           const d2 = document.getElementById('p2').contentDocument;
           const b2 = d2.querySelector('.detailbody');
-          const editBtn = d2.querySelector('[data-write-panel="DEMO-101"] [data-action="submit-write-edit"]');
-          if (b2 && editBtn) {
-            const editGroup = editBtn.closest('.write-group') || editBtn;
-            b2.scrollTop = Math.max(0, editGroup.offsetTop - b2.offsetTop - 8);
-          }
+          const wp2 = d2.querySelector('[data-write-panel="DEMO-101"]');
+          if (b2 && wp2) b2.scrollTop = Math.max(0, wp2.offsetTop - b2.offsetTop - 8);
 
           for (const id of ['p1', 'p2']) {
             const d = document.getElementById(id).contentDocument;

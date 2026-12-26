@@ -70,12 +70,12 @@ describe('worker integration', () => {
     await second.deactivate()
   })
 
-  test('enforces version v0.3.1, live/demo isolation, and statusBar updates', async () => {
+  test('enforces version v0.3.2, live/demo isolation, and statusBar updates', async () => {
     const worker = await mountTestWorker(workerModule, { secretProtection: 'os-keyring' })
 
     const liveSnap = await worker.request<AppSnapshot>('delivery.getState')
-    assert.equal(liveSnap.version, '0.3.1')
-    assert.equal(liveSnap.versionLabel, 'v0.3.1')
+    assert.equal(liveSnap.version, '0.3.2')
+    assert.equal(liveSnap.versionLabel, 'v0.3.2')
     assert.equal(liveSnap.mode, 'live')
     assert.equal(liveSnap.events.length, 0)
 
@@ -149,7 +149,7 @@ describe('worker integration', () => {
     assert.ok(toggleOut.includes('paused'))
 
     const statusOut = await worker.command<string>('delivery-desk.status')
-    assert.ok(statusOut.includes('v0.3.1'))
+    assert.ok(statusOut.includes('v0.3.2'))
 
     assert.deepEqual(worker.refusals, [])
     await worker.deactivate()
@@ -6737,7 +6737,7 @@ describe('worker integration', () => {
         seenAuth = h.get('authorization')
         seenUa = h.get('user-agent')
         if (mode === 'fail') return new Response('rate limit', { status: 429 })
-        const tag = mode === 'newer' ? 'v0.3.2' : mode === 'same' ? 'v0.3.1' : 'v0.3.0'
+        const tag = mode === 'newer' ? 'v0.3.3' : mode === 'same' ? 'v0.3.2' : 'v0.3.1'
         return new Response(
           JSON.stringify({
             tag_name: tag,
@@ -6774,15 +6774,15 @@ describe('worker integration', () => {
       assert.equal(seenUa, 'delivery-desk')
       const snap = await h.request<AppSnapshot>('delivery.getState')
       assert.deepEqual(snap.updateAvailable, {
-        version: '0.3.2',
-        tag: 'v0.3.2',
-        url: 'https://github.com/oddieradhie/orca-delivery-desk/releases/tag/v0.3.2'
+        version: '0.3.3',
+        tag: 'v0.3.3',
+        url: 'https://github.com/oddieradhie/orca-delivery-desk/releases/tag/v0.3.3'
       })
       assert.equal(snap.unreadCount, 0)
       assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 0)
       const stored = h.data().storage['deliveryDesk.updateCheck.v1'] as Record<string, unknown>
       assert.deepEqual(Object.keys(stored).sort(), ['lastCheckAt', 'latestVersion'])
-      assert.equal(stored.latestVersion, '0.3.2')
+      assert.equal(stored.latestVersion, '0.3.3')
       assert.equal(typeof stored.lastCheckAt, 'number')
       assert.equal(JSON.stringify(stored).includes(ghToken), false)
 
@@ -6792,9 +6792,9 @@ describe('worker integration', () => {
       h = await mountTestWorker(workerModule, savedRecent)
       await new Promise((r) => setTimeout(r, 50))
       assert.equal(calls, 1)
-      assert.equal((await h.request<AppSnapshot>('delivery.getState')).updateAvailable?.tag, 'v0.3.2')
+      assert.equal((await h.request<AppSnapshot>('delivery.getState')).updateAvailable?.tag, 'v0.3.3')
 
-      // 3. Restart after 24 hours with HTTP 429 failure: silent, keeps last known v0.3.2, updates lastCheckAt.
+      // 3. Restart after 24 hours with HTTP 429 failure: silent, keeps last known v0.3.3, updates lastCheckAt.
       const savedStaleFail = JSON.parse(JSON.stringify(h.data()))
       const oldTs = Date.now() - 25 * 60 * 60 * 1000
       savedStaleFail.storage['deliveryDesk.updateCheck.v1'].lastCheckAt = oldTs
@@ -6804,11 +6804,11 @@ describe('worker integration', () => {
       await waitFor(() => calls === 2)
       await new Promise((r) => setTimeout(r, 25))
       const afterFail = await h.request<AppSnapshot>('delivery.getState')
-      assert.equal(afterFail.updateAvailable?.tag, 'v0.3.2')
+      assert.equal(afterFail.updateAvailable?.tag, 'v0.3.3')
       assert.equal(afterFail.providers.github.state, 'disabled')
       assert.ok((h.data().storage['deliveryDesk.updateCheck.v1'] as { lastCheckAt: number }).lastCheckAt > oldTs)
 
-      // 4. Restart after 24 hours returning same version (v0.3.1): mark clears.
+      // 4. Restart after 24 hours returning same version (v0.3.2): mark clears.
       const savedStaleSame = JSON.parse(JSON.stringify(h.data()))
       savedStaleSame.storage['deliveryDesk.updateCheck.v1'].lastCheckAt = oldTs
       mode = 'same'
@@ -6818,7 +6818,7 @@ describe('worker integration', () => {
       await new Promise((r) => setTimeout(r, 25))
       assert.equal((await h.request<AppSnapshot>('delivery.getState')).updateAvailable, undefined)
 
-      // 5. Restart after 24 hours returning older version (v0.3.0): mark stays absent.
+      // 5. Restart after 24 hours returning older version (v0.3.1): mark stays absent.
       const savedStaleOld = JSON.parse(JSON.stringify(h.data()))
       savedStaleOld.storage['deliveryDesk.updateCheck.v1'].lastCheckAt = oldTs
       mode = 'older'
@@ -6831,7 +6831,7 @@ describe('worker integration', () => {
       // 6. Setting off: no request and no mark even with stored newer version.
       const savedOff = JSON.parse(JSON.stringify(h.data()))
       savedOff.settings = { ...savedOff.settings, checkForUpdates: false }
-      savedOff.storage['deliveryDesk.updateCheck.v1'] = { lastCheckAt: oldTs, latestVersion: '0.3.2' }
+      savedOff.storage['deliveryDesk.updateCheck.v1'] = { lastCheckAt: oldTs, latestVersion: '0.3.3' }
       await h.deactivate()
       h = await mountTestWorker(workerModule, savedOff)
       await new Promise((r) => setTimeout(r, 50))
@@ -6841,12 +6841,102 @@ describe('worker integration', () => {
       // 7. Demo mode: no request and no mark even with checkForUpdates on and stored newer version.
       const savedDemo = JSON.parse(JSON.stringify(h.data()))
       savedDemo.settings = { ...savedDemo.settings, demoMode: true, checkForUpdates: true }
-      savedDemo.storage['deliveryDesk.updateCheck.v1'] = { lastCheckAt: oldTs, latestVersion: '0.3.2' }
+      savedDemo.storage['deliveryDesk.updateCheck.v1'] = { lastCheckAt: oldTs, latestVersion: '0.3.3' }
       await h.deactivate()
       h = await mountTestWorker(workerModule, savedDemo)
       await new Promise((r) => setTimeout(r, 50))
       assert.equal(calls, 4)
       assert.equal((await h.request<AppSnapshot>('delivery.getState')).updateAvailable, undefined)
+    } finally {
+      await h.deactivate()
+      globalThis.fetch = origFetch
+    }
+  })
+
+  test('delivery.getTicketDetail works with allowTicketWrites off, never writes or creates events/unread/storage, and clears cache on URL/token change', async () => {
+    const origFetch = globalThis.fetch
+    const calledTools: string[] = []
+    let failGet = false
+    globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/mcp')) {
+        const req = JSON.parse(String(init?.body ?? '{}')) as { id: number; method: string; params?: { name?: string } }
+        calledTools.push(req.params?.name ?? req.method)
+        if (req.method === 'initialize') {
+          return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: '2025-03-26', capabilities: {} } }), { status: 200 })
+        }
+        if (req.method === 'tools/list') {
+          return new Response(JSON.stringify({
+            jsonrpc: '2.0',
+            id: req.id,
+            result: { tools: [{ name: 'get_ticket', inputSchema: { properties: { key: { type: 'string' } } } }] }
+          }), { status: 200 })
+        }
+        if (failGet) return new Response('boom', { status: 500 })
+        return new Response(JSON.stringify({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: {
+            structuredContent: {
+              ticket: { key: 'DET-1', description: 'FULL_DESC_MARKER_' + 'X'.repeat(1200) },
+              comments: [{ id: 1, author_name: 'Sarah', body: 'FULL_COMMENT_MARKER_' + 'Y'.repeat(1100), created_at: '2026-12-26T08:00:00Z' }]
+            }
+          }
+        }), { status: 200 })
+      }
+      return new Response('{}', { status: 404 })
+    }
+
+    const h = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: {
+        ...DEFAULT_SETTINGS,
+        demoMode: false,
+        checkForUpdates: false,
+        allowTicketWrites: false,
+        kerjanEnabled: true,
+        kerjanUrl: 'https://kj-det.example.invalid/mcp'
+      },
+      secrets: { 'kerjan.token': 'kj-det-tok' }
+    })
+    try {
+      const beforeSnap = await h.request<AppSnapshot>('delivery.getState')
+      const res = await h.request<import('../src/protocol').TicketDetailResponse>('delivery.getTicketDetail', {
+        ticketKey: 'DET-1',
+        provider: 'kerjan'
+      })
+      assert.equal(res.ok, true)
+      assert.ok(res.description?.includes('FULL_DESC_MARKER_'))
+      assert.ok(res.comments?.[0].body.includes('FULL_COMMENT_MARKER_'))
+      assert.ok(calledTools.every((t) => !/move_task|add_comment|update_ticket|set_estimate|set_assignee/.test(t)))
+
+      const afterSnap = await h.request<AppSnapshot>('delivery.getState')
+      assert.equal(afterSnap.events.length, beforeSnap.events.length)
+      assert.equal(afterSnap.unreadCount, beforeSnap.unreadCount)
+      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 0)
+      const persistedStr = JSON.stringify(h.data().storage)
+      assert.equal(persistedStr.includes('FULL_DESC_MARKER_'), false)
+      assert.equal(persistedStr.includes('FULL_COMMENT_MARKER_'), false)
+
+      // Failure does not alter provider health.
+      failGet = true
+      const errRes = await h.request<import('../src/protocol').TicketDetailResponse>('delivery.getTicketDetail', {
+        ticketKey: 'DET-2',
+        provider: 'kerjan',
+        force: true
+      })
+      assert.equal(errRes.ok, false)
+      const afterErrSnap = await h.request<AppSnapshot>('delivery.getState')
+      assert.equal(afterErrSnap.providers.kerjan.state, beforeSnap.providers.kerjan.state)
+
+      // Changing URL invalidates cached detail and blocks old token.
+      await h.request('delivery.updateSettings', { kerjanUrl: 'https://kj-other.example.invalid/mcp' })
+      const blocked = await h.request<import('../src/protocol').TicketDetailResponse>('delivery.getTicketDetail', {
+        ticketKey: 'DET-1',
+        provider: 'kerjan'
+      })
+      assert.equal(blocked.ok, false)
+      assert.match(blocked.message ?? '', /kj-det\.example\.invalid/)
     } finally {
       await h.deactivate()
       globalThis.fetch = origFetch

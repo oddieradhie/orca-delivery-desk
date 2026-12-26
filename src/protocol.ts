@@ -1,7 +1,7 @@
 export const APP_ID = 'delivery-desk'
 export const APP_BRAND = 'Delivery Desk'
-export const APP_VERSION = '0.3.1'
-export const APP_VERSION_LABEL = 'v0.3.1'
+export const APP_VERSION = '0.3.2'
+export const APP_VERSION_LABEL = 'v0.3.2'
 
 export type ProviderId = 'kerjan' | 'gitlab' | 'jenkins' | 'jira' | 'linear' | 'github'
 export const PROVIDER_IDS: readonly ProviderId[] = ['kerjan', 'gitlab', 'jenkins', 'jira', 'linear', 'github']
@@ -627,6 +627,41 @@ export interface TicketWriteResult {
   writtenEventIds?: string[]
 }
 
+// --- Read-only full ticket detail (v0.3.2) ---
+
+export type TicketDetailSourceId = 'kerjan' | 'jira' | 'linear' | 'github'
+
+export interface TicketDetailComment {
+  id: string
+  author: string
+  createdAt: number | null
+  body: string
+  url?: string
+}
+
+export interface TicketDetailRequest {
+  ticketKey: string
+  provider?: TicketDetailSourceId
+  force?: boolean
+}
+
+export interface TicketDetailResponse {
+  ok: boolean
+  mode: 'live' | 'demo'
+  ticketKey: string
+  provider: TicketDetailSourceId
+  description?: string
+  comments?: TicketDetailComment[]
+  totalComments?: number
+  truncated?: boolean
+  truncatedMessage?: string
+  sourceUrl?: string
+  commentsReadOnly?: boolean
+  commentsReadOnlyReason?: string
+  updatedAt?: number | null
+  message?: string
+}
+
 declare module 'orca' {
   interface PluginRequests {
     'delivery.getState': { input?: undefined; output: AppSnapshot }
@@ -652,6 +687,7 @@ declare module 'orca' {
     'delivery.sendToOrca': { input: SendToOrcaInput; output: SendToOrcaResult }
     'delivery.removeLink': { input: { ticketKey: string; linkId: string }; output: AppSnapshot }
     'delivery.getWorkView': { input: WorkViewRequest; output: WorkViewResponse }
+    'delivery.getTicketDetail': { input: TicketDetailRequest; output: TicketDetailResponse }
     'delivery.getTicketWriteMeta': { input: { ticketKey: string; provider?: ProviderId }; output: TicketWriteMeta }
     'delivery.updateTicketStatus': { input: TicketStatusInput; output: TicketWriteResult }
     'delivery.addTicketComment': { input: TicketCommentInput; output: TicketWriteResult }

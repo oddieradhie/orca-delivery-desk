@@ -70,6 +70,12 @@ import { fetchJenkins, validateJenkinsConfig } from './providers/jenkins'
 import { KerjanAssigneeCache, fetchKerjanMcp, validateKerjanConfig } from './providers/kerjan'
 import { WorkViewCache, createDemoWorkView, fetchLiveWorkView } from './core/workViews'
 import {
+  TicketDetailCache,
+  createDemoTicketDetail,
+  fetchLiveTicketDetail,
+  inferDetailSourceFromKey
+} from './core/ticketDetail'
+import {
   DemoTicketWriteStore,
   addLiveTicketComment,
   editLiveTicket,
@@ -81,6 +87,8 @@ import {
 import { bucketTone, mapTicketBucket } from './core/ticketStatus'
 import type {
   TicketCommentInput,
+  TicketDetailRequest,
+  TicketDetailResponse,
   TicketEditInput,
   TicketStatusInput,
   TicketWriteMeta,
@@ -213,6 +221,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   const kerjanAssigneeCache = new KerjanAssigneeCache()
   const jiraAccountCache = new JiraAccountCache()
   const workViewCache = new WorkViewCache()
+  const ticketDetailCache = new TicketDetailCache()
   const demoWriteStore = new DemoTicketWriteStore()
   const inFlightTicketWrites = new Set<string>()
   const KEYRING_READ_ERROR = 'The OS keyring could not be read. Retrying automatically.'
@@ -951,6 +960,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   const applyConnectionChanges = (changedProviders: readonly ProviderId[]): void => {
     for (const p of changedProviders) {
       workViewCache.clearProvider(p)
+      ticketDetailCache.clearProvider(p)
       if (p === 'github') {
         poller.bumpGeneration('github')
         githubCache.clear()
@@ -967,6 +977,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   const clearProviderTokenData = (p: ProviderId): void => {
     poller.resetProvider(p)
     workViewCache.clearProvider(p)
+    ticketDetailCache.clearProvider(p)
     if (p === 'gitlab') gitlabCache.clear()
     if (p === 'github') githubCache.clear()
     if (p === 'kerjan') kerjanAssigneeCache.clear()
@@ -2080,6 +2091,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (!updated.assigneeName) delete state.tickets[idx].assignee
     }
     workViewCache.clearProvider(updated.provider)
+    ticketDetailCache.clearProvider(updated.provider)
     // Never raise unread marks or notifications from the user's own writes.
     await persistModeState(mode)
     await broadcastState()
@@ -2098,6 +2110,42 @@ export default function activate(orca: OrcaWorkerApi): void {
       kerjanAssigneeCache
     }
   }
+
+  handlePanel('delivery.getTicketDetail', async (input: TicketDetailRequest): Promise<TicketDetailResponse> => {
+    await ensureReady()
+    const key = canonicalTicketKey(String(input?.ticketKey ?? ''))
+    const prov = input?.provider ?? inferDetailSourceFromKey(key)
+    if (!key || !prov) {
+      return {
+        ok: false,
+        mode: settings.demoMode ? 'demo' : 'live',
+        ticketKey: key,
+        provider: prov ?? 'kerjan',
+        message: 'Ticket detail is not supported for this item.'
+      }
+    }
+    if (settings.demoMode) {
+      const fallback = currentModeState().tickets.find((t) => t.key === key)
+      const detail = createDemoTicketDetail(key, prov, fallback, demoWriteStore.getExtraComments(key))
+      const editedDesc = demoWriteStore.getEditedDescription(key)
+      if (editedDesc !== undefined) detail.description = editedDesc
+      return detail
+    }
+    await retryUnreadSecrets([prov])
+    const bindingErrors: Partial<Record<ProviderId, string>> = {}
+    if (prov === 'kerjan' || prov === 'jira') {
+      const err = getTokenBindingError(prov, settings)
+      if (err) bindingErrors[prov] = err
+    }
+    return fetchLiveTicketDetail({
+      request: { ticketKey: key, provider: prov, force: Boolean(input?.force) },
+      settings,
+      secrets: secretCache,
+      bindingErrors,
+      cache: ticketDetailCache,
+      kerjanAssigneeCache
+    })
+  })
 
   handlePanel('delivery.getTicketWriteMeta', async (input): Promise<TicketWriteMeta> => {
     await ensureReady()

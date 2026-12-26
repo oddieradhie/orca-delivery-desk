@@ -54,7 +54,8 @@ export interface JiraProviderOptions {
 interface JiraAdfNode {
   type?: string
   text?: string
-  attrs?: { text?: string; shortName?: string }
+  attrs?: { text?: string; shortName?: string; url?: string }
+  marks?: Array<{ type?: string; attrs?: { href?: string } }>
   content?: JiraAdfNode[]
 }
 
@@ -88,22 +89,62 @@ interface JiraSearchPage {
   isLast?: boolean
 }
 
-const BLOCK_TYPES = new Set(['paragraph', 'heading', 'listItem', 'codeBlock', 'blockquote'])
+const BLOCK_TYPES = new Set(['paragraph', 'heading', 'codeBlock', 'blockquote'])
 
-// Jira comments are Atlassian Document Format (ADF) trees; keep only the readable text.
+function formatSafeAdfUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  return validateExternalLink(raw) ?? null
+}
+
+// Jira comments and descriptions are Atlassian Document Format (ADF) trees;
+// keep readable plain text including lists, line breaks, links, and mentions (never HTML).
 export function adfToText(node: unknown, depth = 0): string {
   if (depth > 25 || !node || typeof node !== 'object') return ''
   const n = node as JiraAdfNode
   if (n.type === 'hardBreak') return '\n'
-  if (n.type === 'mention') return typeof n.attrs?.text === 'string' ? n.attrs.text : ''
+  if (n.type === 'mention') {
+    const raw = typeof n.attrs?.text === 'string' ? n.attrs.text : ''
+    return raw.trim()
+  }
   if (n.type === 'emoji') {
     if (typeof n.attrs?.text === 'string' && n.attrs.text) return n.attrs.text
     if (typeof n.attrs?.shortName === 'string' && n.attrs.shortName) return n.attrs.shortName
     return ''
   }
-  if (typeof n.text === 'string') return n.text
-  const inner = Array.isArray(n.content) ? n.content.map((c) => adfToText(c, depth + 1)).join('') : ''
-  return n.type && BLOCK_TYPES.has(n.type) ? inner + '\n' : inner
+  if (n.type === 'inlineCard') {
+    return formatSafeAdfUrl(n.attrs?.url) ?? ''
+  }
+  if (typeof n.text === 'string') {
+    const linkMark = Array.isArray(n.marks) ? n.marks.find((m) => m?.type === 'link') : undefined
+    const href = linkMark ? formatSafeAdfUrl(linkMark.attrs?.href) : null
+    if (href && href !== n.text.trim()) {
+      return `${n.text} (${href})`
+    }
+    return n.text
+  }
+  const children = Array.isArray(n.content) ? n.content : []
+  if (n.type === 'bulletList') {
+    const items = children
+      .map((c) => adfToText(c, depth + 1).replace(/\n+$/, ''))
+      .filter((s) => s.length > 0)
+      .map((s) => `- ${s.replace(/\n/g, '\n  ')}`)
+    return items.join('\n') + (items.length > 0 ? '\n' : '')
+  }
+  if (n.type === 'orderedList') {
+    const items = children
+      .map((c) => adfToText(c, depth + 1).replace(/\n+$/, ''))
+      .filter((s) => s.length > 0)
+      .map((s, idx) => `${idx + 1}. ${s.replace(/\n/g, '\n   ')}`)
+    return items.join('\n') + (items.length > 0 ? '\n' : '')
+  }
+  if (n.type === 'listItem') {
+    return children.map((c) => adfToText(c, depth + 1)).join('').replace(/\n+$/, '')
+  }
+  const inner = children.map((c) => adfToText(c, depth + 1)).join('')
+  if (n.type && BLOCK_TYPES.has(n.type)) {
+    return inner.endsWith('\n') ? inner : inner + '\n'
+  }
+  return n.type === 'doc' ? inner.replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trimEnd() : inner
 }
 
 export const JIRA_CLOUD_URL_ERROR = 'The Jira URL must be a Jira Cloud address (*.atlassian.net). Jira Data Center is not supported yet.'

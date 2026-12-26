@@ -6,7 +6,7 @@ import { describe, test } from 'node:test'
 const root = resolve(import.meta.dirname ?? '.', '..')
 
 describe('panel UI & manifest consistency', () => {
-  test('manifest, HTML, CSS, and app.js match Delivery Desk v0.3.1 and have no unsafe patterns', () => {
+  test('manifest, HTML, CSS, and app.js match Delivery Desk v0.3.2 and have no unsafe patterns', () => {
     const manifest = JSON.parse(readFileSync(resolve(root, 'orca-plugin.json'), 'utf8'))
     const html = readFileSync(resolve(root, 'src/panel/index.html'), 'utf8')
     const css = readFileSync(resolve(root, 'src/panel/styles.css'), 'utf8')
@@ -15,7 +15,7 @@ describe('panel UI & manifest consistency', () => {
     assert.equal(manifest.manifestVersion, 2)
     assert.equal(manifest.id, 'delivery-desk')
     assert.equal(manifest.name, 'Delivery Desk')
-    assert.equal(manifest.version, '0.3.1')
+    assert.equal(manifest.version, '0.3.2')
     assert.equal(manifest.execution, 'trusted-worker')
     assert.equal(manifest.publisher, undefined)
 
@@ -37,7 +37,7 @@ describe('panel UI & manifest consistency', () => {
     assert.match(kerjanEnabledSetting.description, /whoami/)
 
     assert.ok(html.includes('lang="en"'))
-    assert.ok(html.includes('Delivery Desk v0.3.1'))
+    assert.ok(html.includes('Delivery Desk v0.3.2'))
     assert.ok(!/https?:\/\//i.test(html)) // zero external CDNs
 
     // Responsive container query breakpoints covering 320px - 820px
@@ -95,7 +95,7 @@ describe('panel UI & manifest consistency', () => {
   })
 
   test('version is the same in package.json, manifest, protocol, panel title, loading label and status tooltip', () => {
-    const version = '0.3.1'
+    const version = '0.3.2'
     const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
     const manifest = JSON.parse(readFileSync(resolve(root, 'orca-plugin.json'), 'utf8'))
     const protocol = readFileSync(resolve(root, 'src/protocol.ts'), 'utf8')

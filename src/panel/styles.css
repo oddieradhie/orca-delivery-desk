@@ -170,6 +170,73 @@ html.light #app .mono { color: #47506b; }
   overflow-wrap: anywhere;
 }
 .update-box .textbtn { color: var(--hi); }
+
+.detail-edit-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+.detail-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.detail-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.5;
+  color: var(--txt);
+  font-size: 13px;
+}
+.detail-empty { color: var(--mut); font-style: italic; }
+.detail-loading { margin-top: 12px; color: var(--mut); }
+.detail-comments {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.detail-comment {
+  padding: 10px 12px;
+  border: 1px solid var(--event-line);
+  border-radius: 8px;
+  background: var(--event-bg);
+  min-width: 0;
+}
+.detail-comment.is-target {
+  border-color: var(--hi);
+  background: var(--active-bg);
+}
+.detail-comment-head {
+  gap: 8px;
+  margin-bottom: 4px;
+  flex-wrap: wrap;
+}
+.detail-comment-author {
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.comment-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 12px 0 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+}
+.comment-box textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 60px;
+}
+.detail-comment-hint { margin: 12px 0 14px; }
 .icon:hover, .subtle:hover { background: var(--soft); color: #ffffff; }
 html.light #app .icon:hover { color: #111424; }
 

@@ -4,6 +4,7 @@ import type {
   ProviderId,
   TicketAssigneeOption,
   TicketCommentInput,
+  TicketDetailComment,
   TicketEditConflict,
   TicketEditFields,
   TicketEditInput,
@@ -251,11 +252,23 @@ function buildKerjanStatusOptions(
 
 export class DemoTicketWriteStore {
   private tickets = new Map<string, TicketWriteSnapshot>()
+  private commentsByKey = new Map<string, TicketDetailComment[]>()
+  private descriptionEdited = new Set<string>()
   private assignees: TicketAssigneeOption[] = [
     { id: 'me', name: 'Alex Rivera' },
     { id: 'u2', name: 'Sarah Chen' },
     { id: 'u3', name: 'Dana Kim' }
   ]
+
+  getExtraComments(ticketKey: string): TicketDetailComment[] {
+    return (this.commentsByKey.get(canonicalTicketKey(ticketKey)) ?? []).slice()
+  }
+
+  getEditedDescription(ticketKey: string): string | undefined {
+    const key = canonicalTicketKey(ticketKey)
+    if (!this.descriptionEdited.has(key)) return undefined
+    return this.tickets.get(key)?.description
+  }
 
   getOrSeed(ticketKey: string, provider: WritableProviderId, fallback?: TicketRecord): TicketWriteSnapshot {
     const key = canonicalTicketKey(ticketKey)
@@ -376,8 +389,19 @@ export class DemoTicketWriteStore {
       return { ok: false, code: 'binding_mismatch', message: 'The source changed since this form opened. Reopen the ticket and try again.' }
     }
     const cur = this.getOrSeed(input.ticketKey, input.provider, fallback)
-    const next: TicketWriteSnapshot = { ...cur, updatedAt: Date.now() }
+    const now = Date.now()
+    const next: TicketWriteSnapshot = { ...cur, updatedAt: now }
     this.tickets.set(cur.key, next)
+    const existing = this.commentsByKey.get(cur.key) ?? []
+    this.commentsByKey.set(cur.key, [
+      ...existing,
+      {
+        id: `demo-added-${existing.length + 1}`,
+        author: 'Alex Rivera',
+        createdAt: now,
+        body: String(input.body ?? '').trim()
+      }
+    ])
     return { ok: true, message: 'Comment added (demo).', ticket: next }
   }
 
@@ -404,7 +428,10 @@ export class DemoTicketWriteStore {
     const next: TicketWriteSnapshot = { ...cur, updatedAt: Date.now() }
     for (const f of changed) {
       if (f === 'title') next.title = String(input.changes.title ?? '').trim()
-      if (f === 'description') next.description = String(input.changes.description ?? '')
+      if (f === 'description') {
+        next.description = String(input.changes.description ?? '')
+        this.descriptionEdited.add(cur.key)
+      }
       if (f === 'estimate') next.estimate = input.changes.estimate === '' ? null : (input.changes.estimate ?? null)
       if (f === 'assigneeId') {
         const aId = input.changes.assigneeId ?? null
@@ -534,7 +561,7 @@ async function createKerjanClient(ctx: LiveTicketWriteContext, url: string, orig
     return result
   }
 
-  await sendRpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'delivery-desk', version: '0.3.1' } })
+  await sendRpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'delivery-desk', version: '0.3.2' } })
   const toolsList = unwrap(await sendRpc('tools/list')) as { tools?: Array<{ name?: string; inputSchema?: { properties?: Record<string, unknown> } }> }
   const toolMap = new Map<string, Record<string, { type?: string | string[] }>>()
   for (const t of Array.isArray(toolsList?.tools) ? toolsList.tools : []) {

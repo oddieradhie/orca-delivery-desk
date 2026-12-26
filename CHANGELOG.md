@@ -3,6 +3,12 @@
 All notable changes to **Delivery Desk** are recorded in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.3.2] - 2026-12-26
+
+### Changed
+- **Full ticket description and all comments in ticket detail**: opening a Kerjan, Jira Cloud, Linear, or GitHub issue now loads the complete description and all comment pages (oldest first, with author display names, date/time, and line breaks preserved; Jira ADF renders lists, line breaks, links, and mentions cleanly) via read-only `delivery.getTicketDetail`, kept only in a bounded in-memory cache (never persisted to disk, never fetched during polling). Safety caps (10 pages / 200 comments / 512 KiB) surface an explicit notice with **Open in &lt;source&gt;**. Placed **Add a comment** directly below the comments (with an **Open Settings** hint when updates are off and read-only notice for GitHub), hid the edit/status form behind an **Edit ticket** toggle (closed by default, **Cancel** keeps unsaved drafts, removed **Load controls**), suppressed redundant ticket/comment activity cards (highlighting and scrolling once to a clicked comment event), and preserved comment/edit drafts, focus, caret, and scroll across polls, broadcasts, and reloads. Enriched synthetic Demo ticket details and regenerated screenshots that show the detail pane (`cover.png`, `04-ticket-detail.png`, `05-ticket-updates.png`). No new manifest capabilities requested; grants are unchanged from v0.3.1.
+- Bumped version to **0.3.2** across `orca-plugin.json`, `package.json`, `src/protocol.ts`, `src/core/ticketDetail.ts`, `src/core/ticketWrites.ts`, `src/core/workViews.ts`, `src/panel/index.html`, `src/panel/app.js`, `README.md`, and tests.
+
 ## [0.3.1] - 2026-12-26
 
 ### Added

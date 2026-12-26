@@ -131,8 +131,8 @@ function makeSnapshot(overrides: Partial<AppSnapshot> = {}): AppSnapshot {
     updatedAt: now
   }
   return {
-    version: '0.3.1',
-    versionLabel: 'v0.3.1',
+    version: '0.3.2',
+    versionLabel: 'v0.3.2',
     brand: 'Delivery Desk',
     mode: 'live',
     revision: 1,
@@ -3317,8 +3317,10 @@ window.orca.shell.openExternal = async function (url) {
     const page = await openPage(snapOn, scenario)
     try {
       await waitFor(page, 'document.querySelectorAll(".quick-status-btn").length === 1')
-      // Click ticket -> Ticket updates panel loads.
+      // Click ticket -> open Edit ticket form.
       await click(page, '[data-action="choose-ticket"][data-key="DEMO-1"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="toggle-edit-ticket"][data-key="DEMO-1"]\'))')
+      await click(page, '[data-action="toggle-edit-ticket"][data-key="DEMO-1"]')
       await waitFor(page, 'Boolean(document.querySelector("#writeStatusSel"))')
 
       // Selecting Kerjan Done asks for confirmation before sending.
@@ -3665,6 +3667,9 @@ window.orca.shell.openExternal = async function (url) {
       await page.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', text: '\r', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 })
       await page.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 })
       await waitFor(page, 'Boolean(document.querySelector(\'[data-write-field="comment"][data-key="DEMO-1"]\'))')
+      // Open Edit ticket form to inspect the unlisted assignee select.
+      await click(page, '[data-action="toggle-edit-ticket"][data-key="DEMO-1"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-write-field="assigneeId"][data-key="DEMO-1"]\'))')
 
       // Item 4: current assignee missing from list is shown instead of Unassigned.
       const assigneeVal = await page.evaluate<{ value: string; label: string }>(`
@@ -4120,6 +4125,231 @@ window.orca.shell.openExternal = async function (url) {
       await waitFrame('window.__openedUrls.length === 1')
       const opened = await evalInFrame<string[]>('window.__openedUrls')
       assert.deepEqual(opened, ['https://github.com/oddieradhie/orca-delivery-desk/releases/tag/v0.3.2'])
+    } finally {
+      cdp.close()
+      await fetch(`http://127.0.0.1:${debugPort}/json/close/${info.id}`).catch(() => undefined)
+    }
+  })
+
+  test('ticket detail v0.3.2 in sandboxed iframe: full description & comments, Edit ticket toggle, comment box below comments, draft/focus/caret/scroll kept across broadcast, late response dropped, Board & Inbox, 340 px', async () => {
+    const htmlRaw = readFileSync(resolve(ROOT, 'src/panel/index.html'), 'utf8')
+    const cssRaw = readFileSync(resolve(ROOT, 'src/panel/styles.css'), 'utf8')
+    const jsRaw = readFileSync(resolve(ROOT, 'src/panel/app.js'), 'utf8')
+    const bridgeJs = `
+      window.addEventListener('message', function (ev) {
+        if (!ev.data || ev.data.type !== 'dd-test-eval') return;
+        let ok = true, result = null, error = null;
+        try { result = (0, eval)(ev.data.code); } catch (e) { ok = false; error = String(e); }
+        parent.postMessage({ type: 'dd-test-res', id: ev.data.id, ok, result, error }, '*');
+      });
+    `
+    const now = Date.now()
+    const snap = makeSnapshot({
+      mode: 'live',
+      settings: { ...makeSnapshot().settings, demoMode: false, allowTicketWrites: true, kerjanEnabled: true, kerjanUrl: 'https://kerjan.example.invalid/mcp' },
+      tickets: [
+        { key: 'TK-1', title: 'Ticket One', state: 'In progress', provider: 'kerjan', statusBucket: 'in_progress', tone: 'blue', repo: 'svc', follow: false, assignee: 'Alex', correlation: { status: 'cocok', reason: 'r' }, updatedAt: now },
+        { key: 'TK-2', title: 'Ticket Two', state: 'To do', provider: 'kerjan', statusBucket: 'todo', tone: 'gray', repo: 'svc', follow: false, assignee: 'Alex', correlation: { status: 'cocok', reason: 'r' }, updatedAt: now - 1000 }
+      ],
+      events: [
+        { id: 'kerjan:comment:TK-1:c2', provider: 'kerjan', ticketKey: 'TK-1', kind: 'comment', title: 'New comment', author: 'Sarah', subtitle: 's', body: 'Second comment', stateLabel: 'In progress', stateTone: 'blue', timestamp: now, unread: true, isBaseline: false, correlation: { status: 'cocok', reason: 'r' } }
+      ]
+    })
+    const scenarioJs = `
+      window.__resolveLateA = null;
+      window.__detailCalls = [];
+      window.__handlers['delivery.getTicketDetail'] = function (input) {
+        window.__detailCalls.push(input.ticketKey);
+        if (input.ticketKey === 'TK-1' && window.__delayA) {
+          return new Promise((resolve) => { window.__resolveLateA = resolve; });
+        }
+        if (input.ticketKey === 'TK-2') {
+          return Promise.resolve({
+            ok: true, mode: 'live', ticketKey: 'TK-2', provider: 'kerjan',
+            description: 'DESC_FOR_TK2',
+            comments: [{ id: 't2c1', author: 'Ben', createdAt: ${now - 5000}, body: 'Comment on TK-2' }],
+            totalComments: 1
+          });
+        }
+        return Promise.resolve({
+          ok: true, mode: 'live', ticketKey: 'TK-1', provider: 'kerjan',
+          description: 'FULL_DESCRIPTION_LINE_1\\nhttps://example.invalid/' + 'a'.repeat(45),
+          comments: [
+            { id: 'c1', author: 'Alex Rivera', createdAt: ${now - 10000}, body: 'First comment body' },
+            { id: 'c2', author: 'Sarah Chen', createdAt: ${now - 2000}, body: 'Second comment body\\nwith break' }
+          ],
+          totalComments: 2
+        });
+      };
+      window.__handlers['delivery.getTicketWriteMeta'] = async function (input) {
+        return {
+          ok: true, binding: 'b1', mode: 'live',
+          canChangeStatus: true, statusOptions: [{ id: 'todo', label: 'To do', category: 'todo' }],
+          canComment: true, canEdit: true, assignees: [{ id: '1', name: 'Alex Rivera' }],
+          ticket: { key: input.ticketKey, provider: 'kerjan', title: input.ticketKey, description: 'Initial desc', descriptionEditable: true, state: 'in_progress', estimate: 2, estimateSupported: true, assigneeId: '1', assigneeSupported: true, unassignAllowed: false, updatedAt: ${now} }
+        };
+      };
+      window.__handlers['delivery.getWorkView'] = async function () {
+        const rows = window.__snapshot.tickets.map((t) => Object.assign({}, t, { assignedToMe: true }));
+        return {
+          view: 'board', source: 'all', assignedToMe: true, generatedAt: ${now},
+          sources: [{ provider: 'kerjan', status: 'ok', sprints: [], tickets: rows, totalCount: rows.length, truncated: false }],
+          sprints: [], tickets: rows, totalCount: rows.length, truncated: false
+        };
+      };
+    `
+    const safeScript = (s: string) => s.replace(/<\/script/gi, '<\\/script')
+    const srcdoc = htmlRaw
+      .replace(/<link[^>]*styles\.css[^>]*>/i, () => `<style>${cssRaw}</style>`)
+      .replace(/<script[^>]*app\.js[^>]*><\/script>/i, () =>
+        `<script>${safeScript(makeInjection(snap, scenarioJs))}</script>` +
+        `<script>${safeScript(bridgeJs)}</script>` +
+        `<script>${safeScript(jsRaw)}</script>`
+      )
+    const hostHtml = `<!doctype html><html><body style="margin:0"><iframe id="f" sandbox="allow-scripts" style="width:1000px;height:800px;border:0"></iframe><script>
+      const f = document.getElementById('f');
+      window.__results = {};
+      window.__seq = 0;
+      window.addEventListener('message', (ev) => {
+        if (ev.data && ev.data.type === 'dd-test-res') window.__results[ev.data.id] = ev.data;
+      });
+      window.__sendEval = (code) => {
+        const id = ++window.__seq;
+        f.contentWindow.postMessage({ type: 'dd-test-eval', id, code }, '*');
+        return id;
+      };
+      f.srcdoc = ${safeScript(JSON.stringify(srcdoc))};
+    </script></body></html>`
+
+    const res = await fetch(`http://127.0.0.1:${debugPort}/json/new?about:blank`, { method: 'PUT' })
+    const info = (await res.json()) as { id: string; webSocketDebuggerUrl: string }
+    const cdp = new CdpClient(info.webSocketDebuggerUrl)
+    await cdp.connect()
+    await cdp.send('Page.enable')
+    await cdp.send('Runtime.enable')
+    await cdp.send('Page.navigate', { url: 'about:blank' })
+    const ft = (await cdp.send('Page.getFrameTree')) as { frameTree: { frame: { id: string } } }
+    await cdp.send('Page.setDocumentContent', { frameId: ft.frameTree.frame.id, html: hostHtml })
+
+    const evalInFrame = async <T = unknown>(code: string): Promise<T> => {
+      const id = await cdp.evaluate<number>(`window.__sendEval(${JSON.stringify(code)})`)
+      const deadline = Date.now() + 4000
+      while (Date.now() < deadline) {
+        const r = await cdp.evaluate<{ ok: boolean; result: T; error: string | null } | null>(`window.__results[${id}] || null`)
+        if (r) {
+          if (!r.ok) throw new Error(r.error || 'frame eval failed')
+          return r.result
+        }
+        await sleep(20)
+      }
+      throw new Error('frame eval timeout: ' + code.slice(0, 80))
+    }
+    const waitFrame = async (expr: string) => {
+      const deadline = Date.now() + 4000
+      while (Date.now() < deadline) {
+        if (await evalInFrame<boolean>(`Boolean(${expr})`)) return
+        await sleep(25)
+      }
+      throw new Error('frame waitFor timeout: ' + expr)
+    }
+
+    try {
+      // 1. Open TK-1 from Inbox: all comments shown, no redundant event card, Edit form closed, no Load controls, comment box below comments.
+      await waitFrame('document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\')')
+      await evalInFrame('document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\').click()')
+      await waitFrame('document.querySelectorAll(".detail-comment").length === 2')
+      const layout = await evalInFrame<{
+        authors: string[]
+        hasEventCard: boolean
+        editFormOpen: boolean
+        hasLoadControls: boolean
+        commentBoxBelowComments: boolean
+      }>(`(() => {
+        const commentsBox = document.querySelector('[data-detail-comments="true"]');
+        const composer = document.querySelector('[data-comment-box="TK-1"]');
+        return {
+          authors: Array.from(document.querySelectorAll('.detail-comment-author')).map(e => e.textContent.trim()),
+          hasEventCard: Boolean(document.querySelector('.detail .event')),
+          editFormOpen: Boolean(document.querySelector('[data-write-panel="TK-1"]')),
+          hasLoadControls: document.body.textContent.includes('Load controls'),
+          commentBoxBelowComments: Boolean(commentsBox && composer && (commentsBox.compareDocumentPosition(composer) & Node.DOCUMENT_POSITION_FOLLOWING))
+        };
+      })()`)
+      assert.deepEqual(layout.authors, ['Alex Rivera', 'Sarah Chen'])
+      assert.equal(layout.hasEventCard, false)
+      assert.equal(layout.editFormOpen, false)
+      assert.equal(layout.hasLoadControls, false)
+      assert.equal(layout.commentBoxBelowComments, true)
+
+      // 2. Typing safety: focus, caret, draft, and scroll survive a broadcast.
+      await cdp.evaluate(`document.getElementById('f').focus()`)
+      await evalInFrame(`
+        window.focus();
+        const db = document.querySelector('.detailbody');
+        db.scrollTop = 40;
+        const ta = document.querySelector('[data-write-field="comment"][data-key="TK-1"]');
+        ta.focus();
+        ta.value = 'Draft comment here';
+        ta.setSelectionRange(5, 5);
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+        window.__emitPlugin('delivery.state', Object.assign({}, window.__snapshot, { revision: 99 }));
+      `)
+      await sleep(60)
+      const afterBroadcast = await evalInFrame<{ activeTag: string; focused: boolean; val: string; pos: number; scrollTop: number }>(`(() => {
+        const ta = document.querySelector('[data-write-field="comment"][data-key="TK-1"]');
+        return {
+          activeTag: document.activeElement ? (document.activeElement.tagName + ':' + (document.activeElement.getAttribute && document.activeElement.getAttribute('data-write-field'))) : 'none',
+          focused: document.activeElement === ta,
+          val: ta ? ta.value : '',
+          pos: ta ? ta.selectionStart : -1,
+          scrollTop: document.querySelector('.detailbody').scrollTop
+        };
+      })()`)
+      assert.equal(afterBroadcast.focused, true, 'active=' + afterBroadcast.activeTag)
+      assert.equal(afterBroadcast.val, 'Draft comment here')
+      assert.equal(afterBroadcast.pos, 5)
+      assert.equal(afterBroadcast.scrollTop, 40)
+
+      // 3. Open Edit ticket -> edit -> Cancel keeps draft and shows Draft badge.
+      await evalInFrame('document.querySelector(\'[data-action="toggle-edit-ticket"][data-key="TK-1"]\').click()')
+      await waitFrame('document.querySelector(\'[data-write-field="title"][data-key="TK-1"]\')')
+      await evalInFrame(`
+        const inp = document.querySelector('[data-write-field="title"][data-key="TK-1"]');
+        inp.value = 'Modified title draft';
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+        document.querySelector('[data-action="cancel-edit-ticket"][data-key="TK-1"]').click();
+      `)
+      await waitFrame('!document.querySelector(\'[data-write-panel="TK-1"]\')')
+      const draftVisible = await evalInFrame<boolean>('Boolean(document.querySelector(\'[data-draft-badge="TK-1"]\'))')
+      assert.equal(draftVisible, true)
+
+      // 4. Late answer dropped when switching tickets quickly.
+      await evalInFrame('window.__delayA = true; document.querySelector(\'[data-action="retry-ticket-detail"][data-key="TK-1"]\')?.click() || document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\').click();')
+      await sleep(30)
+      await evalInFrame('document.querySelector(\'[data-action="choose-ticket"][data-key="TK-2"]\').click()')
+      await waitFrame('document.querySelector(".detail").textContent.includes("DESC_FOR_TK2")')
+      await evalInFrame('if (window.__resolveLateA) window.__resolveLateA({ ok: true, mode: "live", ticketKey: "TK-1", provider: "kerjan", description: "STALE_TK1_LEAK", comments: [] });')
+      await sleep(50)
+      const detailText = await evalInFrame<string>('document.querySelector(".detail").textContent')
+      assert.ok(detailText.includes('DESC_FOR_TK2'))
+      assert.equal(detailText.includes('STALE_TK1_LEAK'), false)
+
+      // 5. Open from Board and check 340 px overflow.
+      await evalInFrame('document.querySelector("#tab-board").click()')
+      await waitFrame('document.querySelector(\'.work-card[data-key="TK-1"]\')')
+      await cdp.evaluate(`document.getElementById('f').style.width = '340px'`)
+      await evalInFrame('window.__delayA = false; document.querySelector(\'.work-card[data-key="TK-1"]\').click()')
+      await waitFrame('document.querySelector(".detail").textContent.includes("FULL_DESCRIPTION_LINE_1")')
+      const narrowOverflow = await evalInFrame<boolean>('document.documentElement.scrollWidth > window.innerWidth + 1')
+      assert.equal(narrowOverflow, false)
+
+      // 6. Updates off shows hint and Open Settings button.
+      await evalInFrame(`
+        window.__emitPlugin('delivery.state', Object.assign({}, window.__snapshot, {
+          settings: Object.assign({}, window.__snapshot.settings, { allowTicketWrites: false })
+        }));
+      `)
+      await waitFrame('document.querySelector(\'[data-comment-disabled="true"]\')')
     } finally {
       cdp.close()
       await fetch(`http://127.0.0.1:${debugPort}/json/close/${info.id}`).catch(() => undefined)
