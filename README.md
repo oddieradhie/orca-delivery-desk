@@ -1,6 +1,6 @@
 # Delivery Desk v0.3.0
 
-An Orca plugin that monitors activity from **Jira Cloud**, **Linear**, **GitHub**, **Kerjan (MCP)**, **GitLab** (GitLab.com and self-managed), and **Jenkins** (including multibranch jobs) in one Inbox. Every source is read **read-only**. The plugin correlates activity across sources, then prepares **manual** sending to an Orca Bot or Agent. Nothing is sent automatically.
+An Orca plugin that monitors activity from **Jira Cloud**, **Linear**, **GitHub**, **Kerjan (MCP)**, **GitLab** (GitLab.com and self-managed), and **Jenkins** (including multibranch jobs) in one Inbox. Every source is **read-only by default**. Optional ticket updates (status changes, comments, and edits) can be enabled in Settings for **Kerjan**, **Jira Cloud**, and **Linear**; **GitHub**, **GitLab**, and **Jenkins** stay read-only. The plugin correlates activity across sources, then prepares **manual** sending to an Orca Bot or Agent. Nothing is sent automatically.
 
 - Repository: https://github.com/oddieradhie/orca-delivery-desk
 - Version: **0.3.0** (`orca-plugin.json`, `CHANGELOG.md`)
@@ -48,7 +48,14 @@ The installation ID shown in Orca is the reference. If Orca shows an ID other th
 
 ## Ticket Sources: Three Existing and Three New Trackers
 
-All sources are **optional**, off by default, and read-only (polling). There are no webhooks, no test messages, and the plugin never changes status or writes comments on any source.
+All sources are **optional**, off by default, and **read-only by default** (polling). There are no webhooks and no automatic writes. When you explicitly turn on **Allow ticket updates** (`allowTicketWrites`, default `false`) in Settings → Mode & safety options, you can manually change status, post comments, and edit **Kerjan**, **Jira Cloud**, and **Linear** tickets. **GitHub**, **GitLab**, and **Jenkins** remain read-only.
+
+### Optional Ticket Updates & Required Token Permissions
+
+- **Kerjan (MCP)**: token with write access for `move_task` (tasks only; `todo → in_progress → done` and `in_progress → todo`, `Done` is final and needs an assignee), `add_comment`, `update_ticket`, `set_estimate` (hours), and `set_assignee` (unassign only in To do).
+- **Jira Cloud (Beta)**: Atlassian API token whose user has permission to edit, transition, and comment on issues in the project. Official docs: Jira Cloud platform REST API v3 — Edit issue (`PUT /rest/api/3/issue/{issueIdOrKey}`), Get edit issue metadata (`GET /rest/api/3/issue/{issueIdOrKey}/editmeta`), Transition issue (`POST /rest/api/3/issue/{issueIdOrKey}/transitions`), Add comment (`POST /rest/api/3/issue/{issueIdOrKey}/comment`), and Atlassian Document Format (ADF). Rich ADF descriptions (tables, media, mentions, panels) cannot be edited here and link out to Jira.
+- **Linear (Beta)**: Personal API key (or OAuth token) with write access. Official docs: Linear Developers — GraphQL API (`issueUpdate`, `commentCreate`, `workflowStates`, `team.issueEstimationType`). Estimates appear only when the team uses estimates.
+- Every write starts only from a user click, never retries automatically, checks for concurrent edits before saving, keeps drafts across polls/tabs, refuses writes when the source URL or token changes, and shows `"The result is unknown, check the ticket."` after a timeout or lost response. Creating, deleting, and canceling tickets are out of scope.
 
 | Source | Status | What is read | Limit per cycle |
 |---|---|---|---|

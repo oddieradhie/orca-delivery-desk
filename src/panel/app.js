@@ -195,6 +195,18 @@
     },
     workViewReqId: 0,
     workTicketsByKey: {},
+    ticketWrite: {
+      metaByKey: {},
+      loadingByKey: {},
+      draftByKey: {},
+      busyByKey: {},
+      feedbackByKey: {},
+      conflictByKey: {},
+      confirmDoneByKey: {},
+      quickMenuKey: null,
+      quickMenuLoading: false,
+      quickMenuError: ''
+    },
     query: '',
     filter: 'All',
     selectedEventId: null,
@@ -579,7 +591,10 @@
     const people = [];
     if (t.assignee) people.push('Assigned to ' + esc(t.assignee));
     if (t.creator) people.push('Created by ' + esc(t.creator));
+    const writesOn = Boolean(state.snapshot && state.snapshot.settings && state.snapshot.settings.allowTicketWrites);
+    const canQuick = writesOn && (t.provider === 'kerjan' || t.provider === 'jira' || t.provider === 'linear');
     return (
+      '<div class="work-card-wrap">' +
       '<button type="button" class="work-card" data-action="choose-ticket" data-key="' + esc(t.key) + '" aria-label="' + esc(provName + ' ' + t.key + ' ' + t.title) + '">' +
       '<span class="spread work-card-top"><span class="line work-card-meta"><span class="prov-mini prov-' + esc(t.provider) + '">' + providerIconSvg(t.provider, 12) + '</span>' +
       '<span class="src-label">' + esc(provName) + '</span><span class="mono work-card-key">' + esc(t.key) + '</span></span>' +
@@ -587,7 +602,12 @@
       '<span class="cut" style="font-weight:550;font-size:12.5px">' + esc(t.title) + '</span>' +
       '<span class="line">' + tag(t.state, t.tone) + '</span>' +
       (people.length ? '<span class="people-line">' + people.map((p) => '<span>' + p + '</span>').join('') + '</span>' : '') +
-      '</button>'
+      '</button>' +
+      (canQuick
+        ? '<button type="button" class="btn btn-sm quick-status-btn" data-action="open-quick-status" data-key="' + esc(t.key) + '" data-provider="' + esc(t.provider) + '" aria-expanded="' + (state.ticketWrite.quickMenuKey === t.key ? 'true' : 'false') + '">Status</button>'
+        : '') +
+      (canQuick && state.ticketWrite.quickMenuKey === t.key ? renderQuickStatusMenu(t.key, t.provider) : '') +
+      '</div>'
     );
   }
 
@@ -801,15 +821,18 @@
       return;
     }
     const activeTicket = currentTicket();
+    const writesOn = Boolean(snap.settings && snap.settings.allowTicketWrites);
     container.innerHTML = filteredTickets.map((t) => {
       const provider = t.provider || trackerOfKey(t.key);
       const provName = PROVIDER_NAMES[provider] || provider;
       const focus = activeTicket && activeTicket.key === t.key;
       const hasUnread = snap.events.some((e) => e.ticketKey === t.key && e.unread);
+      const canQuick = writesOn && (provider === 'kerjan' || provider === 'jira' || provider === 'linear');
       const people = [];
       if (t.assignee) people.push('Assigned to ' + esc(t.assignee));
       if (t.creator) people.push('Created by ' + esc(t.creator));
       return (
+        '<div class="item-wrap">' +
         '<button type="button" class="item ' + (focus ? 'active' : '') + '" data-action="choose-ticket" data-key="' + esc(t.key) + '" ' +
         'aria-label="' + esc(provName + ' ' + t.key + ' ' + t.title) + '"' + (focus ? ' aria-current="true"' : '') + '>' +
         mark(provider) +
@@ -820,7 +843,12 @@
         '<span class="cut title">' + esc(t.title) + '</span>' +
         '<span class="line">' + tag(t.state, t.tone) + (t.follow ? icon('bell', 13) : '') + '</span>' +
         (people.length > 0 ? '<span class="people-line">' + people.map((p) => '<span>' + p + '</span>').join('') + '</span>' : '') +
-        '</span></button>'
+        '</span></button>' +
+        (canQuick
+          ? '<button type="button" class="btn btn-sm quick-status-btn" data-action="open-quick-status" data-key="' + esc(t.key) + '" data-provider="' + esc(provider) + '" aria-expanded="' + (state.ticketWrite.quickMenuKey === t.key ? 'true' : 'false') + '">Status</button>'
+          : '') +
+        (canQuick && state.ticketWrite.quickMenuKey === t.key ? renderQuickStatusMenu(t.key, provider) : '') +
+        '</div>'
       );
     }).join('');
   }
@@ -830,7 +858,7 @@
       return (
         '<div class="empty">' + icon('inbox', 28) +
         '<p style="margin:10px 0 4px">No activity yet.</p>' +
-        '<p class="note">Turn on a read-only data source in Settings, or try the separate synthetic demo mode.</p>' +
+        '<p class="note">Turn on a data source in Settings, or try the separate synthetic demo mode.</p>' +
         '<div class="empty-actions">' +
         '<button type="button" class="btn primary" data-action="open-settings">Set up data sources</button>' +
         '<button type="button" class="btn" data-action="enable-demo">Try demo mode</button>' +
@@ -881,6 +909,219 @@
     );
   }
 
+  function isWritableProviderId(p) {
+    return p === 'kerjan' || p === 'jira' || p === 'linear';
+  }
+
+  function ensureWriteDraft(key, meta) {
+    const tw = state.ticketWrite;
+    const t = meta && meta.ticket;
+    if (!tw.draftByKey[key]) {
+      tw.draftByKey[key] = {
+        comment: '',
+        statusId: '',
+        title: t ? t.title : '',
+        description: t ? t.description : '',
+        estimate: t && t.estimate !== null && t.estimate !== undefined ? String(t.estimate) : '',
+        assigneeId: t && t.assigneeId ? t.assigneeId : '',
+        expected: t ? {
+          title: t.title,
+          description: t.description,
+          estimate: t.estimate !== null && t.estimate !== undefined ? t.estimate : null,
+          assigneeId: t.assigneeId || null
+        } : {}
+      };
+    }
+    return tw.draftByKey[key];
+  }
+
+  function isWriteDraftDirty(key) {
+    const tw = state.ticketWrite;
+    const d = tw.draftByKey[key];
+    if (!d) return false;
+    if (d.comment && d.comment.trim()) return true;
+    const exp = d.expected || {};
+    if (d.title !== (exp.title || '')) return true;
+    if (d.description !== (exp.description || '')) return true;
+    const expEst = exp.estimate !== null && exp.estimate !== undefined ? String(exp.estimate) : '';
+    if (String(d.estimate || '') !== expEst) return true;
+    const expAss = exp.assigneeId || '';
+    if (String(d.assigneeId || '') !== expAss) return true;
+    return false;
+  }
+
+  function confirmLeaveDirtyTicket(targetKey) {
+    const cur = state.selectedTicketKey;
+    if (!cur || cur === targetKey) return true;
+    if (!isWriteDraftDirty(cur)) return true;
+    return typeof window.confirm === 'function'
+      ? window.confirm('You have unsaved ticket changes on ' + cur + '. Leave without discarding? Your draft stays available if you come back.')
+      : true;
+  }
+
+  async function loadTicketWriteMeta(key, provider) {
+    const tw = state.ticketWrite;
+    if (!key || !isWritableProviderId(provider)) return;
+    if (!state.snapshot || !state.snapshot.settings || !state.snapshot.settings.allowTicketWrites) return;
+    if (tw.loadingByKey[key]) return;
+    tw.loadingByKey[key] = true;
+    try {
+      const res = await req('delivery.getTicketWriteMeta', { ticketKey: key, provider });
+      tw.metaByKey[key] = res;
+      if (res && res.ok && res.ticket) {
+        if (!tw.draftByKey[key]) {
+          ensureWriteDraft(key, res);
+        }
+      }
+    } catch (err) {
+      tw.metaByKey[key] = { ok: false, code: 'error', message: safeErrText(err), canChangeStatus: false, statusOptions: [], canComment: false, canEdit: false, assignees: [], mode: state.snapshot.mode };
+    } finally {
+      tw.loadingByKey[key] = false;
+    }
+    if (state.selectedTicketKey === key || tw.quickMenuKey === key) {
+      render();
+    }
+  }
+
+  function renderQuickStatusMenu(key, provider) {
+    const tw = state.ticketWrite;
+    const meta = tw.metaByKey[key];
+    const busy = Boolean(tw.busyByKey[key]);
+    const confirmId = tw.confirmDoneByKey[key];
+    if (tw.loadingByKey[key] || !meta) {
+      return '<div class="quick-status-menu" role="menu" aria-label="Change status"><div class="tiny" style="padding:6px">Loading statuses…</div></div>';
+    }
+    if (!meta.ok) {
+      return '<div class="quick-status-menu" role="alert"><div class="tiny err-txt">' + esc(meta.message || 'Cannot load statuses.') + '</div><button type="button" class="btn btn-sm" data-action="close-quick-status">Close</button></div>';
+    }
+    if (!meta.canChangeStatus || !meta.statusOptions.length) {
+      return '<div class="quick-status-menu" role="note"><div class="tiny">' + esc(meta.statusBlockedReason || 'No status changes available.') + '</div><button type="button" class="btn btn-sm" data-action="close-quick-status">Close</button></div>';
+    }
+    if (confirmId) {
+      return (
+        '<div class="quick-status-menu" role="dialog" aria-label="Confirm Done">' +
+        '<div class="tiny"><b>Done is final in Kerjan.</b> Mark ' + esc(key) + ' as Done?</div>' +
+        '<div class="line" style="margin-top:6px"><button type="button" class="btn btn-sm primary" data-action="confirm-status-done" data-key="' + esc(key) + '" data-provider="' + esc(provider) + '" data-status-id="' + esc(confirmId) + '"' + (busy ? ' disabled' : '') + '>Confirm Done</button>' +
+        '<button type="button" class="btn btn-sm" data-action="cancel-status-done" data-key="' + esc(key) + '">Cancel</button></div></div>'
+      );
+    }
+    return (
+      '<div class="quick-status-menu" role="menu" aria-label="Change status for ' + esc(key) + '">' +
+      meta.statusOptions.map((o) =>
+        o.requiresExtraFields
+          ? '<div class="tiny" style="padding:4px 6px">' + esc(o.label) + ': ' + esc(o.blockedReason || 'Requires extra fields.') + '</div>'
+          : '<button type="button" role="menuitem" class="quick-status-opt" data-action="apply-quick-status" data-key="' + esc(key) + '" data-provider="' + esc(provider) + '" data-status-id="' + esc(o.id) + '" data-confirm-final="' + (o.confirmFinal ? '1' : '0') + '"' + (busy ? ' disabled' : '') + '>' + esc(o.label) + '</button>'
+      ).join('') +
+      '<button type="button" class="btn btn-sm" data-action="close-quick-status">Close</button></div>'
+    );
+  }
+
+  function renderTicketWriteSection(ticket, snap) {
+    if (!ticket || !snap.settings || !snap.settings.allowTicketWrites) return '';
+    const provider = ticket.provider || trackerOfKey(ticket.key);
+    if (!isWritableProviderId(provider)) return '';
+    const tw = state.ticketWrite;
+    const key = ticket.key;
+    const meta = tw.metaByKey[key];
+    const busy = Boolean(tw.busyByKey[key]);
+    const fb = tw.feedbackByKey[key];
+    const conflict = tw.conflictByKey[key];
+
+    if (!meta && !tw.loadingByKey[key]) {
+      return (
+        '<div class="write-panel" data-write-panel="' + esc(key) + '">' +
+        '<div class="spread"><b class="section">Ticket updates</b>' +
+        '<button type="button" class="btn btn-sm" data-action="load-write-meta" data-key="' + esc(key) + '" data-provider="' + esc(provider) + '">Load controls</button></div>' +
+        '</div>'
+      );
+    }
+    if (tw.loadingByKey[key] && !meta) {
+      return '<div class="write-panel" data-write-panel="' + esc(key) + '"><b class="section">Ticket updates</b><div class="tiny">Loading update controls…</div></div>';
+    }
+    if (!meta || !meta.ok) {
+      return (
+        '<div class="write-panel" data-write-panel="' + esc(key) + '">' +
+        '<div class="spread"><b class="section">Ticket updates</b>' +
+        '<button type="button" class="btn btn-sm" data-action="load-write-meta" data-key="' + esc(key) + '" data-provider="' + esc(provider) + '">Retry</button></div>' +
+        '<div class="hint-box warn" role="alert">' + esc((meta && meta.message) || 'Could not load update controls.') + '</div></div>'
+      );
+    }
+
+    const d = ensureWriteDraft(key, meta);
+    const t = meta.ticket;
+    const confirmDoneId = tw.confirmDoneByKey[key];
+    const fbHtml = fb
+      ? '<div class="hint-box ' + (fb.ok ? 'ok' : 'warn') + '" role="' + (fb.ok ? 'status' : 'alert') + '" data-write-feedback="true">' + esc(fb.message) + '</div>'
+      : '';
+
+    const statusHtml = meta.canChangeStatus && meta.statusOptions.length > 0
+      ? '<div class="write-group"><div class="tiny"><b>Status</b></div>' +
+        '<div class="line" style="flex-wrap:wrap">' +
+        '<label class="sr-only" for="writeStatusSel">New status</label>' +
+        '<select id="writeStatusSel" data-write-field="statusId" data-key="' + esc(key) + '">' +
+        '<option value="">Choose status…</option>' +
+        meta.statusOptions.map((o) =>
+          '<option value="' + esc(o.id) + '"' + (d.statusId === o.id ? ' selected' : '') + (o.requiresExtraFields ? ' disabled' : '') + '>' +
+          esc(o.label + (o.requiresExtraFields ? ' (needs fields)' : o.confirmFinal ? ' (final)' : '')) + '</option>'
+        ).join('') +
+        '</select>' +
+        '<button type="button" class="btn btn-sm primary" data-action="submit-write-status" data-key="' + esc(key) + '" data-provider="' + esc(provider) + '"' + (busy ? ' disabled' : '') + '>' + (busy ? 'Updating…' : 'Update status') + '</button>' +
+        '</div>' +
+        (confirmDoneId
+          ? '<div class="hint-box warn" role="dialog" aria-label="Confirm Done"><b>Done is final in Kerjan.</b> ' +
+            '<button type="button" class="btn btn-sm primary" data-action="confirm-status-done" data-key="' + esc(key) + '" data-provider="' + esc(provider) + '" data-status-id="' + esc(confirmDoneId) + '"' + (busy ? ' disabled' : '') + '>Confirm Done</button> ' +
+            '<button type="button" class="btn btn-sm" data-action="cancel-status-done" data-key="' + esc(key) + '">Cancel</button></div>'
+          : '') +
+        meta.statusOptions.filter((o) => o.requiresExtraFields && o.blockedReason).map((o) =>
+          '<div class="tiny">' + esc(o.label) + ': ' + esc(o.blockedReason) + (t && t.url ? ' <button type="button" class="textbtn" data-action="open-external" data-url="' + esc(t.url) + '">Open source</button>' : '') + '</div>'
+        ).join('') +
+        '</div>'
+      : (meta.statusBlockedReason ? '<div class="write-group"><div class="tiny"><b>Status:</b> ' + esc(meta.statusBlockedReason) + '</div></div>' : '');
+
+    const commentHtml = meta.canComment
+      ? '<div class="write-group"><label class="field"><span>Comment (plain text)</span>' +
+        '<textarea rows="2" data-write-field="comment" data-key="' + esc(key) + '" placeholder="Write a comment…">' + esc(d.comment) + '</textarea></label>' +
+        '<button type="button" class="btn btn-sm primary" data-action="submit-write-comment" data-key="' + esc(key) + '" data-provider="' + esc(provider) + '"' + (busy ? ' disabled' : '') + '>' + (busy ? 'Sending…' : 'Send comment') + '</button></div>'
+      : '';
+
+    const conflictHtml = conflict && Array.isArray(conflict.conflicts) && conflict.conflicts.length > 0
+      ? '<div class="hint-box warn" role="alert" data-write-conflict="true"><b>Someone else updated this ticket.</b>' +
+        conflict.conflicts.map((c) =>
+          '<div class="tiny" style="margin-top:4px"><b>' + esc(c.label) + ':</b> Server now has <code>' + esc(c.current) + '</code>; your draft has <code>' + esc(c.yours) + '</code>.</div>'
+        ).join('') +
+        '<div class="line" style="margin-top:6px;flex-wrap:wrap">' +
+        '<button type="button" class="btn btn-sm" data-action="resolve-conflict-server" data-key="' + esc(key) + '">Use server values</button>' +
+        '<button type="button" class="btn btn-sm primary" data-action="resolve-conflict-mine" data-key="' + esc(key) + '" data-provider="' + esc(provider) + '"' + (busy ? ' disabled' : '') + '>Save my values</button>' +
+        '</div></div>'
+      : '';
+
+    const editHtml = meta.canEdit && t
+      ? '<div class="write-group"><div class="tiny"><b>Edit ticket</b></div>' +
+        '<label class="field"><span>Title</span><input type="text" data-write-field="title" data-key="' + esc(key) + '" value="' + esc(d.title) + '"></label>' +
+        (t.descriptionEditable
+          ? '<label class="field"><span>Description</span><textarea rows="3" data-write-field="description" data-key="' + esc(key) + '">' + esc(d.description) + '</textarea></label>'
+          : (t.descriptionBlockedReason ? '<div class="tiny">' + esc(t.descriptionBlockedReason) + (t.url ? ' <button type="button" class="textbtn" data-action="open-external" data-url="' + esc(t.url) + '">Open in Jira</button>' : '') + '</div>' : '')) +
+        (t.estimateSupported
+          ? '<label class="field"><span>' + esc(t.estimateLabel || 'Estimate') + '</span><input type="text" data-write-field="estimate" data-key="' + esc(key) + '" value="' + esc(d.estimate) + '"></label>'
+          : '') +
+        (t.assigneeSupported
+          ? '<label class="field"><span>Assignee</span><select data-write-field="assigneeId" data-key="' + esc(key) + '">' +
+            (t.unassignAllowed ? '<option value=""' + (!d.assigneeId ? ' selected' : '') + '>Unassigned</option>' : '') +
+            meta.assignees.map((a) => '<option value="' + esc(a.id) + '"' + (d.assigneeId === a.id ? ' selected' : '') + '>' + esc(a.name) + '</option>').join('') +
+            '</select></label>'
+          : '') +
+        conflictHtml +
+        '<button type="button" class="btn btn-sm primary" data-action="submit-write-edit" data-key="' + esc(key) + '" data-provider="' + esc(provider) + '"' + (busy ? ' disabled' : '') + '>' + (busy ? 'Saving…' : 'Save changes') + '</button></div>'
+      : '';
+
+    return (
+      '<div class="write-panel" data-write-panel="' + esc(key) + '">' +
+      '<div class="spread"><b class="section">Ticket updates</b><span class="tiny">' + esc(meta.mode === 'demo' ? 'Demo only' : PROVIDER_NAMES[provider]) + '</span></div>' +
+      fbHtml + statusHtml + commentHtml + editHtml +
+      '</div>'
+    );
+  }
+
   function renderDetail(snap) {
     const ev = currentEvent();
     const ticket = currentTicket();
@@ -889,7 +1130,7 @@
         '<div class="detailbody"><div class="empty" style="padding-top:70px">' +
         icon('inbox', 30) +
         '<h3 style="margin:12px 0 6px">' + esc(snap.brand + ' ' + snap.versionLabel) + '</h3>' +
-        '<p class="note">Select an activity on the left, connect a read-only source, or turn on the synthetic demo data.</p>' +
+        '<p class="note">Select an activity on the left, connect a data source, or turn on the synthetic demo data.</p>' +
         '<div class="empty-actions">' +
         '<button type="button" class="btn primary" data-action="open-settings">Settings</button>' +
         (snap.mode === 'live' ? '<button type="button" class="btn" data-action="enable-demo">Demo mode</button>' : '') +
@@ -966,6 +1207,7 @@
       (snap.truncated && snap.truncatedNotice ? '<div class="hint-box warn">' + esc(snap.truncatedNotice) + '</div>' : '') +
       corrWarning +
       (activeEv ? renderEventCard(activeEv) : '') +
+      renderTicketWriteSection(ticket, snap) +
       timeline +
       '</div>' +
       '<div class="action">' +
@@ -1424,10 +1666,10 @@
       steps =
         '<p class="tiny">Menu steps vary by Kerjan tenant, so Delivery Desk does not guess them.</p>' +
         '<ol>' +
-        '<li>Ask your Kerjan administrator for a <b>read-only</b> MCP access token scoped to your project.</li>' +
+        '<li>Ask your Kerjan administrator for a <b>read-only</b> MCP access token scoped to your project (or a write token if you turn on Allow ticket updates).</li>' +
         '<li>Paste the token into the field above and click <b>Save token</b>.</li>' +
         '</ol>' +
-        '<div class="tiny">Access limit: Delivery Desk calls only read-only tools (<code>list_tickets</code> and <code>get_ticket</code>).</div>';
+        '<div class="tiny">Access limit: read-only by default (<code>whoami</code>, <code>list_tickets</code>, <code>get_ticket</code>). Write tools run only when Allow ticket updates is on.</div>';
     }
 
     return (
@@ -1657,7 +1899,7 @@
   }
 
   const SETTINGS_SECTION_IDS = ['polling', 'mode', 'kerjan', 'gitlab', 'jira', 'linear', 'github', 'jenkins'];
-  const MODE_SETTING_KEYS = ['demoMode', 'fetchBuildLogs', 'desktopNotifications', 'allowLocalHttp', 'allowPrivateHttp'];
+  const MODE_SETTING_KEYS = ['demoMode', 'fetchBuildLogs', 'desktopNotifications', 'allowLocalHttp', 'allowPrivateHttp', 'allowTicketWrites'];
 
   function providerAccordionStatus(pId, h, paused, busy) {
     if (busy) return { label: 'Checking', dot: 'info', cls: 'blue' };
@@ -1922,7 +2164,7 @@
     const modeSummary = d.demoMode ? '<span class="demo">Demo</span>' : tag('Live', 'blue');
 
     const body =
-      '<div class="spread"><span class="note"><b>' + esc(snap.brand + ' ' + snap.versionLabel) + '</b> · read-only monitoring</span>' +
+      '<div class="spread"><span class="note"><b>' + esc(snap.brand + ' ' + snap.versionLabel) + '</b> · read-only by default</span>' +
       (snap.mode === 'demo' ? '<span class="demo">Demo</span>' : tag('Live', 'blue')) + '</div>' +
       '<div class="acc-toolbar">' +
       '<button type="button" class="btn btn-sm" data-action="settings-expand-all">Expand all</button>' +
@@ -1952,7 +2194,9 @@
         '<div class="group"><label class="check"><input type="checkbox" data-setting="desktopNotifications"' + (d.desktopNotifications ? ' checked' : '') + '> Desktop notifications in addition to panel notifications</label></div>' +
         '<div class="group"><label class="check"><input type="checkbox" data-setting="allowLocalHttp"' + (d.allowLocalHttp ? ' checked' : '') + '> Allow local HTTP (localhost only)</label></div>' +
         '<div class="group"><label class="check"><input type="checkbox" data-setting="allowPrivateHttp"' + (d.allowPrivateHttp ? ' checked' : '') + '> Allow HTTP for private networks (RFC1918 IPv4 only)</label></div>' +
-        '<div class="hint-box warn" role="note"><b>Warning:</b> HTTP does not encrypt credentials or traffic. Use only on a trusted network or VPN, and prefer HTTPS. Allows only literal IPv4 addresses in 10.0.0.0/8, 172.16.0.0/12, or 192.168.0.0/16.</div>'
+        '<div class="hint-box warn" role="note"><b>Warning:</b> HTTP does not encrypt credentials or traffic. Use only on a trusted network or VPN, and prefer HTTPS. Allows only literal IPv4 addresses in 10.0.0.0/8, 172.16.0.0/12, or 192.168.0.0/16.</div>' +
+        '<div class="group"><label class="check"><input type="checkbox" data-setting="allowTicketWrites"' + (d.allowTicketWrites ? ' checked' : '') + '> Allow ticket updates</label></div>' +
+        '<div class="hint-box" role="note">Off by default (read-only). When turned on, you can change status, post comments, and edit Kerjan, Jira Cloud, and Linear tickets from Delivery Desk. Requires a token with write access. GitHub, GitLab, and Jenkins remain read-only.</div>'
       ) +
       '<div class="break"><div class="section">Data sources (optional)</div>' +
       '<p class="note req-legend" data-required-legend="true"><span class="req-mark" aria-hidden="true">*</span> Required for enabled sources. Saved tokens do not need to be entered again.</p>' +
@@ -1967,14 +2211,14 @@
         '</label>' +
         '<div data-gitlab-discovery-slot="true">' + renderGitLabDiscoveryHtml(d) + '</div>'
       ) +
-      providerBlock('jira', 'Jira', 'Jira Cloud (read-only)',
+      providerBlock('jira', 'Jira', 'Jira Cloud REST API v3',
         '<label class="field"><span>' + reqLabel('Jira Cloud URL', d.jiraEnabled) + '</span><input type="url" placeholder="https://site-name.example.invalid" data-setting="jiraUrl"' + (d.jiraEnabled ? ' aria-required="true"' : '') + ' value="' + esc(d.jiraUrl) + '"></label>' +
         '<div class="formrow">' +
         '<label class="field"><span>' + reqLabel('Reader account email', d.jiraEnabled) + '</span><input type="email" placeholder="reader@example.invalid" data-setting="jiraEmail"' + (d.jiraEnabled ? ' aria-required="true"' : '') + ' value="' + esc(d.jiraEmail) + '"></label>' +
         '<label class="field"><span>' + reqLabel('Project scope (comma-separated)', d.jiraEnabled) + '</span><input type="text" placeholder="SYN, LAY" data-setting="jiraProjects"' + (d.jiraEnabled ? ' aria-required="true"' : '') + ' value="' + esc(d.jiraProjects) + '"></label>' +
         '</div>'
       ) +
-      providerBlock('linear', 'Linear', 'GraphQL API (read-only)',
+      providerBlock('linear', 'Linear', 'GraphQL API',
         '<label class="field"><span>' + reqLabel('Team scope (comma-separated)', d.linearEnabled) + '</span><input type="text" placeholder="ENG, PRD" data-setting="linearTeams"' + (d.linearEnabled ? ' aria-required="true"' : '') + ' value="' + esc(d.linearTeams) + '"></label>'
       ) +
       providerBlock('github', 'GitHub', 'Issues, pull requests & Actions',
@@ -1996,7 +2240,7 @@
         '</div>'
       ) +
       '</div>' +
-      '<p class="note break">All connections are read-only. No credentials are stored in regular configuration files or sent to logs. Sending to Orca is always manual after you review the message.</p>' +
+      '<p class="note break">Read-only by default; optional updates for Kerjan, Jira, and Linear require turning on Allow ticket updates. No credentials are stored in regular configuration files or sent to logs. Sending to Orca is always manual after you review the message.</p>' +
       '<div class="settings-links" data-settings-links="true">' +
       docsBtn('Report an issue', 'https://github.com/oddieradhie/orca-delivery-desk/issues') +
       docsBtn('Contribute on GitHub', 'https://github.com/oddieradhie/orca-delivery-desk') +
@@ -2629,13 +2873,221 @@
     }
 
     if (action === 'choose-ticket') {
+      const key = el.getAttribute('data-key');
+      if (!confirmLeaveDirtyTicket(key)) return;
       const curList = $('items');
       if (curList) state.scrollByTab[state.tab] = curList.scrollTop;
-      const key = el.getAttribute('data-key');
       state.selectedTicketKey = key;
       const ev = state.snapshot && state.snapshot.events.find((e) => e.ticketKey === key);
       if (ev) state.selectedEventId = ev.id;
       state.detailOpen = true;
+      render();
+      const tObj = currentTicket();
+      const prov = (tObj && tObj.provider) || trackerOfKey(key);
+      if (state.snapshot && state.snapshot.settings && state.snapshot.settings.allowTicketWrites && isWritableProviderId(prov)) {
+        void loadTicketWriteMeta(key, prov);
+      }
+      return;
+    }
+
+    if (action === 'load-write-meta') {
+      await loadTicketWriteMeta(el.getAttribute('data-key'), el.getAttribute('data-provider'));
+      return;
+    }
+
+    if (action === 'open-quick-status') {
+      const key = el.getAttribute('data-key');
+      const prov = el.getAttribute('data-provider');
+      state.ticketWrite.quickMenuKey = state.ticketWrite.quickMenuKey === key ? null : key;
+      render();
+      if (state.ticketWrite.quickMenuKey === key && !state.ticketWrite.metaByKey[key]) {
+        await loadTicketWriteMeta(key, prov);
+      }
+      return;
+    }
+
+    if (action === 'close-quick-status') {
+      state.ticketWrite.quickMenuKey = null;
+      render();
+      return;
+    }
+
+    if (action === 'cancel-status-done') {
+      delete state.ticketWrite.confirmDoneByKey[el.getAttribute('data-key')];
+      render();
+      return;
+    }
+
+    if (action === 'apply-quick-status' || action === 'submit-write-status' || action === 'confirm-status-done') {
+      const key = el.getAttribute('data-key');
+      const prov = el.getAttribute('data-provider');
+      const tw = state.ticketWrite;
+      if (tw.busyByKey[key]) return;
+      const meta = tw.metaByKey[key];
+      if (!meta || !meta.ok || !meta.binding) return;
+      const draft = ensureWriteDraft(key, meta);
+      const statusId = action === 'submit-write-status' ? draft.statusId : el.getAttribute('data-status-id');
+      if (!statusId) {
+        tw.feedbackByKey[key] = { ok: false, message: 'Choose a status first.' };
+        render();
+        return;
+      }
+      const opt = (meta.statusOptions || []).find((o) => o.id === statusId);
+      const confirmed = action === 'confirm-status-done';
+      if (opt && opt.confirmFinal && !confirmed) {
+        tw.confirmDoneByKey[key] = statusId;
+        render();
+        return;
+      }
+      delete tw.confirmDoneByKey[key];
+      tw.busyByKey[key] = true;
+      render();
+      try {
+        const res = await req('delivery.updateTicketStatus', {
+          provider: prov,
+          ticketKey: key,
+          binding: meta.binding,
+          statusId,
+          ...(confirmed ? { confirmFinal: true } : {})
+        });
+        tw.feedbackByKey[key] = { ok: Boolean(res.ok), message: res.message };
+        if (res.ticket) {
+          meta.ticket = res.ticket;
+          if (res.statusOptions) meta.statusOptions = res.statusOptions;
+          draft.expected = {
+            title: res.ticket.title,
+            description: res.ticket.description,
+            estimate: res.ticket.estimate !== null && res.ticket.estimate !== undefined ? res.ticket.estimate : null,
+            assigneeId: res.ticket.assigneeId || null
+          };
+          draft.statusId = '';
+          tw.quickMenuKey = null;
+          state.snapshot = await req('delivery.getState');
+        }
+      } catch (err) {
+        tw.feedbackByKey[key] = { ok: false, message: safeErrText(err) };
+      } finally {
+        tw.busyByKey[key] = false;
+      }
+      render();
+      return;
+    }
+
+    if (action === 'submit-write-comment') {
+      const key = el.getAttribute('data-key');
+      const prov = el.getAttribute('data-provider');
+      const tw = state.ticketWrite;
+      if (tw.busyByKey[key]) return;
+      const meta = tw.metaByKey[key];
+      if (!meta || !meta.ok || !meta.binding) return;
+      const draft = ensureWriteDraft(key, meta);
+      const body = String(draft.comment || '').trim();
+      if (!body) {
+        tw.feedbackByKey[key] = { ok: false, message: 'Write a comment before sending.' };
+        render();
+        return;
+      }
+      tw.busyByKey[key] = true;
+      render();
+      try {
+        const res = await req('delivery.addTicketComment', { provider: prov, ticketKey: key, binding: meta.binding, body });
+        tw.feedbackByKey[key] = { ok: Boolean(res.ok), message: res.message };
+        if (res.ok) draft.comment = '';
+        if (res.ticket) {
+          meta.ticket = res.ticket;
+          state.snapshot = await req('delivery.getState');
+        }
+      } catch (err) {
+        tw.feedbackByKey[key] = { ok: false, message: safeErrText(err) };
+      } finally {
+        tw.busyByKey[key] = false;
+      }
+      render();
+      return;
+    }
+
+    if (action === 'resolve-conflict-server') {
+      const key = el.getAttribute('data-key');
+      const tw = state.ticketWrite;
+      const c = tw.conflictByKey[key];
+      const meta = tw.metaByKey[key];
+      if (c && c.ticket && meta) {
+        meta.ticket = c.ticket;
+        tw.draftByKey[key] = {
+          comment: (tw.draftByKey[key] && tw.draftByKey[key].comment) || '',
+          statusId: '',
+          title: c.ticket.title,
+          description: c.ticket.description,
+          estimate: c.ticket.estimate !== null && c.ticket.estimate !== undefined ? String(c.ticket.estimate) : '',
+          assigneeId: c.ticket.assigneeId || '',
+          expected: {
+            title: c.ticket.title,
+            description: c.ticket.description,
+            estimate: c.ticket.estimate !== null && c.ticket.estimate !== undefined ? c.ticket.estimate : null,
+            assigneeId: c.ticket.assigneeId || null
+          }
+        };
+      }
+      delete tw.conflictByKey[key];
+      tw.feedbackByKey[key] = { ok: true, message: 'Loaded latest server values.' };
+      render();
+      return;
+    }
+
+    if (action === 'submit-write-edit' || action === 'resolve-conflict-mine') {
+      const key = el.getAttribute('data-key');
+      const prov = el.getAttribute('data-provider');
+      const tw = state.ticketWrite;
+      if (tw.busyByKey[key]) return;
+      const meta = tw.metaByKey[key];
+      if (!meta || !meta.ok || !meta.binding || !meta.ticket) return;
+      const draft = ensureWriteDraft(key, meta);
+      const changes = {
+        title: draft.title,
+        ...(meta.ticket.descriptionEditable ? { description: draft.description } : {}),
+        ...(meta.ticket.estimateSupported ? { estimate: draft.estimate === '' ? null : draft.estimate } : {}),
+        ...(meta.ticket.assigneeSupported ? { assigneeId: draft.assigneeId || null } : {})
+      };
+      tw.busyByKey[key] = true;
+      render();
+      try {
+        const res = await req('delivery.editTicket', {
+          provider: prov,
+          ticketKey: key,
+          binding: meta.binding,
+          expected: draft.expected || {},
+          changes,
+          ...(action === 'resolve-conflict-mine' ? { forceOverwrite: true } : {})
+        });
+        tw.feedbackByKey[key] = { ok: Boolean(res.ok), message: res.message };
+        if (res.code === 'conflict' && res.conflicts) {
+          tw.conflictByKey[key] = { conflicts: res.conflicts, ticket: res.ticket };
+        } else {
+          delete tw.conflictByKey[key];
+        }
+        if (res.ticket) {
+          meta.ticket = res.ticket;
+          const saved = new Set(res.savedFields || []);
+          const failed = new Set((res.failedFields || []).map((f) => f.field));
+          if (saved.has('title') || (!failed.has('title') && res.ok)) draft.title = res.ticket.title;
+          if (saved.has('description') || (!failed.has('description') && res.ok)) draft.description = res.ticket.description;
+          if (saved.has('estimate') || (!failed.has('estimate') && res.ok)) draft.estimate = res.ticket.estimate !== null && res.ticket.estimate !== undefined ? String(res.ticket.estimate) : '';
+          if (saved.has('assigneeId') || (!failed.has('assigneeId') && res.ok)) draft.assigneeId = res.ticket.assigneeId || '';
+          if (res.ok || saved.size > 0) {
+            draft.expected = {
+              title: res.ticket.title,
+              description: res.ticket.description,
+              estimate: res.ticket.estimate !== null && res.ticket.estimate !== undefined ? res.ticket.estimate : null,
+              assigneeId: res.ticket.assigneeId || null
+            };
+          }
+          state.snapshot = await req('delivery.getState');
+        }
+      } catch (err) {
+        tw.feedbackByKey[key] = { ok: false, message: safeErrText(err) };
+      } finally {
+        tw.busyByKey[key] = false;
+      }
       render();
       return;
     }
@@ -3307,11 +3759,23 @@
       }
       if (el.id === 'previewMsg' && state.draft) {
         state.draft.message = el.value;
+        return;
+      }
+      const wf = el.getAttribute && el.getAttribute('data-write-field');
+      const wk = el.getAttribute && el.getAttribute('data-key');
+      if (wf && wk && state.ticketWrite.draftByKey[wk]) {
+        state.ticketWrite.draftByKey[wk][wf] = el.value;
       }
     });
 
     app.addEventListener('change', (e) => {
       const el = e.target;
+      const wf = el.getAttribute && el.getAttribute('data-write-field');
+      const wk = el.getAttribute && el.getAttribute('data-key');
+      if (wf && wk && state.ticketWrite.draftByKey[wk]) {
+        state.ticketWrite.draftByKey[wk][wf] = el.value;
+        return;
+      }
       const githubRepo = el.getAttribute && el.getAttribute('data-github-repo');
       if (githubRepo && el.type === 'checkbox') {
         state.githubDiscovery.selected[githubRepo] = el.checked;

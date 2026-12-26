@@ -4,7 +4,7 @@
   "id": "delivery-desk",
   "name": "Delivery Desk",
   "version": "0.3.0",
-  "description": "Read-only monitoring inbox, board, sprint, backlog, and activity views for Kerjan, Jira Cloud, Linear, GitHub, GitLab merge requests, and Jenkins builds, with automatic correlation and manual sending to Orca.",
+  "description": "Monitoring inbox, board, sprint, backlog, and activity views for Kerjan, Jira Cloud, Linear, GitHub, GitLab merge requests, and Jenkins builds. Read-only by default, with optional ticket updates for Kerjan, Jira, and Linear, and manual sending to Orca.",
   "author": {
     "name": "oddieradhie"
   },
@@ -35,7 +35,7 @@
     {
       "path": "assets/screenshots/04-settings.png",
       "alt": "Delivery Desk Settings showing Kerjan and Jira Beta cards with per-source Check buttons and required markers",
-      "caption": "Six read-only sources, each with its own check"
+      "caption": "Six sources, each with its own check"
     }
   ],
   "execution": "trusted-worker",
@@ -136,6 +136,13 @@
         "key": "fetchBuildLogs",
         "title": "Fetch failed build log excerpts (redacted)",
         "description": "Optionally read a limited tail of failed or unstable Jenkins build logs and redact credentials.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "allowTicketWrites",
+        "title": "Allow ticket updates",
+        "description": "Optional status changes, comments, and edits for Kerjan, Jira Cloud, and Linear. Requires a token with write access. GitHub, GitLab, and Jenkins stay read-only.",
         "type": "boolean",
         "default": false
       },

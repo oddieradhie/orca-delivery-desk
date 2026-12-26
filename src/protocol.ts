@@ -146,6 +146,7 @@ export interface DeliverySettings {
   allowPrivateHttp: boolean
   desktopNotifications: boolean
   fetchBuildLogs: boolean
+  allowTicketWrites: boolean
   kerjanEnabled: boolean
   kerjanUrl: string
   kerjanProject: string
@@ -176,6 +177,7 @@ export const DEFAULT_SETTINGS: DeliverySettings = {
   allowPrivateHttp: false,
   desktopNotifications: false,
   fetchBuildLogs: false,
+  allowTicketWrites: false,
   kerjanEnabled: false,
   kerjanUrl: '',
   kerjanProject: '',
@@ -492,6 +494,124 @@ export interface WorkViewResponse {
   truncationNotice?: string
 }
 
+export type WritableProviderId = 'kerjan' | 'jira' | 'linear'
+export const WRITABLE_PROVIDER_IDS: readonly WritableProviderId[] = ['kerjan', 'jira', 'linear']
+
+export interface TicketWriteStatusOption {
+  id: string
+  label: string
+  category?: 'todo' | 'in_progress' | 'review' | 'done' | 'other'
+  confirmFinal?: boolean
+  requiresExtraFields?: boolean
+  blockedReason?: string
+}
+
+export interface TicketAssigneeOption {
+  id: string
+  name: string
+}
+
+export interface TicketWriteSnapshot {
+  key: string
+  provider: WritableProviderId
+  title: string
+  description: string
+  descriptionEditable: boolean
+  descriptionBlockedReason?: string
+  state: string
+  estimate: number | string | null
+  estimateSupported: boolean
+  estimateLabel?: string
+  estimateFieldId?: string
+  assigneeId: string | null
+  assigneeName?: string
+  assigneeSupported: boolean
+  unassignAllowed: boolean
+  kind?: string
+  url?: string
+  updatedAt?: number
+}
+
+export interface TicketWriteMeta {
+  ok: boolean
+  binding?: string
+  code?: 'writes_disabled' | 'unsupported_provider' | 'invalid_input' | 'unconfigured' | 'binding_error' | 'not_found' | 'unauthorized' | 'forbidden' | 'rate_limited' | 'error'
+  message?: string
+  ticket?: TicketWriteSnapshot
+  canChangeStatus: boolean
+  statusBlockedReason?: string
+  statusOptions: TicketWriteStatusOption[]
+  canComment: boolean
+  canEdit: boolean
+  assignees: TicketAssigneeOption[]
+  mode: 'live' | 'demo'
+}
+
+export interface TicketStatusInput {
+  provider: WritableProviderId
+  ticketKey: string
+  binding: string
+  statusId: string
+  confirmFinal?: boolean
+}
+
+export interface TicketCommentInput {
+  provider: WritableProviderId
+  ticketKey: string
+  binding: string
+  body: string
+}
+
+export interface TicketEditFields {
+  title?: string
+  description?: string
+  estimate?: number | string | null
+  assigneeId?: string | null
+}
+
+export interface TicketEditConflict {
+  field: keyof TicketEditFields
+  label: string
+  expected: string
+  current: string
+  yours: string
+}
+
+export interface TicketEditInput {
+  provider: WritableProviderId
+  ticketKey: string
+  binding: string
+  expected: TicketEditFields
+  changes: TicketEditFields
+  forceOverwrite?: boolean
+}
+
+export interface TicketWriteResult {
+  ok: boolean
+  code?:
+    | 'writes_disabled'
+    | 'unsupported_provider'
+    | 'invalid_input'
+    | 'busy'
+    | 'binding_mismatch'
+    | 'unconfigured'
+    | 'unauthorized'
+    | 'forbidden'
+    | 'not_found'
+    | 'conflict'
+    | 'validation'
+    | 'rate_limited'
+    | 'unknown'
+    | 'partial'
+    | 'error'
+  message: string
+  ticket?: TicketWriteSnapshot
+  savedFields?: Array<keyof TicketEditFields>
+  failedFields?: Array<{ field: keyof TicketEditFields; message: string }>
+  conflicts?: TicketEditConflict[]
+  statusOptions?: TicketWriteStatusOption[]
+}
+
 declare module 'orca' {
   interface PluginRequests {
     'delivery.getState': { input?: undefined; output: AppSnapshot }
@@ -517,6 +637,10 @@ declare module 'orca' {
     'delivery.sendToOrca': { input: SendToOrcaInput; output: SendToOrcaResult }
     'delivery.removeLink': { input: { ticketKey: string; linkId: string }; output: AppSnapshot }
     'delivery.getWorkView': { input: WorkViewRequest; output: WorkViewResponse }
+    'delivery.getTicketWriteMeta': { input: { ticketKey: string; provider?: ProviderId }; output: TicketWriteMeta }
+    'delivery.updateTicketStatus': { input: TicketStatusInput; output: TicketWriteResult }
+    'delivery.addTicketComment': { input: TicketCommentInput; output: TicketWriteResult }
+    'delivery.editTicket': { input: TicketEditInput; output: TicketWriteResult }
   }
 
   interface PluginPanelEvents {

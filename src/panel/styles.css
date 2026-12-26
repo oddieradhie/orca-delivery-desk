@@ -419,6 +419,59 @@ html.light #app .work-banner.warn {
   flex: none;
 }
 .work-card:hover { background: var(--soft); }
+.work-card-wrap, .item-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.quick-status-btn {
+  align-self: flex-end;
+  padding: 2px 7px;
+  font-size: 11px;
+}
+.quick-status-menu {
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  background: var(--panel);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.quick-status-opt {
+  text-align: left;
+  padding: 5px 8px;
+  border-radius: 5px;
+  font-size: 12px;
+  color: var(--txt);
+}
+.quick-status-opt:hover { background: var(--soft); }
+.write-panel {
+  margin: 14px 0;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 12px;
+  background: var(--event-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.write-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.write-group textarea {
+  width: 100%;
+  resize: vertical;
+}
+.hint-box.ok {
+  border-color: var(--good);
+  color: var(--good);
+}
 .work-scroll {
   overflow-y: auto;
   flex: 1;

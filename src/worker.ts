@@ -59,6 +59,24 @@ import { fetchLinear, validateLinearConfig } from './providers/linear'
 import { fetchJenkins, validateJenkinsConfig } from './providers/jenkins'
 import { KerjanAssigneeCache, fetchKerjanMcp, validateKerjanConfig } from './providers/kerjan'
 import { WorkViewCache, createDemoWorkView, fetchLiveWorkView } from './core/workViews'
+import {
+  DemoTicketWriteStore,
+  addLiveTicketComment,
+  editLiveTicket,
+  getLiveTicketWriteMeta,
+  inferWritableProviderFromKey,
+  isWritableProvider,
+  updateLiveTicketStatus
+} from './core/ticketWrites'
+import { bucketTone, mapTicketBucket } from './core/ticketStatus'
+import type {
+  TicketCommentInput,
+  TicketEditInput,
+  TicketStatusInput,
+  TicketWriteMeta,
+  TicketWriteResult,
+  TicketWriteSnapshot
+} from './protocol'
 import type { WorkViewKind, WorkViewRequest, WorkViewResponse } from './protocol'
 
 const STATUS_BAR_ITEM_ID = 'delivery-desk-unread'
@@ -85,6 +103,7 @@ function coerceSettings(raw: Record<string, unknown> | null | undefined): Delive
     allowPrivateHttp: Boolean(s.allowPrivateHttp),
     desktopNotifications: Boolean(s.desktopNotifications),
     fetchBuildLogs: Boolean(s.fetchBuildLogs),
+    allowTicketWrites: Boolean(s.allowTicketWrites),
     kerjanEnabled: Boolean(s.kerjanEnabled),
     kerjanUrl: typeof s.kerjanUrl === 'string' ? s.kerjanUrl.trim() : DEFAULT_SETTINGS.kerjanUrl,
     kerjanProject: typeof s.kerjanProject === 'string' ? s.kerjanProject.trim() : DEFAULT_SETTINGS.kerjanProject,
@@ -178,6 +197,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   const githubCache = new GitHubRepoCache()
   const kerjanAssigneeCache = new KerjanAssigneeCache()
   const workViewCache = new WorkViewCache()
+  const demoWriteStore = new DemoTicketWriteStore()
+  const inFlightTicketWrites = new Set<string>()
   const KEYRING_READ_ERROR = 'The OS keyring could not be read. Retrying automatically.'
   const secretCache = Object.fromEntries(PROVIDER_IDS.map((p) => [p, null])) as Record<ProviderId, string | null>
   const secretGen = Object.fromEntries(PROVIDER_IDS.map((p) => [p, 0])) as Record<ProviderId, number>
@@ -1854,6 +1875,131 @@ export default function activate(orca: OrcaWorkerApi): void {
       bindingErrors,
       cache: workViewCache,
       kerjanAssigneeCache
+    })
+  })
+
+  const applyWrittenTicketToState = async (updated: TicketWriteSnapshot): Promise<void> => {
+    const mode = settings.demoMode ? 'demo' : 'live'
+    const state = currentModeState()
+    const bucket = mapTicketBucket({ provider: updated.provider, state: updated.state })
+    const idx = state.tickets.findIndex((t) => t.key === updated.key)
+    if (idx >= 0) {
+      const prev = state.tickets[idx]
+      state.tickets[idx] = {
+        ...prev,
+        title: updated.title,
+        state: updated.state,
+        statusBucket: bucket,
+        tone: bucketTone(bucket),
+        ...(updated.assigneeName ? { assignee: updated.assigneeName } : { assignee: undefined }),
+        updatedAt: updated.updatedAt ?? Date.now()
+      }
+      if (!updated.assigneeName) delete state.tickets[idx].assignee
+    }
+    workViewCache.clearProvider(updated.provider)
+    // Never raise unread marks or notifications from the user's own writes.
+    await persistModeState(mode)
+    await broadcastState()
+  }
+
+  const buildWriteCtx = () => {
+    const bindingErrors: Partial<Record<ProviderId, string>> = {}
+    for (const p of ['kerjan', 'jira'] as const) {
+      const err = getTokenBindingError(p, settings)
+      if (err) bindingErrors[p] = err
+    }
+    return {
+      settings,
+      secrets: secretCache,
+      bindingErrors,
+      kerjanAssigneeCache
+    }
+  }
+
+  handlePanel('delivery.getTicketWriteMeta', async (input): Promise<TicketWriteMeta> => {
+    await ensureReady()
+    if (!settings.allowTicketWrites) {
+      return { ok: false, code: 'writes_disabled', message: 'Ticket updates are turned off in Settings.', canChangeStatus: false, statusOptions: [], canComment: false, canEdit: false, assignees: [], mode: settings.demoMode ? 'demo' : 'live' }
+    }
+    const key = canonicalTicketKey(String(input?.ticketKey ?? ''))
+    const prov = input?.provider ?? inferWritableProviderFromKey(key)
+    if (!isWritableProvider(prov)) {
+      return { ok: false, code: 'unsupported_provider', message: 'Only Kerjan, Jira, and Linear tickets can be updated.', canChangeStatus: false, statusOptions: [], canComment: false, canEdit: false, assignees: [], mode: settings.demoMode ? 'demo' : 'live' }
+    }
+    if (settings.demoMode) {
+      const fallback = currentModeState().tickets.find((t) => t.key === key)
+      return demoWriteStore.getMeta(key, prov, fallback)
+    }
+    await retryUnreadSecrets([prov])
+    return getLiveTicketWriteMeta(buildWriteCtx(), key, prov)
+  })
+
+  const runTicketWrite = async (
+    ticketKeyRaw: unknown,
+    fn: () => Promise<TicketWriteResult>
+  ): Promise<TicketWriteResult> => {
+    await ensureReady()
+    if (!settings.allowTicketWrites) {
+      return { ok: false, code: 'writes_disabled', message: 'Ticket updates are turned off in Settings.' }
+    }
+    const lockKey = canonicalTicketKey(String(ticketKeyRaw ?? ''))
+    if (lockKey && inFlightTicketWrites.has(lockKey)) {
+      return { ok: false, code: 'busy', message: 'An update is already running for this ticket.' }
+    }
+    if (lockKey) inFlightTicketWrites.add(lockKey)
+    try {
+      const res = await fn()
+      if (res.ticket) {
+        await applyWrittenTicketToState(res.ticket)
+      }
+      return res
+    } finally {
+      if (lockKey) inFlightTicketWrites.delete(lockKey)
+    }
+  }
+
+  handlePanel('delivery.updateTicketStatus', async (input: TicketStatusInput): Promise<TicketWriteResult> => {
+    return runTicketWrite(input?.ticketKey, async () => {
+      if (!isWritableProvider(input?.provider)) {
+        return { ok: false, code: 'unsupported_provider', message: 'Only Kerjan, Jira, and Linear tickets can be updated.' }
+      }
+      if (settings.demoMode) {
+        const key = canonicalTicketKey(String(input.ticketKey ?? ''))
+        const fallback = currentModeState().tickets.find((t) => t.key === key)
+        return demoWriteStore.updateStatus(input, fallback)
+      }
+      await retryUnreadSecrets([input.provider])
+      return updateLiveTicketStatus(buildWriteCtx(), input)
+    })
+  })
+
+  handlePanel('delivery.addTicketComment', async (input: TicketCommentInput): Promise<TicketWriteResult> => {
+    return runTicketWrite(input?.ticketKey, async () => {
+      if (!isWritableProvider(input?.provider)) {
+        return { ok: false, code: 'unsupported_provider', message: 'Only Kerjan, Jira, and Linear tickets can be updated.' }
+      }
+      if (settings.demoMode) {
+        const key = canonicalTicketKey(String(input.ticketKey ?? ''))
+        const fallback = currentModeState().tickets.find((t) => t.key === key)
+        return demoWriteStore.addComment(input, fallback)
+      }
+      await retryUnreadSecrets([input.provider])
+      return addLiveTicketComment(buildWriteCtx(), input)
+    })
+  })
+
+  handlePanel('delivery.editTicket', async (input: TicketEditInput): Promise<TicketWriteResult> => {
+    return runTicketWrite(input?.ticketKey, async () => {
+      if (!isWritableProvider(input?.provider)) {
+        return { ok: false, code: 'unsupported_provider', message: 'Only Kerjan, Jira, and Linear tickets can be updated.' }
+      }
+      if (settings.demoMode) {
+        const key = canonicalTicketKey(String(input.ticketKey ?? ''))
+        const fallback = currentModeState().tickets.find((t) => t.key === key)
+        return demoWriteStore.editTicket(input, fallback)
+      }
+      await retryUnreadSecrets([input.provider])
+      return editLiveTicket(buildWriteCtx(), input)
     })
   })
 

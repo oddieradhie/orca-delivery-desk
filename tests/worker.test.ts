@@ -4651,4 +4651,257 @@ describe('worker integration', () => {
       globalThis.fetch = origFetch
     }
   })
+
+  test('Part D ticket writes: opt-in guard, Kerjan/Jira/Linear success/refusal/conflict/partial/timeout/double-submit/binding/demo, zero writes on polls', async () => {
+    const origFetch = globalThis.fetch
+    const calls: Array<{ url: string; method: string; body: string }> = []
+    let kerjanKind = 'task'
+    let kerjanStatus = 'todo'
+    let kerjanAssignee: number | null = 7
+    let kerjanTitle = 'Original title'
+    let kerjanEst: number | null = 2
+    let failKerjanEstimate = false
+    let timeoutNextWrite = false
+    let jiraDesc: unknown = { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Plain Jira body' }] }] }
+    let jiraStatusCode = 200
+    let linearEstType = 'notUsed'
+    let holdKerjanMove: (() => void) | null = null
+    let kerjanMoveCalls = 0
+    let moveStartedResolve: (() => void) | null = null
+
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const u = String(url)
+      const method = (init?.method ?? 'GET').toUpperCase()
+      const body = String(init?.body ?? '')
+      calls.push({ url: u, method, body })
+
+      if (u.startsWith('https://kerjan.example.invalid/mcp')) {
+        const req = JSON.parse(body) as { id?: number; method?: string; params?: { name?: string; arguments?: Record<string, unknown> } }
+        const rpc = (sc: unknown) => new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { structuredContent: sc } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        if (req.method === 'initialize') return rpc({ protocolVersion: '2025-03-26' })
+        if (req.method === 'tools/list') {
+          return rpc({
+            tools: [
+              { name: 'whoami', inputSchema: { type: 'object', properties: {} } },
+              { name: 'list_members', inputSchema: { type: 'object', properties: {} } },
+              { name: 'list_tickets', inputSchema: { type: 'object', properties: { assignee_id: { type: 'integer' } } } },
+              { name: 'get_ticket', inputSchema: { type: 'object', properties: { ticket_key: { type: 'string' } } } },
+              { name: 'move_task', inputSchema: { type: 'object', properties: { ticket_key: { type: 'string' }, status: { type: 'string' } } } },
+              { name: 'add_comment', inputSchema: { type: 'object', properties: { ticket_key: { type: 'string' }, body: { type: 'string' } } } },
+              { name: 'update_ticket', inputSchema: { type: 'object', properties: { ticket_key: { type: 'string' }, title: { type: 'string' }, description: { type: 'string' } } } },
+              { name: 'set_estimate', inputSchema: { type: 'object', properties: { ticket_key: { type: 'string' }, estimate: { type: 'number' } } } },
+              { name: 'set_assignee', inputSchema: { type: 'object', properties: { ticket_key: { type: 'string' }, assignee_id: { type: 'integer' } } } }
+            ]
+          })
+        }
+        const tn = req.params?.name
+        const args = req.params?.arguments ?? {}
+        if (tn === 'whoami') return rpc({ id: 7, name: 'Me' })
+        if (tn === 'list_members') return rpc({ members: [{ id: 7, name: 'Me' }, { id: 8, name: 'Peer' }] })
+        if (tn === 'list_tickets') return rpc({ tickets: [{ id: 1, key: 'KJ-1', kind: kerjanKind, title: kerjanTitle, status: kerjanStatus, assignee_id: kerjanAssignee, updated_at: '2026-12-26T00:00:00Z' }] })
+        if (tn === 'get_ticket') {
+          return rpc({ ticket: { id: 1, key: 'KJ-1', kind: kerjanKind, title: kerjanTitle, description: 'Kerjan body', status: kerjanStatus, assignee_id: kerjanAssignee, estimate: kerjanEst, updated_at: '2026-12-26T00:00:00Z' } })
+        }
+        if (tn === 'move_task') {
+          kerjanMoveCalls += 1
+          if (timeoutNextWrite) { timeoutNextWrite = false; throw new Error('Request aborted (timeout)') }
+          if (holdKerjanMove) {
+            if (moveStartedResolve) { moveStartedResolve(); moveStartedResolve = null }
+            await new Promise<void>((r) => { holdKerjanMove = r })
+          }
+          kerjanStatus = String(args.status)
+          return rpc({ ok: true })
+        }
+        if (tn === 'add_comment') return rpc({ ok: true })
+        if (tn === 'update_ticket') {
+          if (typeof args.title === 'string') kerjanTitle = args.title
+          return rpc({ ok: true })
+        }
+        if (tn === 'set_estimate') {
+          if (failKerjanEstimate) return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { isError: true, content: [{ type: 'text', text: 'estimate rejected' }] } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+          kerjanEst = typeof args.estimate === 'number' ? args.estimate : null
+          return rpc({ ok: true })
+        }
+        if (tn === 'set_assignee') {
+          kerjanAssignee = typeof args.assignee_id === 'number' ? args.assignee_id : null
+          return rpc({ ok: true })
+        }
+      }
+
+      if (u.startsWith('https://synth-team.atlassian.net/')) {
+        if (jiraStatusCode !== 200 && method !== 'GET') return new Response('nope', { status: jiraStatusCode })
+        if (u.endsWith('/editmeta')) {
+          return new Response(JSON.stringify({ fields: { summary: { name: 'Summary' }, description: { name: 'Description' }, assignee: { name: 'Assignee' }, customfield_10016: { name: 'Story Points', schema: { type: 'number' } } } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        if (u.includes('/transitions')) {
+          if (method === 'POST') return new Response('', { status: 204 })
+          return new Response(JSON.stringify({ transitions: [{ id: '21', name: 'In Progress', to: { name: 'In Progress', statusCategory: { key: 'indeterminate' } }, fields: {} }, { id: '31', name: 'Resolve', hasScreen: true, to: { name: 'Done', statusCategory: { key: 'done' } }, fields: { resolution: { required: true } } }] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        if (u.includes('/user/assignable/search')) return new Response(JSON.stringify([{ accountId: 'acc-1', displayName: 'Alex' }]), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        if (u.endsWith('/comment') && method === 'POST') return new Response(JSON.stringify({ id: 'c1' }), { status: 201, headers: { 'Content-Type': 'application/json' } })
+        if (u.includes('/rest/api/3/issue/SYN-1') && method === 'PUT') return new Response('', { status: 204 })
+        if (u.includes('/rest/api/3/issue/SYN-1') && method === 'GET') {
+          return new Response(JSON.stringify({ key: 'SYN-1', fields: { summary: 'Jira Title', description: jiraDesc, status: { name: 'To Do' }, assignee: { accountId: 'acc-1', displayName: 'Alex' }, customfield_10016: 5, updated: '2026-12-26T00:00:00Z' } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+      }
+
+      if (u.startsWith('https://api.linear.app/graphql')) {
+        const req = JSON.parse(body) as { query?: string; variables?: Record<string, unknown> }
+        if (req.query?.includes('DeliveryIssueForWrite')) {
+          return new Response(JSON.stringify({
+            data: {
+              issue: {
+                id: 'lin-id-1',
+                identifier: 'ENG-1',
+                title: 'Linear Title',
+                description: 'Lin body',
+                estimate: 3,
+                url: 'https://linear.app/org/issue/ENG-1',
+                updatedAt: '2026-12-26T00:00:00Z',
+                state: { id: 's1', name: 'Todo', type: 'unstarted' },
+                assignee: { id: 'u1', name: 'Alex' },
+                team: {
+                  id: 't1', key: 'ENG', name: 'Eng', issueEstimationType: linearEstType,
+                  states: { nodes: [{ id: 's1', name: 'Todo', type: 'unstarted', position: 0 }, { id: 's2', name: 'In Progress', type: 'started', position: 1 }, { id: 's3', name: 'Canceled', type: 'canceled', position: 2 }] },
+                  members: { nodes: [{ id: 'u1', name: 'Alex', active: true }] }
+                }
+              }
+            }
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        return new Response(JSON.stringify({ data: { issueUpdate: { success: true, issue: { id: 'lin-id-1' } }, commentCreate: { success: true, comment: { id: 'cm-1' } } } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }) as typeof fetch
+
+    const h = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: {
+        ...DEFAULT_SETTINGS,
+        allowTicketWrites: false,
+        kerjanEnabled: true,
+        kerjanUrl: 'https://kerjan.example.invalid/mcp',
+        jiraEnabled: true,
+        jiraUrl: 'https://synth-team.atlassian.net',
+        jiraEmail: 'user@example.invalid',
+        jiraProjects: 'SYN',
+        linearEnabled: true,
+        linearTeams: 'ENG'
+      },
+      secrets: { 'kerjan.token': 'kj-tok', 'jira.token': 'jira-tok', 'linear.token': 'lin-tok' }
+    })
+    try {
+      // Setting OFF refuses every write request with zero fetch calls.
+      const offMeta = await h.request<import('../src/protocol').TicketWriteMeta>('delivery.getTicketWriteMeta', { ticketKey: 'KJ-1', provider: 'kerjan' })
+      assert.equal(offMeta.code, 'writes_disabled')
+      const offStatus = await h.request<import('../src/protocol').TicketWriteResult>('delivery.updateTicketStatus', { provider: 'kerjan', ticketKey: 'KJ-1', binding: 'x', statusId: 'in_progress' })
+      assert.equal(offStatus.code, 'writes_disabled')
+      assert.equal(calls.length, 0)
+
+      // Poll never invokes any write tool or HTTP write method.
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      assert.ok(calls.every((c) => !/move_task|add_comment|update_ticket|set_estimate|set_assignee/.test(c.body)))
+
+      // Enable ticket writes.
+      await h.request('delivery.updateSettings', { allowTicketWrites: true })
+
+      // Unsupported provider refused.
+      assert.equal((await h.request<import('../src/protocol').TicketWriteResult>('delivery.addTicketComment', { provider: 'github' as 'kerjan', ticketKey: 'GH:a/b#1', binding: 'x', body: 'hi' })).code, 'unsupported_provider')
+
+      // Kerjan story cannot change status.
+      kerjanKind = 'story'
+      const storyMeta = await h.request<import('../src/protocol').TicketWriteMeta>('delivery.getTicketWriteMeta', { ticketKey: 'KJ-1', provider: 'kerjan' })
+      assert.equal(storyMeta.canChangeStatus, false)
+      kerjanKind = 'task'
+
+      // Kerjan binding mismatch refused.
+      const kjMeta = await h.request<import('../src/protocol').TicketWriteMeta>('delivery.getTicketWriteMeta', { ticketKey: 'KJ-1', provider: 'kerjan' })
+      assert.equal(kjMeta.ok, true)
+      assert.equal((await h.request<import('../src/protocol').TicketWriteResult>('delivery.updateTicketStatus', { provider: 'kerjan', ticketKey: 'KJ-1', binding: 'stale-binding', statusId: 'in_progress' })).code, 'binding_mismatch')
+
+      // Double submit sends move_task ONCE and returns busy for the second call.
+      let started!: () => void
+      const startedP = new Promise<void>((r) => { started = r; moveStartedResolve = started })
+      holdKerjanMove = () => {}
+      const p1 = h.request<import('../src/protocol').TicketWriteResult>('delivery.updateTicketStatus', { provider: 'kerjan', ticketKey: 'KJ-1', binding: kjMeta.binding!, statusId: 'in_progress' })
+      await startedP
+      const p2 = await h.request<import('../src/protocol').TicketWriteResult>('delivery.updateTicketStatus', { provider: 'kerjan', ticketKey: 'KJ-1', binding: kjMeta.binding!, statusId: 'in_progress' })
+      assert.equal(p2.code, 'busy')
+      if (holdKerjanMove) (holdKerjanMove as () => void)()
+      holdKerjanMove = null
+      const r1 = await p1
+      assert.equal(r1.ok, true)
+      assert.equal(kerjanMoveCalls, 1)
+
+      // Kerjan Done requires confirmFinal.
+      const doneNoConfirm = await h.request<import('../src/protocol').TicketWriteResult>('delivery.updateTicketStatus', { provider: 'kerjan', ticketKey: 'KJ-1', binding: kjMeta.binding!, statusId: 'done' })
+      assert.equal(doneNoConfirm.code, 'validation')
+
+      // Kerjan partial failure (title saves, estimate fails).
+      failKerjanEstimate = true
+      const partialRes = await h.request<import('../src/protocol').TicketWriteResult>('delivery.editTicket', {
+        provider: 'kerjan',
+        ticketKey: 'KJ-1',
+        binding: kjMeta.binding!,
+        expected: { title: 'Original title', estimate: 2 },
+        changes: { title: 'Updated title', estimate: 8 }
+      })
+      assert.equal(partialRes.code, 'partial')
+      assert.deepEqual(partialRes.savedFields, ['title'])
+      assert.equal(partialRes.failedFields?.[0].field, 'estimate')
+      failKerjanEstimate = false
+
+      // Kerjan conflict detection prevents overwriting someone else's title.
+      const conflictRes = await h.request<import('../src/protocol').TicketWriteResult>('delivery.editTicket', {
+        provider: 'kerjan',
+        ticketKey: 'KJ-1',
+        binding: kjMeta.binding!,
+        expected: { title: 'Stale title' },
+        changes: { title: 'My new title' }
+      })
+      assert.equal(conflictRes.code, 'conflict')
+      assert.equal(conflictRes.conflicts?.[0].current, 'Updated title')
+
+      // Timeout returns unknown status with exact message and never retries.
+      timeoutNextWrite = true
+      const prevMoves = kerjanMoveCalls
+      const unknownRes = await h.request<import('../src/protocol').TicketWriteResult>('delivery.updateTicketStatus', { provider: 'kerjan', ticketKey: 'KJ-1', binding: kjMeta.binding!, statusId: 'todo' })
+      assert.equal(unknownRes.code, 'unknown')
+      assert.match(unknownRes.message, /The result is unknown, check the ticket/)
+      assert.equal(kerjanMoveCalls, prevMoves + 1)
+
+      // Own writes produce zero unread or notifications.
+      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 0)
+
+      // Jira: rich ADF blocks description editing; transition with screen is flagged; 403 mentions write access.
+      jiraDesc = { type: 'doc', version: 1, content: [{ type: 'table', content: [] }] }
+      const jiraMeta = await h.request<import('../src/protocol').TicketWriteMeta>('delivery.getTicketWriteMeta', { ticketKey: 'JIRA:SYN-1', provider: 'jira' })
+      assert.equal(jiraMeta.ticket?.descriptionEditable, false)
+      assert.equal(jiraMeta.statusOptions.find((o) => o.id === '31')?.requiresExtraFields, true)
+      assert.equal((await h.request<import('../src/protocol').TicketWriteResult>('delivery.updateTicketStatus', { provider: 'jira', ticketKey: 'JIRA:SYN-1', binding: jiraMeta.binding!, statusId: '31' })).code, 'validation')
+      jiraStatusCode = 403
+      const jira403 = await h.request<import('../src/protocol').TicketWriteResult>('delivery.addTicketComment', { provider: 'jira', ticketKey: 'JIRA:SYN-1', binding: jiraMeta.binding!, body: 'Hello' })
+      assert.equal(jira403.code, 'forbidden')
+      assert.match(jira403.message, /write access/i)
+      jiraStatusCode = 200
+      assert.equal((await h.request<import('../src/protocol').TicketWriteResult>('delivery.addTicketComment', { provider: 'jira', ticketKey: 'JIRA:SYN-1', binding: jiraMeta.binding!, body: 'Hello ADF' })).ok, true)
+
+      // Linear: hides canceled states and hides estimate when notUsed.
+      const linMeta = await h.request<import('../src/protocol').TicketWriteMeta>('delivery.getTicketWriteMeta', { ticketKey: 'LINEAR:ENG-1', provider: 'linear' })
+      assert.equal(linMeta.ticket?.estimateSupported, false)
+      assert.equal(linMeta.statusOptions.some((o) => o.label === 'Canceled'), false)
+      assert.equal((await h.request<import('../src/protocol').TicketWriteResult>('delivery.updateTicketStatus', { provider: 'linear', ticketKey: 'LINEAR:ENG-1', binding: linMeta.binding!, statusId: 's2' })).ok, true)
+
+      // Demo mode never hits network.
+      await h.request('delivery.updateSettings', { demoMode: true })
+      const callsBeforeDemo = calls.length
+      const demoMeta = await h.request<import('../src/protocol').TicketWriteMeta>('delivery.getTicketWriteMeta', { ticketKey: 'DEMO-101', provider: 'kerjan' })
+      assert.equal(demoMeta.mode, 'demo')
+      assert.equal((await h.request<import('../src/protocol').TicketWriteResult>('delivery.addTicketComment', { provider: 'kerjan', ticketKey: 'DEMO-101', binding: demoMeta.binding!, body: 'Demo comment' })).ok, true)
+      assert.equal(calls.length, callsBeforeDemo)
+    } finally {
+      await h.deactivate()
+      globalThis.fetch = origFetch
+    }
+  })
 })

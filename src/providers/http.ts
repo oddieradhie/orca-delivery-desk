@@ -13,7 +13,7 @@ export class ProviderHttpError extends Error {
 }
 
 export interface SafeFetchOptions {
-  method?: 'GET' | 'POST'
+  method?: 'GET' | 'POST' | 'PUT'
   headers?: Record<string, string>
   body?: string
   timeoutMs?: number

@@ -3242,4 +3242,104 @@ window.orca.shell.openExternal = async function (url) {
       await page.close()
     }
   })
+
+  test('Part D UI: hides write controls when off; shows controls when on, confirms Kerjan Done, keeps drafts across tabs, handles conflicts, fits 340/1000 px dark & light', async () => {
+    const snapOff = makeSnapshot()
+    const pOff = await openPage(snapOff)
+    try {
+      await waitFor(pOff, 'Boolean(document.querySelector("#items .item"))')
+      assert.equal(await pOff.evaluate<number>('document.querySelectorAll(".quick-status-btn").length'), 0)
+      await click(pOff, '#items .item')
+      await waitFor(pOff, 'Boolean(document.querySelector(".detail h2"))')
+      assert.equal(await pOff.evaluate<boolean>('Boolean(document.querySelector(".write-panel"))'), false)
+    } finally {
+      await pOff.close()
+    }
+
+    const snapOn = makeSnapshot({
+      settings: { ...makeSnapshot().settings, allowTicketWrites: true },
+      tickets: [
+        { key: 'DEMO-1', title: 'Task one', state: 'in_progress', provider: 'kerjan', statusBucket: 'in_progress', tone: 'blue', repo: '', follow: false, assignee: 'Alex', correlation: { status: 'cocok', reason: 'r' }, updatedAt: Date.now() }
+      ]
+    })
+    const scenario = `
+      let firstEdit = true;
+      window.__handlers['delivery.getTicketWriteMeta'] = async () => ({
+        ok: true,
+        binding: 'b1',
+        ticket: { key: 'DEMO-1', provider: 'kerjan', title: 'Task one', description: 'Body', descriptionEditable: true, state: 'in_progress', estimate: 4, estimateSupported: true, estimateLabel: 'Estimate (hours)', assigneeId: '7', assigneeName: 'Alex', assigneeSupported: true, unassignAllowed: false, kind: 'task' },
+        canChangeStatus: true,
+        statusOptions: [{ id: 'todo', label: 'To do', category: 'todo' }, { id: 'done', label: 'Done', category: 'done', confirmFinal: true }],
+        canComment: true,
+        canEdit: true,
+        assignees: [{ id: '7', name: 'Alex' }],
+        mode: 'demo'
+      });
+      window.__handlers['delivery.updateTicketStatus'] = async (input) => ({
+        ok: true,
+        message: 'Status updated to ' + input.statusId + '.',
+        ticket: { key: 'DEMO-1', provider: 'kerjan', title: 'Task one', description: 'Body', descriptionEditable: true, state: input.statusId, estimate: 4, estimateSupported: true, estimateLabel: 'Estimate (hours)', assigneeId: '7', assigneeName: 'Alex', assigneeSupported: true, unassignAllowed: false, kind: 'task' },
+        statusOptions: []
+      });
+      window.__handlers['delivery.editTicket'] = async (input) => {
+        if (firstEdit) {
+          firstEdit = false;
+          return {
+            ok: false,
+            code: 'conflict',
+            message: 'Someone else changed one or more fields.',
+            conflicts: [{ field: 'title', label: 'Title', expected: 'Task one', current: 'Server title', yours: input.changes.title }],
+            ticket: { key: 'DEMO-1', provider: 'kerjan', title: 'Server title', description: 'Body', descriptionEditable: true, state: 'in_progress', estimate: 4, estimateSupported: true, estimateLabel: 'Estimate (hours)', assigneeId: '7', assigneeName: 'Alex', assigneeSupported: true, unassignAllowed: false, kind: 'task' }
+          };
+        }
+        return {
+          ok: true,
+          message: 'Saved Title.',
+          savedFields: ['title'],
+          ticket: { key: 'DEMO-1', provider: 'kerjan', title: input.changes.title, description: 'Body', descriptionEditable: true, state: 'in_progress', estimate: 4, estimateSupported: true, estimateLabel: 'Estimate (hours)', assigneeId: '7', assigneeName: 'Alex', assigneeSupported: true, unassignAllowed: false, kind: 'task' }
+        };
+      };
+    `
+    const page = await openPage(snapOn, scenario)
+    try {
+      await waitFor(page, 'document.querySelectorAll(".quick-status-btn").length === 1')
+      // Click ticket -> Ticket updates panel loads.
+      await click(page, '[data-action="choose-ticket"][data-key="DEMO-1"]')
+      await waitFor(page, 'Boolean(document.querySelector("#writeStatusSel"))')
+
+      // Selecting Kerjan Done asks for confirmation before sending.
+      await page.evaluate(`const s = document.querySelector("#writeStatusSel"); s.value = "done"; s.dispatchEvent(new Event("change", { bubbles: true }));`)
+      await click(page, '[data-action="submit-write-status"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="confirm-status-done"]\'))')
+      await click(page, '[data-action="cancel-status-done"]')
+
+      // Type a comment draft, switch tab away and back, confirm draft survives.
+      await page.evaluate(`const ta = document.querySelector('[data-write-field="comment"]'); ta.value = "Keep this draft"; ta.dispatchEvent(new Event("input", { bubbles: true }));`)
+      await click(page, '#tab-activity')
+      await click(page, '#tab-inbox')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-write-field="comment"]\'))')
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-write-field="comment"]\').value'), 'Keep this draft')
+
+      // Edit conflict shows both values and resolves with Save my values.
+      await page.evaluate(`const ti = document.querySelector('[data-write-field="title"]'); ti.value = "My title"; ti.dispatchEvent(new Event("input", { bubbles: true }));`)
+      await click(page, '[data-action="submit-write-edit"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-write-conflict="true"]\'))')
+      const cText = await page.evaluate<string>('document.querySelector(\'[data-write-conflict="true"]\').innerText')
+      assert.match(cText, /Server title/)
+      assert.match(cText, /My title/)
+      await click(page, '[data-action="resolve-conflict-mine"]')
+      await waitFor(page, 'document.querySelector(\'[data-write-feedback="true"]\')?.innerText.includes("Saved Title.")')
+
+      // Responsive layout check at 340 and 1000 px, dark and light.
+      for (const theme of ['dark', 'light'] as const) {
+        await page.evaluate(`document.documentElement.classList.toggle('light', ${theme === 'light'});`)
+        for (const width of [340, 1000]) {
+          await page.cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false })
+          assert.equal(await page.evaluate<boolean>('document.getElementById("app").scrollWidth <= document.getElementById("app").clientWidth + 1'), true, `write panel overflow at ${width}px ${theme}`)
+        }
+      }
+    } finally {
+      await page.close()
+    }
+  })
 })
