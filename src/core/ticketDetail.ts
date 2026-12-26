@@ -306,7 +306,7 @@ async function fetchKerjanTicketDetail(ctx: LiveTicketDetailContext, ticketKey: 
     return result
   }
 
-  await sendRpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'delivery-desk', version: '0.3.2' } })
+  await sendRpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'delivery-desk', version: '0.3.3' } })
   const toolMap = new Map<string, { properties?: Record<string, unknown>; additionalProperties?: boolean }>()
   try {
     const toolsRaw = unwrap(await sendRpc('tools/list'), 'tools/list') as { tools?: Array<{ name?: string; inputSchema?: { properties?: Record<string, unknown>; additionalProperties?: boolean } }> }

@@ -70,12 +70,12 @@ describe('worker integration', () => {
     await second.deactivate()
   })
 
-  test('enforces version v0.3.2, live/demo isolation, and statusBar updates', async () => {
+  test('enforces version v0.3.3, live/demo isolation, and statusBar updates', async () => {
     const worker = await mountTestWorker(workerModule, { secretProtection: 'os-keyring' })
 
     const liveSnap = await worker.request<AppSnapshot>('delivery.getState')
-    assert.equal(liveSnap.version, '0.3.2')
-    assert.equal(liveSnap.versionLabel, 'v0.3.2')
+    assert.equal(liveSnap.version, '0.3.3')
+    assert.equal(liveSnap.versionLabel, 'v0.3.3')
     assert.equal(liveSnap.mode, 'live')
     assert.equal(liveSnap.events.length, 0)
 
@@ -149,7 +149,7 @@ describe('worker integration', () => {
     assert.ok(toggleOut.includes('paused'))
 
     const statusOut = await worker.command<string>('delivery-desk.status')
-    assert.ok(statusOut.includes('v0.3.2'))
+    assert.ok(statusOut.includes('v0.3.3'))
 
     assert.deepEqual(worker.refusals, [])
     await worker.deactivate()
@@ -6737,7 +6737,7 @@ describe('worker integration', () => {
         seenAuth = h.get('authorization')
         seenUa = h.get('user-agent')
         if (mode === 'fail') return new Response('rate limit', { status: 429 })
-        const tag = mode === 'newer' ? 'v0.3.3' : mode === 'same' ? 'v0.3.2' : 'v0.3.1'
+        const tag = mode === 'newer' ? 'v0.3.4' : mode === 'same' ? 'v0.3.3' : 'v0.3.2'
         return new Response(
           JSON.stringify({
             tag_name: tag,
@@ -6774,15 +6774,15 @@ describe('worker integration', () => {
       assert.equal(seenUa, 'delivery-desk')
       const snap = await h.request<AppSnapshot>('delivery.getState')
       assert.deepEqual(snap.updateAvailable, {
-        version: '0.3.3',
-        tag: 'v0.3.3',
-        url: 'https://github.com/oddieradhie/orca-delivery-desk/releases/tag/v0.3.3'
+        version: '0.3.4',
+        tag: 'v0.3.4',
+        url: 'https://github.com/oddieradhie/orca-delivery-desk/releases/tag/v0.3.4'
       })
       assert.equal(snap.unreadCount, 0)
       assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 0)
       const stored = h.data().storage['deliveryDesk.updateCheck.v1'] as Record<string, unknown>
       assert.deepEqual(Object.keys(stored).sort(), ['lastCheckAt', 'latestVersion'])
-      assert.equal(stored.latestVersion, '0.3.3')
+      assert.equal(stored.latestVersion, '0.3.4')
       assert.equal(typeof stored.lastCheckAt, 'number')
       assert.equal(JSON.stringify(stored).includes(ghToken), false)
 
@@ -6792,9 +6792,9 @@ describe('worker integration', () => {
       h = await mountTestWorker(workerModule, savedRecent)
       await new Promise((r) => setTimeout(r, 50))
       assert.equal(calls, 1)
-      assert.equal((await h.request<AppSnapshot>('delivery.getState')).updateAvailable?.tag, 'v0.3.3')
+      assert.equal((await h.request<AppSnapshot>('delivery.getState')).updateAvailable?.tag, 'v0.3.4')
 
-      // 3. Restart after 24 hours with HTTP 429 failure: silent, keeps last known v0.3.3, updates lastCheckAt.
+      // 3. Restart after 24 hours with HTTP 429 failure: silent, keeps last known v0.3.4, updates lastCheckAt.
       const savedStaleFail = JSON.parse(JSON.stringify(h.data()))
       const oldTs = Date.now() - 25 * 60 * 60 * 1000
       savedStaleFail.storage['deliveryDesk.updateCheck.v1'].lastCheckAt = oldTs
@@ -6804,11 +6804,11 @@ describe('worker integration', () => {
       await waitFor(() => calls === 2)
       await new Promise((r) => setTimeout(r, 25))
       const afterFail = await h.request<AppSnapshot>('delivery.getState')
-      assert.equal(afterFail.updateAvailable?.tag, 'v0.3.3')
+      assert.equal(afterFail.updateAvailable?.tag, 'v0.3.4')
       assert.equal(afterFail.providers.github.state, 'disabled')
       assert.ok((h.data().storage['deliveryDesk.updateCheck.v1'] as { lastCheckAt: number }).lastCheckAt > oldTs)
 
-      // 4. Restart after 24 hours returning same version (v0.3.2): mark clears.
+      // 4. Restart after 24 hours returning same version (v0.3.3): mark clears.
       const savedStaleSame = JSON.parse(JSON.stringify(h.data()))
       savedStaleSame.storage['deliveryDesk.updateCheck.v1'].lastCheckAt = oldTs
       mode = 'same'
@@ -6818,7 +6818,7 @@ describe('worker integration', () => {
       await new Promise((r) => setTimeout(r, 25))
       assert.equal((await h.request<AppSnapshot>('delivery.getState')).updateAvailable, undefined)
 
-      // 5. Restart after 24 hours returning older version (v0.3.1): mark stays absent.
+      // 5. Restart after 24 hours returning older version (v0.3.2): mark stays absent.
       const savedStaleOld = JSON.parse(JSON.stringify(h.data()))
       savedStaleOld.storage['deliveryDesk.updateCheck.v1'].lastCheckAt = oldTs
       mode = 'older'

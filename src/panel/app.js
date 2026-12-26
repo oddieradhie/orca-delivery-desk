@@ -220,6 +220,7 @@
       dataByKey: {},
       loadingByKey: {},
       errorByKey: {},
+      errorUpdatedAtByKey: {},
       reqSeqByKey: {},
       editOpenByKey: {},
       targetCommentEventId: null,
@@ -1142,12 +1143,15 @@
       const loaded = td.dataByKey[key];
       const isLoadingDetail = Boolean(td.loadingByKey[key]);
       const hasDetailErr = Boolean(td.errorByKey[key]);
+      const ticketUpdatedAt = typeof ticket.updatedAt === 'number' ? ticket.updatedAt : 0;
+      const failedAt = typeof td.errorUpdatedAtByKey[key] === 'number' ? td.errorUpdatedAtByKey[key] : null;
       const staleDetail = Boolean(
         loaded &&
         typeof ticket.updatedAt === 'number' &&
         ticket.updatedAt > (loaded.fetchedForUpdatedAt || 0)
       );
-      if ((!loaded && !isLoadingDetail && !hasDetailErr) || (staleDetail && !isLoadingDetail)) {
+      const retryBlockedByError = Boolean(hasDetailErr && (failedAt === null || ticketUpdatedAt <= failedAt));
+      if ((!loaded && !isLoadingDetail && !hasDetailErr) || (staleDetail && !isLoadingDetail && !retryBlockedByError)) {
         void loadTicketDetail(key, prov, (staleDetail || forceDetail) ? { force: true } : undefined);
       }
     }
@@ -1178,6 +1182,9 @@
     for (const k of Object.keys(td.errorByKey)) {
       if (trackerOfKey(k) === provider) delete td.errorByKey[k];
     }
+    for (const k of Object.keys(td.errorUpdatedAtByKey)) {
+      if (trackerOfKey(k) === provider) delete td.errorUpdatedAtByKey[k];
+    }
     for (const k of Object.keys(tw.metaByKey)) {
       if (trackerOfKey(k) === provider) delete tw.metaByKey[k];
     }
@@ -1207,6 +1214,7 @@
     const baseUpdatedAt = (tObj && typeof tObj.updatedAt === 'number') ? tObj.updatedAt : 0;
     td.loadingByKey[key] = true;
     delete td.errorByKey[key];
+    delete td.errorUpdatedAtByKey[key];
     if (state.detailOpen && state.selectedTicketKey === key) {
       if (isFieldFocusedInDetail()) updateDetailContentSlotIfTyping(key);
       else rerenderDetailPreservingTyping(key);
@@ -1220,12 +1228,15 @@
           fetchedForUpdatedAt: Math.max(baseUpdatedAt, (typeof res.updatedAt === 'number' ? res.updatedAt : 0))
         };
         delete td.errorByKey[key];
+        delete td.errorUpdatedAtByKey[key];
       } else {
         td.errorByKey[key] = (res && res.message) || 'Could not load full ticket details.';
+        td.errorUpdatedAtByKey[key] = baseUpdatedAt;
       }
     } catch (err) {
       if (td.epoch !== epoch || (td.epochByProvider[provider] || 0) !== provEpoch || td.reqSeqByKey[key] !== seq) return;
       td.errorByKey[key] = safeErrText(err);
+      td.errorUpdatedAtByKey[key] = baseUpdatedAt;
     } finally {
       if (td.epoch === epoch && (td.epochByProvider[provider] || 0) === provEpoch && td.reqSeqByKey[key] === seq) {
         td.loadingByKey[key] = false;
@@ -1535,7 +1546,15 @@
         '</div>'
       : '';
 
+    const reloadErrHtml = data && err
+      ? '<div class="hint-box warn detail-reload-error" role="alert" data-detail-reload-error="true">' +
+        '<span>Could not refresh this ticket; details below may be out of date (' + esc(err) + ').</span> ' +
+        '<button type="button" class="textbtn" data-action="retry-ticket-detail" data-key="' + esc(key) + '" data-provider="' + esc(provider) + '">Retry</button>' +
+        '</div>'
+      : '';
+
     return (
+      reloadErrHtml +
       '<div class="detail-section" data-detail-description="true">' +
       '<div class="spread"><b class="section">Description</b>' + (loading ? '<span class="tiny">Refreshing…</span>' : '') + '</div>' +
       (descText.trim()
@@ -1754,7 +1773,7 @@
     if (state.loading && !state.snapshot) {
       base.innerHTML =
         '<div class="empty" style="padding-top:90px">' + icon('refresh', 26) +
-        '<p style="margin-top:12px">Loading Delivery Desk v0.3.2…</p></div>';
+        '<p style="margin-top:12px">Loading Delivery Desk v0.3.3…</p></div>';
       return;
     }
     if (state.loadError && !state.snapshot) {
@@ -4602,6 +4621,7 @@
       state.ticketDetail.dataByKey = {};
       state.ticketDetail.loadingByKey = {};
       state.ticketDetail.errorByKey = {};
+      state.ticketDetail.errorUpdatedAtByKey = {};
       state.ticketWrite.epoch += 1;
       state.ticketWrite.metaByKey = {};
       state.ticketWrite.loadingByKey = {};

@@ -3,6 +3,15 @@
 All notable changes to **Delivery Desk** are recorded in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.3.3] - 2026-12-26
+
+### Fixed
+- **Failed ticket detail reload stays visible without retry loops**: when an open ticket receives a newer `updatedAt` (or is reloaded after sending a comment) and the reload fails, the previously loaded description and comments stay on screen with a single warning line above them stating the ticket could not be refreshed and may be out of date, the reason, and a **Retry** button. No automatic retry happens for the same `updatedAt`; a still newer `updatedAt`, **Retry**, a token or source change, or reopening the ticket tries again. Drafts, focus, caret, and scroll position stay intact when the line appears or disappears. When a comment was sent and the reload failed, the confirmation stays visible and the comment box stays empty.
+- **Unloaded comment controls show Retry**: when comment controls are missing and not loading, the panel now displays `"Comment controls are not loaded."` with a **Retry** button instead of leaving **Send comment** silently disabled.
+
+### Changed
+- Bumped version to **0.3.3** across `orca-plugin.json`, `package.json`, `src/protocol.ts`, `src/core/ticketDetail.ts`, `src/core/ticketWrites.ts`, `src/core/workViews.ts`, `src/panel/index.html`, `src/panel/app.js`, `README.md`, and tests. No new manifest capabilities requested; grants are unchanged from v0.3.2.
+
 ## [0.3.2] - 2026-12-26
 
 ### Changed

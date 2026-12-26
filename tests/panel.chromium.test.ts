@@ -131,8 +131,8 @@ function makeSnapshot(overrides: Partial<AppSnapshot> = {}): AppSnapshot {
     updatedAt: now
   }
   return {
-    version: '0.3.2',
-    versionLabel: 'v0.3.2',
+    version: '0.3.3',
+    versionLabel: 'v0.3.3',
     brand: 'Delivery Desk',
     mode: 'live',
     revision: 1,
@@ -4011,8 +4011,8 @@ window.orca.shell.openExternal = async function (url) {
       mode: 'live',
       settings: { ...makeSnapshot().settings, demoMode: false, checkForUpdates: true },
       updateAvailable: {
-        version: '0.3.2',
-        tag: 'v0.3.2',
+        version: '0.3.4',
+        tag: 'v0.3.4',
         url: 'https://evil.example.invalid/should-not-be-used'
       }
     })
@@ -4082,7 +4082,7 @@ window.orca.shell.openExternal = async function (url) {
         };
       })()`)
       assert.equal(headerState.hasDot, true)
-      assert.equal(headerState.aria, 'Settings (update available: v0.3.2)')
+      assert.equal(headerState.aria, 'Settings (update available: v0.3.4)')
       assert.equal(headerState.overflow, false)
 
       await evalInFrame('document.querySelector(\'[data-action="open-settings"]\').click()')
@@ -4112,9 +4112,9 @@ window.orca.shell.openExternal = async function (url) {
             hasCheckbox: Boolean(document.querySelector('input[data-setting="checkForUpdates"]'))
           };
         })()`)
-        assert.equal(check.mark, 'Update available: v0.3.2')
+        assert.equal(check.mark, 'Update available: v0.3.4')
         assert.ok(check.notice.includes('Orca installs updates from its catalog. To update now: Orca Settings > Plugins > Delivery Desk > Check for update. A new version can take a while to appear there.'))
-        assert.equal(check.linkUrl, 'https://github.com/oddieradhie/orca-delivery-desk/releases/tag/v0.3.2')
+        assert.equal(check.linkUrl, 'https://github.com/oddieradhie/orca-delivery-desk/releases/tag/v0.3.4')
         assert.equal(check.overflow, false, `horizontal overflow at ${width}px`)
         assert.equal(check.drawerOverflow, false, `drawer overflow at ${width}px`)
         assert.equal(check.hasCheckbox, true)
@@ -4124,7 +4124,7 @@ window.orca.shell.openExternal = async function (url) {
       await evalInFrame('document.querySelector(\'[data-update-notice="true"] [data-action="open-external"]\').click()')
       await waitFrame('window.__openedUrls.length === 1')
       const opened = await evalInFrame<string[]>('window.__openedUrls')
-      assert.deepEqual(opened, ['https://github.com/oddieradhie/orca-delivery-desk/releases/tag/v0.3.2'])
+      assert.deepEqual(opened, ['https://github.com/oddieradhie/orca-delivery-desk/releases/tag/v0.3.4'])
     } finally {
       cdp.close()
       await fetch(`http://127.0.0.1:${debugPort}/json/close/${info.id}`).catch(() => undefined)
@@ -4830,6 +4830,263 @@ window.orca.shell.openExternal = async function (url) {
       } finally {
         await f.close()
       }
+    }
+  })
+
+  test('failed ticket detail reload in sandboxed iframe: shows stale warning with Retry above old content, no loop for same updatedAt, retries on newer updatedAt and Retry, keeps draft/focus/caret/scroll, and keeps comment-sent confirmation', async () => {
+    const htmlRaw = readFileSync(resolve(ROOT, 'src/panel/index.html'), 'utf8')
+    const cssRaw = readFileSync(resolve(ROOT, 'src/panel/styles.css'), 'utf8')
+    const jsRaw = readFileSync(resolve(ROOT, 'src/panel/app.js'), 'utf8')
+    const bridgeJs = `
+      window.addEventListener('message', function (ev) {
+        if (!ev.data || ev.data.type !== 'dd-test-eval') return;
+        let ok = true, result = null, error = null;
+        try { result = (0, eval)(ev.data.code); } catch (e) { ok = false; error = String(e); }
+        parent.postMessage({ type: 'dd-test-res', id: ev.data.id, ok, result, error }, '*');
+      });
+    `
+    const t0 = Date.now() - 10_000
+    const snap = makeSnapshot({
+      mode: 'live',
+      settings: {
+        ...makeSnapshot().settings,
+        demoMode: false,
+        allowTicketWrites: true,
+        kerjanEnabled: true,
+        kerjanUrl: 'https://kj-reload.example.invalid/mcp'
+      },
+      secretStatus: {
+        protection: 'os-keyring',
+        configured: { kerjan: true, gitlab: false, jenkins: false, jira: false, linear: false, github: false }
+      },
+      tickets: [
+        { key: 'TK-1', title: 'Kerjan One', state: 'In progress', provider: 'kerjan', statusBucket: 'in_progress', tone: 'blue', repo: 'svc', follow: false, assignee: 'Alex', correlation: { status: 'cocok', reason: 'r' }, updatedAt: t0 }
+      ]
+    })
+    const scenarioJs = `
+      window.__detailCalls = 0;
+      window.__detailMode = 'v1';
+      window.__sentComments = [];
+      window.__handlers['delivery.getState'] = async function () {
+        return JSON.parse(JSON.stringify(window.__snapshot));
+      };
+      window.__handlers['delivery.getTicketDetail'] = async function (input) {
+        window.__detailCalls += 1;
+        if (window.__detailMode === 'fail') {
+          return { ok: false, mode: 'live', code: 'error', message: 'Upstream HTTP 503' };
+        }
+        const label = window.__detailMode === 'v2' ? 'REFRESHED_DESC_V2' : 'INITIAL_DESC_V1';
+        const cBody = window.__detailMode === 'v2' ? 'Refreshed comment v2' : 'Initial comment v1';
+        const longLines = '\\n' + Array.from({ length: 18 }, (_, i) => 'Detail line ' + (i + 1)).join('\\n');
+        return {
+          ok: true, mode: 'live', ticketKey: input.ticketKey, provider: 'kerjan',
+          description: label + longLines,
+          comments: [{ id: 'c1', author: 'Sarah Chen', createdAt: ${t0}, body: cBody }],
+          totalComments: 1,
+          updatedAt: window.__snapshot.tickets[0].updatedAt
+        };
+      };
+      window.__handlers['delivery.getTicketWriteMeta'] = async function (input) {
+        return {
+          ok: true, binding: 'b-reload', mode: 'live',
+          canChangeStatus: false, statusOptions: [], canComment: true, canEdit: true, assignees: [],
+          ticket: { key: input.ticketKey, provider: 'kerjan', title: input.ticketKey, description: 'd', descriptionEditable: true, state: 'in_progress', estimate: null, estimateSupported: false, assigneeId: null, assigneeSupported: false, unassignAllowed: false, updatedAt: ${t0} }
+        };
+      };
+      window.__handlers['delivery.addTicketComment'] = async function (input) {
+        window.__sentComments.push(input);
+        return { ok: true, message: 'Comment added.' };
+      };
+    `
+    const safeScript = (s: string) => s.replace(/<\/script/gi, '<\\/script')
+    const srcdoc = htmlRaw
+      .replace(/<link[^>]*styles\.css[^>]*>/i, () => `<style>${cssRaw}</style>`)
+      .replace(/<script[^>]*app\.js[^>]*><\/script>/i, () =>
+        `<script>${safeScript(makeInjection(snap, scenarioJs))}</script>` +
+        `<script>${safeScript(bridgeJs)}</script>` +
+        `<script>${safeScript(jsRaw)}</script>`
+      )
+    const hostHtml = `<!doctype html><html><body style="margin:0"><iframe id="f" sandbox="allow-scripts" style="width:1000px;height:600px;border:0"></iframe><script>
+      const f = document.getElementById('f');
+      window.__results = {};
+      window.__seq = 0;
+      window.addEventListener('message', (ev) => {
+        if (ev.data && ev.data.type === 'dd-test-res') window.__results[ev.data.id] = ev.data;
+      });
+      window.__sendEval = (code) => {
+        const id = ++window.__seq;
+        f.contentWindow.postMessage({ type: 'dd-test-eval', id, code }, '*');
+        return id;
+      };
+      f.srcdoc = ${safeScript(JSON.stringify(srcdoc))};
+    </script></body></html>`
+    const res = await fetch(`http://127.0.0.1:${debugPort}/json/new?about:blank`, { method: 'PUT' })
+    const info = (await res.json()) as { id: string; webSocketDebuggerUrl: string }
+    const cdp = new CdpClient(info.webSocketDebuggerUrl)
+    await cdp.connect()
+    await cdp.send('Page.enable')
+    await cdp.send('Runtime.enable')
+    await cdp.send('Page.navigate', { url: 'about:blank' })
+    const ft = (await cdp.send('Page.getFrameTree')) as { frameTree: { frame: { id: string } } }
+    await cdp.send('Page.setDocumentContent', { frameId: ft.frameTree.frame.id, html: hostHtml })
+
+    const evalInFrame = async <T = unknown>(code: string): Promise<T> => {
+      const id = await cdp.evaluate<number>(`window.__sendEval(${JSON.stringify(code)})`)
+      const deadline = Date.now() + 4000
+      while (Date.now() < deadline) {
+        const r = await cdp.evaluate<{ ok: boolean; result: T; error: string | null } | null>(`window.__results[${id}] || null`)
+        if (r) {
+          if (!r.ok) throw new Error(r.error || 'frame eval failed')
+          return r.result
+        }
+        await sleep(20)
+      }
+      throw new Error('frame eval timeout: ' + code.slice(0, 80))
+    }
+    const waitFrame = async (expr: string) => {
+      const deadline = Date.now() + 4000
+      while (Date.now() < deadline) {
+        if (await evalInFrame<boolean>(`Boolean(${expr})`)) return
+        await sleep(25)
+      }
+      throw new Error('frame waitFor timeout: ' + expr)
+    }
+
+    try {
+      // 1. Open TK-1 with initial content and focus/draft/caret/scroll.
+      await waitFrame('document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\')')
+      await evalInFrame('document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\').click()')
+      await waitFrame('document.querySelector(".detail").textContent.includes("INITIAL_DESC_V1") && document.querySelector(\'[data-action="submit-write-comment"][data-key="TK-1"]\') && !document.querySelector(\'[data-action="submit-write-comment"][data-key="TK-1"]\').disabled')
+      assert.equal(await evalInFrame<number>('window.__detailCalls'), 1)
+
+      await cdp.evaluate(`document.getElementById('f').focus()`)
+      const scrollBeforeFail = await evalInFrame<number>(`(() => {
+        window.focus();
+        const ta = document.querySelector('[data-write-field="comment"][data-key="TK-1"]');
+        ta.focus();
+        ta.value = 'Keep my draft';
+        ta.setSelectionRange(6, 6);
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+        const db = document.querySelector('.detailbody');
+        return db.scrollTop;
+      })()`)
+
+      // 2. Newer updatedAt arrives while reload fails -> warning line above old text, 1 request over several broadcasts, draft/focus/caret/scroll kept.
+      const t1 = t0 + 5000
+      await evalInFrame(`(() => {
+        window.__detailMode = 'fail';
+        window.__snapshot = Object.assign({}, window.__snapshot, {
+          revision: 2,
+          tickets: [Object.assign({}, window.__snapshot.tickets[0], { updatedAt: ${t1} })]
+        });
+        window.__emitPlugin('delivery.state', JSON.parse(JSON.stringify(window.__snapshot)));
+      })()`)
+      await waitFrame('document.querySelector(\'[data-detail-reload-error="true"]\')')
+      const errCheck = await evalInFrame<{
+        bannerText: string
+        bannerBeforeDesc: boolean
+        hasOldDesc: boolean
+        hasOldComment: boolean
+        hasRetry: boolean
+        focused: boolean
+        val: string
+        pos: number
+        scrollTop: number
+      }>(`(() => {
+        const banner = document.querySelector('[data-detail-reload-error="true"]');
+        const desc = document.querySelector('[data-detail-description="true"]');
+        const ta = document.querySelector('[data-write-field="comment"][data-key="TK-1"]');
+        return {
+          bannerText: banner.textContent,
+          bannerBeforeDesc: Boolean(banner && desc && (banner.compareDocumentPosition(desc) & Node.DOCUMENT_POSITION_FOLLOWING)),
+          hasOldDesc: document.querySelector('.detail').textContent.includes('INITIAL_DESC_V1'),
+          hasOldComment: document.querySelector('.detail').textContent.includes('Initial comment v1'),
+          hasRetry: Boolean(banner.querySelector('[data-action="retry-ticket-detail"]')),
+          focused: document.activeElement === ta,
+          val: ta.value,
+          pos: ta.selectionStart,
+          scrollTop: document.querySelector('.detailbody').scrollTop
+        };
+      })()`)
+      assert.match(errCheck.bannerText, /could not refresh/i)
+      assert.match(errCheck.bannerText, /out of date/i)
+      assert.match(errCheck.bannerText, /Upstream HTTP 503/)
+      assert.equal(errCheck.bannerBeforeDesc, true)
+      assert.equal(errCheck.hasOldDesc, true)
+      assert.equal(errCheck.hasOldComment, true)
+      assert.equal(errCheck.hasRetry, true)
+      assert.equal(errCheck.focused, true)
+      assert.equal(errCheck.val, 'Keep my draft')
+      assert.equal(errCheck.pos, 6)
+      assert.equal(errCheck.scrollTop, scrollBeforeFail)
+      assert.equal(await evalInFrame<number>('window.__detailCalls'), 2)
+
+      // 3. Several broadcasts with the same updatedAt trigger NO extra request.
+      await evalInFrame(`(() => {
+        for (let i = 1; i <= 3; i++) {
+          window.__emitPlugin('delivery.state', Object.assign({}, JSON.parse(JSON.stringify(window.__snapshot)), { revision: 10 + i }));
+        }
+      })()`)
+      await sleep(80)
+      assert.equal(await evalInFrame<number>('window.__detailCalls'), 2)
+
+      // 4. A still newer updatedAt triggers ONE more attempt.
+      const t2 = t1 + 5000
+      await evalInFrame(`(() => {
+        window.__snapshot = Object.assign({}, window.__snapshot, {
+          revision: 20,
+          tickets: [Object.assign({}, window.__snapshot.tickets[0], { updatedAt: ${t2} })]
+        });
+        window.__emitPlugin('delivery.state', JSON.parse(JSON.stringify(window.__snapshot)));
+      })()`)
+      await waitFrame('window.__detailCalls === 3')
+      await sleep(60)
+      assert.equal(await evalInFrame<number>('window.__detailCalls'), 3)
+      assert.equal(await evalInFrame<boolean>('Boolean(document.querySelector(\'[data-detail-reload-error="true"]\'))'), true)
+
+      // 5. Retry succeeds, removes the line, updates content, keeps draft/focus/caret/scroll.
+      const scrollBeforeRetry = await evalInFrame<number>(`(() => {
+        const db = document.querySelector('.detailbody');
+        db.scrollTop = 40;
+        return db.scrollTop;
+      })()`)
+      await evalInFrame(`(() => {
+        window.__detailMode = 'v2';
+        document.querySelector('[data-detail-reload-error="true"] [data-action="retry-ticket-detail"]').click();
+      })()`)
+      await waitFrame('document.querySelector(".detail").textContent.includes("REFRESHED_DESC_V2")')
+      const afterRetry = await evalInFrame<{ hasErr: boolean; val: string; hasNewComment: boolean; scrollTop: number }>(`(() => ({
+        hasErr: Boolean(document.querySelector('[data-detail-reload-error="true"]')),
+        val: document.querySelector('[data-write-field="comment"][data-key="TK-1"]').value,
+        hasNewComment: document.querySelector('.detail').textContent.includes('Refreshed comment v2'),
+        scrollTop: document.querySelector('.detailbody').scrollTop
+      }))()`)
+      assert.equal(afterRetry.hasErr, false)
+      assert.equal(afterRetry.val, 'Keep my draft')
+      assert.equal(afterRetry.hasNewComment, true)
+      assert.equal(afterRetry.scrollTop, scrollBeforeRetry)
+
+      // 6. Comment sent, reload failed: confirmation says comment was sent, box empty, reload error line shown above old content.
+      await evalInFrame(`(() => {
+        window.__detailMode = 'fail';
+        document.querySelector('[data-action="submit-write-comment"][data-key="TK-1"]').click();
+      })()`)
+      await waitFrame('window.__sentComments.length === 1 && document.querySelector(\'[data-detail-reload-error="true"]\') && document.querySelector(\'[data-write-feedback="true"]\')')
+      const afterSend = await evalInFrame<{ fb: string; boxVal: string; hasOldDesc: boolean; errText: string }>(`(() => ({
+        fb: document.querySelector('[data-write-feedback="true"]').textContent,
+        boxVal: document.querySelector('[data-write-field="comment"][data-key="TK-1"]').value,
+        hasOldDesc: document.querySelector('.detail').textContent.includes('REFRESHED_DESC_V2'),
+        errText: document.querySelector('[data-detail-reload-error="true"]').textContent
+      }))()`)
+      assert.match(afterSend.fb, /Comment added/i)
+      assert.equal(afterSend.boxVal, '')
+      assert.equal(afterSend.hasOldDesc, true)
+      assert.match(afterSend.errText, /could not refresh/i)
+      assert.match(afterSend.errText, /Upstream HTTP 503/)
+      assert.doesNotMatch(afterSend.fb, /again|retry|resend/i)
+    } finally {
+      cdp.close()
+      await fetch(`http://127.0.0.1:${debugPort}/json/close/${info.id}`).catch(() => undefined)
     }
   })
 })

@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "delivery-desk",
   "name": "Delivery Desk",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Monitoring inbox, board, sprint, backlog, and activity views for Kerjan, Jira Cloud, Linear, GitHub, GitLab merge requests, and Jenkins builds. Read-only by default, with optional ticket updates for Kerjan, Jira, and Linear, and manual sending to Orca.",
   "author": {
     "name": "oddieradhie"
@@ -83,7 +83,7 @@
         "text": "0",
         "icon": "bell",
         "tone": "neutral",
-        "tooltip": "Delivery Desk v0.3.2: no unread activity",
+        "tooltip": "Delivery Desk v0.3.3: no unread activity",
         "command": "delivery-desk.refresh"
       }
     ],
