@@ -108,9 +108,9 @@ function formatTruncationMessage(
   const parts: string[] = []
   if (typeof total === 'number' && total > shown) {
     const missing = total - shown
-    parts.push(`Showing the oldest ${shown} of ${total} comments. The newest ${missing} ${missing === 1 ? 'comment is' : 'comments are'} not shown.`)
+    parts.push(`Showing ${shown} of ${total} comments. ${missing} ${missing === 1 ? 'is' : 'are'} not shown.`)
   } else if (total === undefined) {
-    parts.push(`Showing the oldest ${shown} comments. Newer comments are not shown because the safety limit was reached.`)
+    parts.push(`Showing ${shown} comments. More exist but are not shown.`)
   }
   if (descClipped) {
     parts.push('The description was shortened to fit the panel size limit.')
@@ -778,6 +778,30 @@ export async function fetchLiveTicketDetail(ctx: LiveTicketDetailContext): Promi
 
 // --- Synthetic Demo mode detail (never touches network) ---
 
+export function getDemoTicketDescription(ticketKey: string): string {
+  const key = canonicalTicketKey(ticketKey)
+  if (key === 'DEMO-101') {
+    return [
+      'Export the filtered transaction summary table to UTF-8 CSV directly from the reporting service.',
+      '',
+      'Requirements:',
+      '- Preserve active date range, status, and search filters when generating the file.',
+      '- Include columns: Transaction ID, Timestamp (user local UTC offset), Amount, Currency, Status, and Reference.',
+      '- Stream large exports in chunks so peak worker memory stays flat for 50,000+ rows.',
+      '- Escape commas, double quotes, and leading spreadsheet formula characters (=, +, -, @) to prevent CSV injection.',
+      '- Return Content-Disposition with a safe ASCII filename including the report date.',
+      '',
+      'Acceptance checks:',
+      '1. Exports with zero matching rows still return headers cleanly.',
+      '2. Date column matches the selected timezone offset instead of hard-coded UTC.',
+      '3. Unit and integration tests cover multiline notes, non-ASCII customer names, and formula escaping.',
+      '',
+      'Notes from triage: Keep the existing JSON endpoint unchanged so older dashboard views keep working until the rollout finishes. If the user cancels the browser download mid-stream, abort the upstream cursor promptly.'
+    ].join('\n')
+  }
+  return `Synthetic demo description for ${key}.\n\nUse this ticket to explore full descriptions, comment threads, optional updates (off by default), and manual sending to Orca.\n\nChecklist:\n- Verify current status and owner\n- Review linked merge request or pull request\n- Confirm CI checks pass before moving forward`
+}
+
 export function createDemoTicketDetail(
   ticketKey: string,
   provider: TicketDetailSourceId,
@@ -787,25 +811,7 @@ export function createDemoTicketDetail(
 ): TicketDetailResponse {
   const key = canonicalTicketKey(ticketKey)
   const MIN = 60_000
-  const baseDesc = key === 'DEMO-101'
-    ? [
-        'Export the filtered transaction summary table to UTF-8 CSV directly from the reporting service.',
-        '',
-        'Requirements:',
-        '- Preserve active date range, status, and search filters when generating the file.',
-        '- Include columns: Transaction ID, Timestamp (user local UTC offset), Amount, Currency, Status, and Reference.',
-        '- Stream large exports in chunks so peak worker memory stays flat for 50,000+ rows.',
-        '- Escape commas, double quotes, and leading spreadsheet formula characters (=, +, -, @) to prevent CSV injection.',
-        '- Return Content-Disposition with a safe ASCII filename including the report date.',
-        '',
-        'Acceptance checks:',
-        '1. Exports with zero matching rows still return headers cleanly.',
-        '2. Date column matches the selected timezone offset instead of hard-coded UTC.',
-        '3. Unit and integration tests cover multiline notes, non-ASCII customer names, and formula escaping.',
-        '',
-        'Notes from triage: Keep the existing JSON endpoint unchanged so older dashboard views keep working until the rollout finishes. If the user cancels the browser download mid-stream, abort the upstream cursor promptly.'
-      ].join('\n')
-    : `Synthetic demo description for ${key}.\n\nUse this ticket to explore full descriptions, comment threads, optional updates (off by default), and manual sending to Orca.\n\nChecklist:\n- Verify current status and owner\n- Review linked merge request or pull request\n- Confirm CI checks pass before moving forward`
+  const baseDesc = getDemoTicketDescription(key)
 
   const baseComments: TicketDetailComment[] = key === 'DEMO-101'
     ? [

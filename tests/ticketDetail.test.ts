@@ -112,7 +112,7 @@ describe('full ticket detail fetchers (read-only)', () => {
     assert.equal((res.comments?.[0].body ?? '').includes(token), false)
     assert.equal(res.comments?.[0].author.includes('@'), false)
     assert.equal(res.truncated, true)
-    assert.match(res.truncatedMessage ?? '', /oldest 2 of 3 comments/i)
+    assert.match(res.truncatedMessage ?? '', /Showing 2 of 3 comments\. 1 is not shown\./i)
     assert.match(res.truncatedMessage ?? '', /Open in Kerjan/i)
   })
 
@@ -172,7 +172,7 @@ describe('full ticket detail fetchers (read-only)', () => {
     assert.equal(res.comments?.[0].body.includes(token), false)
     assert.ok(res.comments?.[1].body.includes('- item one'))
     assert.equal(res.truncated, true)
-    assert.match(res.truncatedMessage ?? '', /oldest 2 of 3 comments/i)
+    assert.match(res.truncatedMessage ?? '', /Showing 2 of 3 comments\. 1 is not shown\./i)
     assert.match(res.truncatedMessage ?? '', /Open in Jira/i)
   })
 
@@ -225,6 +225,7 @@ describe('full ticket detail fetchers (read-only)', () => {
     assert.equal(res.comments?.[0].body.includes(token), false)
     assert.equal(res.comments?.[0].author.includes('@'), false)
     assert.equal(res.truncated, true)
+    assert.match(res.truncatedMessage ?? '', /Showing 2 comments\. More exist but are not shown\./i)
     assert.match(res.truncatedMessage ?? '', /Open in Linear/i)
   })
 
@@ -290,5 +291,15 @@ describe('full ticket detail fetchers (read-only)', () => {
     })
     assert.equal(errRes.ok, false)
     assert.match(errRes.message ?? '', /not found/i)
+  })
+
+  test('Demo Edit ticket description matches full Demo detail description', async () => {
+    const { createDemoTicketDetail } = await import('../src/core/ticketDetail')
+    const { DemoTicketWriteStore } = await import('../src/core/ticketWrites')
+    const store = new DemoTicketWriteStore()
+    const editSnap = store.getOrSeed('DEMO-101', 'kerjan')
+    const detail = createDemoTicketDetail('DEMO-101', 'kerjan', undefined)
+    assert.equal(editSnap.description, detail.description)
+    assert.ok(editSnap.description.length > 800)
   })
 })

@@ -704,16 +704,24 @@ async function main() {
           for (const id of ['p1', 'p2']) {
             const d = document.getElementById(id).contentDocument;
             d.documentElement.classList.remove('light');
+            const row = [...d.querySelectorAll('.item')].find(b => b.textContent.includes('DEMO-101'));
+            if (row) row.click();
           }
-          const d2 = document.getElementById('p2').contentDocument;
-          const row = [...d2.querySelectorAll('.item')].find(b => b.textContent.includes('DEMO-101'));
-          if (row) row.click();
         `)
-        await waitFor(cdp, `Boolean(document.getElementById('p2')?.contentDocument?.querySelector('[data-detail-comments="true"]'))`)
+        await waitFor(cdp, `Boolean(document.getElementById('p1')?.contentDocument?.querySelector('[data-detail-comments="true"]')) && Boolean(document.getElementById('p2')?.contentDocument?.querySelector('[data-detail-comments="true"]'))`)
         await evalInPage(cdp, `
+          const d1 = document.getElementById('p1').contentDocument;
+          const b1 = d1.querySelector('.detailbody');
+          if (b1) b1.scrollTop = 0;
+
           const d2 = document.getElementById('p2').contentDocument;
-          const body = d2.querySelector('.detailbody');
-          if (body) body.scrollTop = 0;
+          const b2 = d2.querySelector('.detailbody');
+          const c2 = d2.querySelector('[data-detail-comments="true"]');
+          if (b2 && c2) {
+            // Show the end of the description together with the comments and their authors.
+            b2.scrollTop = Math.max(0, c2.offsetTop - b2.offsetTop - 130);
+          }
+
           for (const id of ['p1', 'p2']) {
             const d = document.getElementById(id).contentDocument;
             if (d.activeElement && typeof d.activeElement.blur === 'function') d.activeElement.blur();

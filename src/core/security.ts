@@ -1,38 +1,41 @@
-const REDACTION_PATTERNS: ReadonlyArray<{ pattern: RegExp; replacement: string }> = [
+const HTTP_METHOD_WORDS = /^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/i
+
+const REDACTION_PATTERNS: ReadonlyArray<{ pattern: RegExp; replacement: string | ((match: string, p1: string, p2: string) => string) }> = [
   // Private keys
   {
     pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
-    replacement: '[KUNCI-PRIVAT-DISAMARKAN]'
+    replacement: '[REDACTED PRIVATE KEY]'
   },
   // Authorization headers (Bearer / Basic / Token)
   {
     pattern: /(\b(?:authorization|proxy-authorization)\s*[:=]\s*(?:bearer|basic|token)\s+)[^\s"',;]+/gi,
-    replacement: '$1[DISAMARKAN]'
+    replacement: '$1[REDACTED]'
   },
   // Private-Token / X-Api-Key / Cookie / Set-Cookie headers
   {
     pattern: /(\b(?:private-token|x-gitlab-token|x-api-key|x-auth-token|cookie|set-cookie)\s*[:=]\s*)[^\r\n"',;]+/gi,
-    replacement: '$1[DISAMARKAN]'
+    replacement: '$1[REDACTED]'
   },
   // URL userinfo (https://user:pass@host)
   {
     pattern: /(https?:\/\/)([^/\s:@]+):([^/\s@]+)@/gi,
-    replacement: '$1[USER]:[DISAMARKAN]@'
+    replacement: '$1[USER]:[REDACTED]@'
   },
   // Known token prefixes
   {
     pattern: /\b(?:glpat|gldt|glrt|glsoat|ghp|gho|ghu|ghs|ghr|github_pat|xoxb|xoxp|xoxa|xoxr|sk|pk_live|rk_live)[-_][A-Za-z0-9._-]{10,}/g,
-    replacement: '[TOKEN-DISAMARKAN]'
+    replacement: '[REDACTED TOKEN]'
   },
   // Generic key=value or JSON "password": "..." / "token": "..." / "secret": "..."
+  // Skip bare HTTP method words (e.g. "API token: POST /path/...") so harmless prose stays readable.
   {
     pattern: /(["']?\b(?:password|passwd|pwd|api[_-]?token|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|webhook[_-]?secret|secret|token|bearer)\b["']?\s*[:=]\s*["']?)([^\s"',;}\]]{4,})/gi,
-    replacement: '$1[DISAMARKAN]'
+    replacement: (match, prefix, value) => (HTTP_METHOD_WORDS.test(value) ? match : `${prefix}[REDACTED]`)
   },
   // Bare Bearer token in prose/logs
   {
     pattern: /(\bBearer\s+)[A-Za-z0-9._~+/=-]{12,}/g,
-    replacement: '$1[DISAMARKAN]'
+    replacement: '$1[REDACTED]'
   }
 ]
 
@@ -46,11 +49,13 @@ export function redactSecrets(input: string, extraSecrets: readonly string[] = [
   let out = stripAnsi(String(input ?? ''))
   for (const secret of extraSecrets) {
     if (secret && secret.length >= 4) {
-      out = out.split(secret).join('[DISAMARKAN]')
+      out = out.split(secret).join('[REDACTED]')
     }
   }
   for (const { pattern, replacement } of REDACTION_PATTERNS) {
-    out = out.replace(pattern, replacement)
+    out = typeof replacement === 'function'
+      ? out.replace(pattern, replacement)
+      : out.replace(pattern, replacement)
   }
   return out
 }

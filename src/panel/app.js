@@ -1558,10 +1558,16 @@
     const corrMeta = CORR_META[corr.status] || CORR_META.belum_terhubung;
     const ticketLinks = ticket ? (snap.links[ticket.key] || []) : [];
     const primaryTracker = ticket ? trackerOfKey(ticket.key) : 'kerjan';
-    const primaryCommentCount = ticket
-      ? snap.events.filter((x) => x.ticketKey === ticket.key && x.provider === primaryTracker && x.kind === 'comment').length
-      : 0;
+    const loadedDetail = ticket ? state.ticketDetail.dataByKey[ticket.key] : null;
+    const loadedCommentTotal = loadedDetail && loadedDetail.ok
+      ? (typeof loadedDetail.totalComments === 'number'
+        ? loadedDetail.totalComments
+        : (Array.isArray(loadedDetail.comments) ? loadedDetail.comments.length : null))
+      : null;
     const primaryKeyText = ticket ? ticket.key.replace(/^(JIRA|LINEAR|GH):/, '') : '';
+    const primaryStepSub = loadedCommentTotal !== null
+      ? (primaryKeyText + ' · ' + loadedCommentTotal + (loadedCommentTotal === 1 ? ' comment' : ' comments'))
+      : primaryKeyText;
     const lastLink = ticketLinks.length > 0 ? ticketLinks[ticketLinks.length - 1] : null;
     const linkLabel = lastLink
       ? (lastLink.targetName + ' / ' + (lastLink.kind === 'bot' ? (lastLink.chatTitle || lastLink.chatId || 'Chat') : (lastLink.workspaceName || 'Workspace')))
@@ -1583,7 +1589,7 @@
         '<div class="spread"><b class="section">Ticket activity</b>' +
         '<button type="button" class="textbtn" data-action="open-history">History ' + icon('arrow', 13) + '</button></div>' +
         '<div class="track">' +
-        renderStep(primaryTracker, PROVIDER_NAMES[primaryTracker], primaryKeyText + ' · ' + primaryCommentCount + ' comments', tag(ticket.state, ticket.tone), ticket.url) +
+        renderStep(primaryTracker, PROVIDER_NAMES[primaryTracker], primaryStepSub, tag(ticket.state, ticket.tone), ticket.url) +
         renderStep(
           mrProvider,
           (mrIsGitHub ? 'GitHub PR' : 'GitLab') + (ticket.mr ? (mrIsGitHub ? ' · #' : ' · !') + ticket.mr.iid : ''),

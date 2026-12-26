@@ -19,6 +19,7 @@ describe('security helpers', () => {
     const sample = [
       'Authorization: Bearer super_secret_token_value_12345',
       `PRIVATE-TOKEN: ${fakeGitlabTok}`,
+      `leaked=${fakeGitlabTok}`,
       'https://reader:mySecretPass@ci.example.invalid/job/demo',
       'api_token="topsecretvalue999"',
       `${fakeKeyHeader}\nabc\n${fakeKeyFooter}`,
@@ -31,7 +32,22 @@ describe('security helpers', () => {
     assert.ok(!redacted.includes('mySecretPass'))
     assert.ok(!redacted.includes('topsecretvalue999'))
     assert.ok(!redacted.includes('RSA PRIVATE KEY'))
+    assert.ok(!redacted.includes('DISAMARKAN'))
+    assert.ok(redacted.includes('[REDACTED]'))
+    assert.ok(redacted.includes('[REDACTED TOKEN]'))
+    assert.ok(redacted.includes('[REDACTED PRIVATE KEY]'))
     assert.ok(redacted.includes('plain line ok'))
+  })
+
+  test('does not redact bare HTTP method words after token label, while still redacting real values', () => {
+    const methods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']
+    for (const m of methods) {
+      const line = `Refresh token: ${m} /api/v1/auth/refresh`
+      assert.equal(redactSecrets(line), line, `HTTP method ${m} should remain readable`)
+    }
+    assert.equal(redactSecrets('Refresh token: POST_secret_123 /api'), 'Refresh token: [REDACTED] /api')
+    assert.equal(redactSecrets('api_token=realSecretValue99'), 'api_token=[REDACTED]')
+    assert.equal(redactSecrets('password=POST99'), 'password=[REDACTED]')
   })
 
   test('redacts extra explicit secret values and ANSI codes in log tail', () => {

@@ -582,6 +582,16 @@ html.light #app .work-banner.warn {
   width: 100%;
   resize: vertical;
 }
+.write-group select {
+  font: inherit;
+  color: var(--txt);
+  flex: 1 1 160px;
+  min-width: 0;
+  padding: 8px 10px;
+  background: var(--input-bg);
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+}
 .hint-box.ok {
   border-color: var(--good);
   color: var(--good);

@@ -19,6 +19,7 @@ import type {
 import { WRITABLE_PROVIDER_IDS } from '../protocol'
 import { canonicalTicketKey, jiraTicketKey, linearTicketKey } from './keys'
 import { redactSecrets, sanitizeErrorMessage, sanitizePersonName, truncateText, validateExternalLink, validateServiceUrl } from './security'
+import { getDemoTicketDescription } from './ticketDetail'
 import { isAtlassianCloudUrl, validateJiraConfig } from '../providers/jira'
 import { validateLinearConfig } from '../providers/linear'
 import { parseMcpResponseBody, validateKerjanConfig, type KerjanAssigneeCache } from '../providers/kerjan'
@@ -279,7 +280,7 @@ export class DemoTicketWriteStore {
       key,
       provider,
       title: fallback?.title ?? key,
-      description: 'Synthetic ticket description for local demo testing.',
+      description: getDemoTicketDescription(key),
       descriptionEditable: true,
       state: provider === 'kerjan' ? rawState.toLowerCase().replace(/\s+/g, '_') : rawState,
       estimate: provider === 'kerjan' ? 4 : 3,
