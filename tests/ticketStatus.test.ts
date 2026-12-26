@@ -4,8 +4,6 @@ import { resolve } from 'node:path'
 import { describe, test } from 'node:test'
 import vm from 'node:vm'
 import {
-  formatEventBody,
-  formatEventSubtitle,
   formatEventTitle,
   formatFieldLabel,
   formatStatusLabel,
@@ -202,9 +200,7 @@ describe('status label formatting (shared rule + panel parity)', () => {
     for (const row of events) {
       assert.equal(formatEventTitle(row.ev), row.title)
       assert.equal(panel.displayEventTitle(row.ev), row.title)
-      assert.equal(formatEventSubtitle(row.ev), row.subtitle)
       assert.equal(panel.displayEventSubtitle(row.ev), row.subtitle)
-      assert.equal(formatEventBody(row.ev), row.body)
       assert.equal(panel.displayEventBody(row.ev), row.body)
     }
   })

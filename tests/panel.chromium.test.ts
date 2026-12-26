@@ -5168,6 +5168,27 @@ window.orca.shell.openExternal = async function (url) {
       window.__handlers['delivery.getTicketDetail'] = async function (input) {
         return { ok: true, mode: 'live', ticketKey: input.ticketKey, provider: 'kerjan', description: 'Check tenant_id not_found', comments: [], totalComments: 0, updatedAt: ${now} };
       };
+      window.__handlers['delivery.listDestinations'] = async function () {
+        return {
+          bots: [],
+          agents: [{ id: 'agent-1', name: 'Test Agent' }],
+          workspaces: [{ id: 'ws-1', name: 'svc', kind: 'worktree', hostId: 'local', path: '/tmp/svc', branch: 'main' }],
+          capabilities: {
+            orcaVersion: 'test',
+            botListAvailable: true,
+            botChatsAvailable: true,
+            botChatsNewAvailable: false,
+            orchestrationSendAvailable: false,
+            sendNewChatRequiresSenderIdentity: true,
+            hasSenderIdentity: false,
+            workspaceListAvailable: true,
+            agentLaunchAvailable: true,
+            agentInstalledAvailable: true,
+            notes: []
+          },
+          warnings: []
+        };
+      };
       window.__handlers['delivery.getTicketWriteMeta'] = async function (input) {
         return {
           ok: true, binding: 'b1', mode: 'live',
@@ -5224,6 +5245,37 @@ window.orca.shell.openExternal = async function (url) {
       assert.ok(histText.includes('Status changed from To do to In progress.'))
       assert.ok(histText.includes('tenant_id'))
       assert.equal(histText.includes('in_progress'), false)
+      await click(page, '[data-action="close-layer"]')
+
+      // 4b. Send to Orca compose title and preview prompt show "In progress" and keep tenant_id unchanged.
+      await click(page, '[data-action="open-compose"]')
+      await waitFor(page, 'Boolean(document.querySelector(".drawer .focus"))')
+      const composeTitle = await page.evaluate<string>('document.querySelector(".drawer .focus").textContent')
+      assert.ok(composeTitle.includes('Status: In progress'))
+      assert.equal(composeTitle.includes('in_progress'), false)
+      await click(page, '[data-action="compose-mode"][data-mode="agent"]')
+      await waitFor(page, 'Boolean(document.querySelector("#composeAgent option[value=\\"agent-1\\"]"))')
+      await page.evaluate(`(() => {
+        const ag = document.querySelector('#composeAgent');
+        ag.value = 'agent-1';
+        ag.dispatchEvent(new Event('change', { bubbles: true }));
+        const ws = document.querySelector('#composeWorkspace');
+        ws.value = 'ws-1';
+        ws.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`)
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="compose-preview"]:not([disabled])\'))')
+      await click(page, '[data-action="compose-preview"]')
+      await waitFor(page, 'Boolean(document.querySelector("#previewSubject"))')
+      const preview = await page.evaluate<{ subject: string; message: string }>(`(() => ({
+        subject: document.querySelector('#previewSubject').value,
+        message: document.querySelector('#previewMsg').value
+      }))()`)
+      assert.ok(preview.subject.includes('Status: In progress'))
+      assert.equal(preview.subject.includes('in_progress'), false)
+      assert.ok(preview.message.includes('Status: In progress'))
+      assert.ok(preview.message.includes('Status changed from To do to In progress.'))
+      assert.ok(preview.message.includes('tenant_id'))
+      assert.equal(preview.message.includes('in_progress'), false)
       await click(page, '[data-action="close-layer"]')
 
       // 5. Board card & custom column deduplication ("waiting_for_customer" + "Waiting for customer" -> ONE column).
