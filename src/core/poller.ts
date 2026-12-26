@@ -141,6 +141,7 @@ export class PollingCoordinator {
     const baselineBefore = new Set<ProviderId>(state.baselineDone)
     const baselineScopesBefore = new Set<string>(state.baselineScopes ?? [])
     const usesScopedBaseline = new Set<ProviderId>()
+    const unscopedRebaseline = new Set<ProviderId>()
     const staleProviders = new Set<ProviderId>()
     const newlyDiscovered: ActivityEvent[] = []
     let changed = false
@@ -193,7 +194,14 @@ export class PollingCoordinator {
             return
           }
           if (Array.isArray(result.completedScopes)) {
-            usesScopedBaseline.add(p)
+            if (p === 'github' || p === 'gitlab') {
+              usesScopedBaseline.add(p)
+            } else if (
+              result.completedScopes.length > 0 &&
+              !result.completedScopes.every((s) => baselineScopesBefore.has(s))
+            ) {
+              unscopedRebaseline.add(p)
+            }
           }
           const failedByRepo = new Map<string, Set<ActivityEvent['kind']>>()
           for (const ff of result.failedFeatures ?? []) {
@@ -249,6 +257,11 @@ export class PollingCoordinator {
 
           if (Array.isArray(result.completedScopes)) {
             const nextScopes = new Set(state.baselineScopes ?? [])
+            if (p === 'kerjan') {
+              for (const s of Array.from(nextScopes)) {
+                if (s.startsWith('kerjan:assignee:')) nextScopes.delete(s)
+              }
+            }
             if ((p === 'github' || p === 'gitlab') && result.activeRepos) {
               const prefix = `${p}:`
               const activeSet = new Set(result.activeRepos.map((r) => r.toLowerCase()))
@@ -314,12 +327,15 @@ export class PollingCoordinator {
       }
     }
 
+    const effectiveBaselineDone = new Set<ProviderId>(baselineBefore)
+    for (const p of unscopedRebaseline) effectiveBaselineDone.delete(p)
+
     const correlated = correlateData({
       rawTickets: allRawTickets,
       rawEvents: Array.from(dedupMap.values()),
       followedKeys: new Set(state.followedKeys),
       existingUnreadById: previousUnreadById,
-      baselineDone: baselineBefore,
+      baselineDone: effectiveBaselineDone,
       baselineScopes: baselineScopesBefore,
       scopedBaselineProviders: usesScopedBaseline
     })
@@ -333,7 +349,10 @@ export class PollingCoordinator {
         if (!seenSet.has(ev.id)) {
           seenSet.add(ev.id)
           const scopeKey = usesScopedBaseline.has(p) ? eventBaselineScope(ev) : null
-          const baselined = scopeKey !== null ? baselineScopesBefore.has(scopeKey) : baselineBefore.has(p)
+          const baselined =
+            scopeKey !== null
+              ? baselineScopesBefore.has(scopeKey)
+              : !unscopedRebaseline.has(p) && baselineBefore.has(p)
           if (baselined) {
             newlyDiscovered.push(ev)
           }

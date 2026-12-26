@@ -12,7 +12,7 @@ import {
 import { safeFetchText } from '../src/providers/http'
 import { buildJenkinsJobApiUrl, fetchJenkins, validateJenkinsConfig } from '../src/providers/jenkins'
 import { fetchJira, validateJiraConfig } from '../src/providers/jira'
-import { KERJAN_MAX_RESPONSE_BYTES, fetchKerjanMcp, parseMcpResponseBody, validateKerjanConfig } from '../src/providers/kerjan'
+import { KERJAN_MAX_RESPONSE_BYTES, KerjanAssigneeCache, fetchKerjanMcp, parseMcpResponseBody, validateKerjanConfig } from '../src/providers/kerjan'
 
 function makeResponse(body: string, init: { status?: number; headers?: Record<string, string> } = {}): Response {
   return new Response(body, {
@@ -193,7 +193,7 @@ describe('providers (synthetic fixtures)', () => {
       ['initialize', 'notifications/initialized', 'tools/list', 'tools/call', 'tools/call']
     )
     assert.equal(seen[0].params?.protocolVersion, '2025-03-26')
-    assert.equal((seen[0].params?.clientInfo as { version?: string } | undefined)?.version, '0.2.4')
+    assert.equal((seen[0].params?.clientInfo as { version?: string } | undefined)?.version, '0.3.0')
     assert.equal(seen[1].hasId, false)
     assert.equal(seen[3].headers.get('Mcp-Session-Id'), 'sess-1')
     assert.equal(seen[3].headers.get('MCP-Protocol-Version'), '2025-06-18')
@@ -209,6 +209,7 @@ describe('providers (synthetic fixtures)', () => {
     assert.ok(comment)
     assert.ok(!comment.body.includes('supersecret123'))
     assert.ok(result.events.some((e) => e.kind === 'status' && e.subtitle.includes('In progress')))
+    assert.match(result.notice ?? '', /not limited to you/i)
   })
 
   test('GitLab self-managed fetches MRs, approvals, and notes safely', async () => {
@@ -977,8 +978,8 @@ describe('providers (synthetic fixtures)', () => {
 
     const strictRes = await fetchKerjanMcp({ settings: strictSettings, token: 'kj-synth', fetchImpl: strictFetch })
     assert.deepEqual(listCalls, [{}])
-    assert.deepEqual(strictRes.tickets.map((t) => t.key), ['DEMO-1', 'MISC-4'])
-    assert.deepEqual(getTicketCalls, [{ ticket_key: 'DEMO-1' }, { ticket_key: 'MISC-4' }])
+    assert.deepEqual(strictRes.tickets.map((t) => t.key), ['MISC-4', 'DEMO-1'])
+    assert.deepEqual(getTicketCalls, [{ ticket_key: 'MISC-4' }, { ticket_key: 'DEMO-1' }])
     assert.match(strictRes.notice ?? '', /filtered 2 of 4/i)
 
     // Unverifiable scope (no project metadata and no PREFIX-NUM keys) throws instead of silent 0 tickets.
@@ -1607,5 +1608,223 @@ describe('providers (synthetic fixtures)', () => {
         /rejected the token \(HTTP 401\)/.test(err.message) &&
         !err.message.includes('FB_RAW')
     )
+  })
+
+  test('Kerjan MCP uses whoami + assignee_id when advertised, caches id by URL+token, handles fallbacks/401, drops canceled, sorts, and caps at 20', async () => {
+    const baseSettings: DeliverySettings = {
+      ...DEFAULT_SETTINGS,
+      kerjanEnabled: true,
+      kerjanUrl: 'https://kerjan.example.invalid/mcp',
+      kerjanProject: ''
+    }
+
+    const makeRpc = (id: unknown, result: unknown) =>
+      makeResponse(JSON.stringify({ jsonrpc: '2.0', id, result }))
+
+    const fullTools = [
+      { name: 'whoami', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
+      {
+        name: 'list_tickets',
+        inputSchema: {
+          type: 'object',
+          properties: { assignee_id: { type: 'integer' } },
+          additionalProperties: false
+        }
+      },
+      { name: 'get_ticket', inputSchema: { type: 'object', additionalProperties: false } }
+    ]
+
+    // 1. Calls whoami with no args, passes numeric assignee_id, caches in memory bound to URL + token.
+    const cache = new KerjanAssigneeCache()
+    let whoamiCalls = 0
+    const seenListArgs: Array<Record<string, unknown>> = []
+    const whoamiResponses = [
+      { id: 42, name: 'Synthetic Alice', email: 'alice-private@example.invalid' },
+      { id: 42, name: 'Synthetic Alice', email: 'alice-private@example.invalid' },
+      { id: 77, name: 'Synthetic Bob', email: 'bob-private@example.invalid' }
+    ]
+    const cachedFetch: typeof fetch = async (_url, init) => {
+      const req = JSON.parse(String(init?.body ?? '{}')) as {
+        id?: unknown
+        method?: string
+        params?: { name?: string; arguments?: Record<string, unknown> }
+      }
+      if (req.method === 'initialize') return makeRpc(req.id, { protocolVersion: '2025-03-26' })
+      if (req.method === 'notifications/initialized') return new Response('', { status: 202 })
+      if (req.method === 'tools/list') return makeRpc(req.id, { tools: fullTools })
+      if (req.method === 'tools/call' && req.params?.name === 'whoami') {
+        assert.deepEqual(req.params.arguments, {})
+        const payload = whoamiResponses[whoamiCalls++] ?? { id: 99 }
+        return makeRpc(req.id, { structuredContent: payload })
+      }
+      if (req.method === 'tools/call' && req.params?.name === 'list_tickets') {
+        seenListArgs.push(req.params.arguments ?? {})
+        return makeRpc(req.id, {
+          structuredContent: {
+            tickets: [{ id: 10, key: 'DEMO-10', title: 'Mine', status: 'in_progress' }]
+          }
+        })
+      }
+      return makeRpc(req.id, {})
+    }
+
+    const r1 = await fetchKerjanMcp({ settings: baseSettings, token: 'kj-tok-a', assigneeCache: cache, fetchImpl: cachedFetch })
+    assert.equal(r1.notice, null)
+    assert.deepEqual(r1.completedScopes, ['kerjan:assignee:42'])
+    assert.equal(whoamiCalls, 1)
+    assert.ok(!JSON.stringify(r1).includes('alice-private'))
+    assert.ok(!JSON.stringify(r1).includes('Synthetic Alice'))
+
+    // Same URL & token -> cache hit (no extra whoami).
+    await fetchKerjanMcp({ settings: baseSettings, token: 'kj-tok-a', assigneeCache: cache, fetchImpl: cachedFetch })
+    assert.equal(whoamiCalls, 1)
+
+    // Different URL -> cache cleared & whoami re-called.
+    await fetchKerjanMcp({
+      settings: { ...baseSettings, kerjanUrl: 'https://kerjan-two.example.invalid/mcp' },
+      token: 'kj-tok-a',
+      assigneeCache: cache,
+      fetchImpl: cachedFetch
+    })
+    assert.equal(whoamiCalls, 2)
+
+    // Different token -> cache cleared & whoami re-called.
+    const r3 = await fetchKerjanMcp({
+      settings: { ...baseSettings, kerjanUrl: 'https://kerjan-two.example.invalid/mcp' },
+      token: 'kj-tok-b',
+      assigneeCache: cache,
+      fetchImpl: cachedFetch
+    })
+    assert.equal(whoamiCalls, 3)
+    assert.deepEqual(r3.completedScopes, ['kerjan:assignee:77'])
+    assert.deepEqual(seenListArgs, [{ assignee_id: 42 }, { assignee_id: 42 }, { assignee_id: 42 }, { assignee_id: 77 }])
+
+    // 2. Partial advertisement (only whoami OR only assignee_id) -> never calls whoami, unfiltered with notice.
+    for (const tools of [
+      [{ name: 'whoami', inputSchema: { type: 'object', properties: {} } }, { name: 'list_tickets', inputSchema: { type: 'object', properties: {}, additionalProperties: false } }],
+      [{ name: 'list_tickets', inputSchema: { type: 'object', properties: { assignee_id: { type: 'integer' } }, additionalProperties: false } }]
+    ]) {
+      let calledWhoami = false
+      const partialArgs: Array<Record<string, unknown>> = []
+      const res = await fetchKerjanMcp({
+        settings: baseSettings,
+        token: 'kj-tok-partial',
+        fetchImpl: async (_url, init) => {
+          const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string; params?: { name?: string; arguments?: Record<string, unknown> } }
+          if (req.method === 'initialize') return makeRpc(req.id, { protocolVersion: '2025-03-26' })
+          if (req.method === 'notifications/initialized') return new Response('', { status: 202 })
+          if (req.method === 'tools/list') return makeRpc(req.id, { tools })
+          if (req.method === 'tools/call' && req.params?.name === 'whoami') {
+            calledWhoami = true
+            return makeRpc(req.id, { structuredContent: { id: 1 } })
+          }
+          if (req.method === 'tools/call' && req.params?.name === 'list_tickets') {
+            partialArgs.push(req.params.arguments ?? {})
+            return makeRpc(req.id, { structuredContent: { tickets: [{ id: 1, key: 'DEMO-1', title: 'Workspace', status: 'todo' }] } })
+          }
+          return makeRpc(req.id, {})
+        }
+      })
+      assert.equal(calledWhoami, false)
+      assert.deepEqual(partialArgs, [{}])
+      assert.equal(res.tickets.length, 1)
+      assert.equal(res.completedScopes, undefined)
+      assert.match(res.notice ?? '', /not limited to you/i)
+    }
+
+    // 3. whoami non-401 failure (500 / RPC error / missing id) -> unfiltered with notice, never 0 tickets.
+    for (const mode of ['http500', 'rpcErr', 'badId'] as const) {
+      const res = await fetchKerjanMcp({
+        settings: baseSettings,
+        token: 'kj-tok-fail',
+        fetchImpl: async (_url, init) => {
+          const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string; params?: { name?: string; arguments?: Record<string, unknown> } }
+          if (req.method === 'initialize') return makeRpc(req.id, { protocolVersion: '2025-03-26' })
+          if (req.method === 'notifications/initialized') return new Response('', { status: 202 })
+          if (req.method === 'tools/list') return makeRpc(req.id, { tools: fullTools })
+          if (req.method === 'tools/call' && req.params?.name === 'whoami') {
+            if (mode === 'http500') return new Response('boom', { status: 500 })
+            if (mode === 'rpcErr') return makeResponse(JSON.stringify({ jsonrpc: '2.0', id: req.id, error: { code: -32000, message: 'unavailable' } }))
+            return makeRpc(req.id, { structuredContent: { name: 'No numeric id' } })
+          }
+          if (req.method === 'tools/call' && req.params?.name === 'list_tickets') {
+            assert.deepEqual(req.params.arguments, {})
+            return makeRpc(req.id, { structuredContent: { tickets: [{ id: 5, key: 'DEMO-5', title: 'Fallback', status: 'todo' }] } })
+          }
+          return makeRpc(req.id, {})
+        }
+      })
+      assert.equal(res.tickets.length, 1, `mode=${mode}`)
+      assert.equal(res.completedScopes, undefined, `mode=${mode}`)
+      assert.match(res.notice ?? '', /not limited to you/i, `mode=${mode}`)
+    }
+
+    // 4. whoami HTTP 401 and tools/list HTTP 401 stay authentication errors.
+    for (const failOn of ['whoami', 'tools/list'] as const) {
+      await assert.rejects(
+        () =>
+          fetchKerjanMcp({
+            settings: baseSettings,
+            token: 'kj-tok-401',
+            fetchImpl: async (_url, init) => {
+              const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string; params?: { name?: string } }
+              if (req.method === 'initialize') return makeRpc(req.id, { protocolVersion: '2025-03-26' })
+              if (req.method === 'notifications/initialized') return new Response('', { status: 202 })
+              if (req.method === 'tools/list') {
+                if (failOn === 'tools/list') return new Response('unauthorized', { status: 401 })
+                return makeRpc(req.id, { tools: fullTools })
+              }
+              if (req.method === 'tools/call' && req.params?.name === 'whoami') {
+                return new Response('unauthorized', { status: 401 })
+              }
+              return makeRpc(req.id, { structuredContent: { tickets: [] } })
+            }
+          }),
+        /HTTP 401|unauthorized|rejected/i
+      )
+    }
+
+    // 5. Drops canceled_at, sorts in_progress -> todo -> other open -> done, newest updated_at first, fallback highest numeric id, caps at 20.
+    const unsortedTickets = [
+      { id: 1, key: 'DEMO-1', title: 'Old done', status: 'done', updated_at: '2026-12-01T00:00:00Z' },
+      { id: 2, key: 'DEMO-2', title: 'Canceled WIP', status: 'in_progress', updated_at: '2026-12-30T00:00:00Z', canceled_at: '2026-12-30T01:00:00Z' },
+      { id: 3, key: 'DEMO-3', title: 'Open review older', status: 'in_review', updated_at: '2026-12-10T00:00:00Z' },
+      { id: 4, key: 'DEMO-4', title: 'Open review newer', status: 'in_review', updated_at: '2026-12-20T00:00:00Z' },
+      { id: 5, key: 'DEMO-5', title: 'Todo undated low', status: 'todo' },
+      { id: 9, key: 'DEMO-9', title: 'Todo undated high', status: 'todo' },
+      { id: 6, key: 'DEMO-6', title: 'Todo dated', status: 'todo', updated_at: '2026-12-15T00:00:00Z' },
+      { id: 7, key: 'DEMO-7', title: 'WIP older', status: 'in_progress', updated_at: '2026-12-12T00:00:00Z' },
+      { id: 8, key: 'DEMO-8', title: 'WIP newest', status: 'in_progress', updated_at: '2026-12-25T00:00:00Z' },
+      ...Array.from({ length: 18 }, (_, i) => ({
+        id: 100 + i,
+        key: `DEMO-${100 + i}`,
+        title: `Done ${i}`,
+        status: 'done',
+        updated_at: `2026-12-${String((i % 9) + 1).padStart(2, '0')}T00:00:00Z`
+      }))
+    ]
+    const sortedRes = await fetchKerjanMcp({
+      settings: baseSettings,
+      token: 'kj-tok-sort',
+      fetchImpl: async (_url, init) => {
+        const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string; params?: { name?: string } }
+        if (req.method === 'initialize') return makeRpc(req.id, { protocolVersion: '2025-03-26' })
+        if (req.method === 'notifications/initialized') return new Response('', { status: 202 })
+        if (req.method === 'tools/list') return makeRpc(req.id, { tools: fullTools })
+        if (req.method === 'tools/call' && req.params?.name === 'whoami') return makeRpc(req.id, { structuredContent: { id: 42 } })
+        if (req.method === 'tools/call' && req.params?.name === 'list_tickets') {
+          return makeRpc(req.id, { structuredContent: { tickets: unsortedTickets } })
+        }
+        return makeRpc(req.id, {})
+      }
+    })
+    assert.equal(sortedRes.tickets.length, 20)
+    assert.equal(sortedRes.tickets.some((t) => t.key === 'DEMO-2'), false, 'canceled ticket must be dropped')
+    assert.deepEqual(
+      sortedRes.tickets.slice(0, 7).map((t) => t.key),
+      ['DEMO-8', 'DEMO-7', 'DEMO-6', 'DEMO-9', 'DEMO-5', 'DEMO-4', 'DEMO-3']
+    )
+    assert.equal(sortedRes.tickets[7].state, 'done')
+    assert.equal(sortedRes.tickets.some((t) => t.key === 'DEMO-1'), false, 'oldest done ticket should be sliced off at 20')
   })
 })

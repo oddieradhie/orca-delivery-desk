@@ -3,6 +3,16 @@
 All notable changes to **Delivery Desk** are recorded in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-26
+
+### Fixed
+- **List scrolling above 614 px width**: added `grid-template-rows: minmax(0, 1fr)` on `.page` and `min-height: 0` on `aside` in `src/panel/styles.css` so the Inbox and Tickets lists scroll properly and never clip behind the footer on wider panels.
+- **Kerjan tickets filtered to the current user**: when the MCP server advertises both `whoami` and a numeric `assignee_id` argument on `list_tickets`, Delivery Desk calls `whoami` (no arguments), caches only the numeric `id` in memory bound to the URL and token (cleared when either changes), and passes `assignee_id` to `list_tickets`. If neither is advertised or `whoami` fails (excluding HTTP 401, which remains an authentication error), unfiltered polling continues with a notice explaining that tickets are not limited to the user. Before the 20-ticket cap, canceled tickets (`canceled_at`) are dropped and the remainder are sorted (`in_progress`, `todo` and other open states, `done`; newest `updated_at` first, falling back to highest numeric `id`). Upgrading from v0.2.4 removes other users' stored tickets and events on the first successful poll, reconciles unread counts, avoids notification bursts for newly listed tickets via a per-assignee baseline scope, and preserves explicit user follows.
+
+### Changed
+- Updated `orca-plugin.json` `kerjanEnabled` description and `README.md` Kerjan section to list `whoami` alongside `list_tickets` and `get_ticket`.
+- Bumped version to **0.3.0** in `orca-plugin.json`, `package.json`, `src/protocol.ts`, `src/panel/index.html`, `src/panel/app.js`, and `README.md`.
+
 ## [0.2.4] - 2026-12-26
 
 ### Fixed

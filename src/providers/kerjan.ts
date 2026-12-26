@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { ActivityEvent, BadgeTone, DeliverySettings, ProviderFetchResult, TicketRecord } from '../protocol'
 import { APP_BRAND, APP_VERSION } from '../protocol'
 import { redactSecrets, truncateText, validateExternalLink, validateServiceUrl } from '../core/security'
@@ -16,9 +17,35 @@ class KerjanResponseSizeError extends Error {
   }
 }
 
+function hashToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex')
+}
+
+export class KerjanAssigneeCache {
+  private entry: { url: string; tokenHash: string; assigneeId: number } | null = null
+
+  public get(url: string, token: string): number | null {
+    if (!this.entry) return null
+    if (this.entry.url !== url || this.entry.tokenHash !== hashToken(token)) {
+      this.entry = null
+      return null
+    }
+    return this.entry.assigneeId
+  }
+
+  public set(url: string, token: string, assigneeId: number): void {
+    this.entry = { url, tokenHash: hashToken(token), assigneeId }
+  }
+
+  public clear(): void {
+    this.entry = null
+  }
+}
+
 export interface KerjanProviderOptions {
   settings: DeliverySettings
   token: string | null
+  assigneeCache?: KerjanAssigneeCache
   fetchImpl?: typeof fetch
   timeoutMs?: number
   maxTicketDetails?: number
@@ -96,6 +123,66 @@ function pickProjectArgFromSchema(schema: KerjanToolSchema | undefined, project:
     return { [key]: project }
   }
   return null
+}
+
+function pickAssigneeArgFromSchema(schema: KerjanToolSchema | undefined, assigneeId: number): Record<string, number> | null {
+  const prop = schema?.properties?.assignee_id
+  if (!prop || typeof prop !== 'object') return null
+  if (!schemaHasType(prop as RawRecord, 'number')) return null
+  return { assignee_id: assigneeId }
+}
+
+function isCanceledTicket(item: RawRecord): boolean {
+  const canceledAt = item.canceled_at ?? item.canceledAt
+  if (typeof canceledAt === 'string') return canceledAt.trim().length > 0
+  return Boolean(canceledAt)
+}
+
+function ticketStatusSortOrder(item: RawRecord): number {
+  const status = pickString(item, ['status', 'state', 'stage']).toLowerCase().replace(/[\s-]+/g, '_')
+  if (status === 'in_progress') return 0
+  if (status === 'todo') return 1
+  if (status === 'done') return 3
+  return 2
+}
+
+function parseOptionalTimestamp(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value > 1e12 ? value : value * 1000
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Date.parse(value)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return null
+}
+
+function ticketNumericId(item: RawRecord): number {
+  if (typeof item.id === 'number' && Number.isFinite(item.id)) return item.id
+  if (typeof item.id === 'string' && /^\d+$/.test(item.id.trim())) return Number(item.id.trim())
+  const key = pickString(item, ['key', 'ticket_key', 'code'])
+  const match = /-(\d+)$/.exec(key)
+  return match ? Number(match[1]) : 0
+}
+
+function filterAndSortKerjanTickets(list: readonly RawRecord[]): RawRecord[] {
+  return list
+    .filter((item) => !isCanceledTicket(item))
+    .slice()
+    .sort((a, b) => {
+      const groupDiff = ticketStatusSortOrder(a) - ticketStatusSortOrder(b)
+      if (groupDiff !== 0) return groupDiff
+      const aTime = parseOptionalTimestamp(a.updated_at ?? a.updatedAt)
+      const bTime = parseOptionalTimestamp(b.updated_at ?? b.updatedAt)
+      if (aTime !== null && bTime !== null) {
+        if (aTime !== bTime) return bTime - aTime
+      } else if (aTime !== null) {
+        return -1
+      } else if (bTime !== null) {
+        return 1
+      }
+      return ticketNumericId(b) - ticketNumericId(a)
+    })
 }
 
 function pickGetTicketKeyArgName(schema: KerjanToolSchema | undefined): string | null {
@@ -444,7 +531,8 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
     try {
       const toolsList = await sendRpc('tools/list')
       schemas = extractToolSchemas(toolsList)
-    } catch {
+    } catch (err) {
+      if (err instanceof ProviderHttpError && err.status === 401) throw err
       schemas = new Map()
     }
     return schemas
@@ -453,19 +541,53 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
   const project = options.settings.kerjanProject.trim()
   const projectUpper = project.toUpperCase()
   const listArgs: Record<string, unknown> = {}
+  const notices: string[] = []
   let serverFilteredByProject = false
-  let listSchema: KerjanToolSchema | undefined
-  let getTicketSchema: KerjanToolSchema | undefined
+  let assigneeId: number | null = null
+
+  const loadedSchemas = await loadSchemas()
+  let listSchema: KerjanToolSchema | undefined = loadedSchemas.get('list_tickets')
+  let getTicketSchema: KerjanToolSchema | undefined = loadedSchemas.get('get_ticket')
 
   if (project) {
-    const loaded = await loadSchemas()
-    listSchema = loaded.get('list_tickets')
-    getTicketSchema = loaded.get('get_ticket')
     const projectArg = pickProjectArgFromSchema(listSchema, project)
     if (projectArg) {
       Object.assign(listArgs, projectArg)
       serverFilteredByProject = true
     }
+  }
+
+  const canFilterByAssignee = loadedSchemas.has('whoami') && pickAssigneeArgFromSchema(listSchema, 1) !== null
+  if (canFilterByAssignee) {
+    const cachedId = options.assigneeCache?.get(urlCheck.url, token) ?? null
+    if (cachedId !== null) {
+      assigneeId = cachedId
+    } else {
+      try {
+        const me = await callTool('whoami', {})
+        const rawId = me && typeof me === 'object' ? (me as RawRecord).id : undefined
+        if (typeof rawId === 'number' && Number.isSafeInteger(rawId) && rawId > 0) {
+          assigneeId = rawId
+          options.assigneeCache?.set(urlCheck.url, token, assigneeId)
+        } else {
+          notices.push(
+            'Could not determine your Kerjan user ID (whoami returned no numeric id); showing workspace tickets not limited to you.'
+          )
+        }
+      } catch (err) {
+        if (err instanceof ProviderHttpError && err.status === 401) throw err
+        notices.push(
+          'Could not determine your Kerjan user ID (whoami failed); showing workspace tickets not limited to you.'
+        )
+      }
+    }
+    if (assigneeId !== null) {
+      Object.assign(listArgs, pickAssigneeArgFromSchema(listSchema, assigneeId))
+    }
+  } else {
+    notices.push(
+      'Kerjan server does not advertise whoami and assignee_id filtering for list_tickets; showing workspace tickets not limited to you.'
+    )
   }
 
   const sizeLimitErrorMessage = (baseMsg: string): string => {
@@ -501,7 +623,6 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
   }
 
   let unfilteredList = extractTicketList(listPayload)
-  let notice: string | null = null
   if (project && !serverFilteredByProject) {
     const matched = unfilteredList.filter((item) => itemMatchesProjectScope(item, projectUpper))
     if (unfilteredList.length > 0 && matched.length === 0 && !unfilteredList.some(itemHasDeterminableProject)) {
@@ -509,15 +630,12 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
         `Kerjan MCP list_tickets does not advertise a project filter argument and returned tickets without project metadata or a "${projectUpper}-" key prefix, so project scope "${project}" cannot be verified.`
       )
     }
-    notice = `Kerjan server does not advertise a project filter for list_tickets; filtered ${matched.length} of ${unfilteredList.length} returned ticket(s) locally for project "${project}". Server pagination limits may hide older tickets.`
+    notices.push(
+      `Kerjan server does not advertise a project filter for list_tickets; filtered ${matched.length} of ${unfilteredList.length} returned ticket(s) locally for project "${project}". Server pagination limits may hide older tickets.`
+    )
     unfilteredList = matched
   }
-  const rawList = unfilteredList.slice(0, options.maxTicketDetails ?? 20)
-  if (rawList.length > 0 && !schemas) {
-    const loaded = await loadSchemas()
-    listSchema = loaded.get('list_tickets')
-    getTicketSchema = loaded.get('get_ticket')
-  }
+  const rawList = filterAndSortKerjanTickets(unfilteredList).slice(0, options.maxTicketDetails ?? 20)
   const getTicketKeyArg = pickGetTicketKeyArgName(getTicketSchema)
 
   const tickets: Omit<TicketRecord, 'follow' | 'correlation'>[] = []
@@ -648,5 +766,10 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
     }
   }
 
-  return { tickets, events, notice }
+  return {
+    tickets,
+    events,
+    notice: notices.length > 0 ? notices.join(' ') : null,
+    ...(assigneeId !== null ? { completedScopes: [`kerjan:assignee:${assigneeId}`] } : {})
+  }
 }

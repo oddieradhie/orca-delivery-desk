@@ -70,12 +70,12 @@ describe('worker integration', () => {
     await second.deactivate()
   })
 
-  test('enforces version v0.2.4, live/demo isolation, and statusBar updates', async () => {
+  test('enforces version v0.3.0, live/demo isolation, and statusBar updates', async () => {
     const worker = await mountTestWorker(workerModule, { secretProtection: 'os-keyring' })
 
     const liveSnap = await worker.request<AppSnapshot>('delivery.getState')
-    assert.equal(liveSnap.version, '0.2.4')
-    assert.equal(liveSnap.versionLabel, 'v0.2.4')
+    assert.equal(liveSnap.version, '0.3.0')
+    assert.equal(liveSnap.versionLabel, 'v0.3.0')
     assert.equal(liveSnap.mode, 'live')
     assert.equal(liveSnap.events.length, 0)
 
@@ -149,7 +149,7 @@ describe('worker integration', () => {
     assert.ok(toggleOut.includes('paused'))
 
     const statusOut = await worker.command<string>('delivery-desk.status')
-    assert.ok(statusOut.includes('v0.2.4'))
+    assert.ok(statusOut.includes('v0.3.0'))
 
     assert.deepEqual(worker.refusals, [])
     await worker.deactivate()
@@ -4053,6 +4053,182 @@ describe('worker integration', () => {
       const afterRemove = await h.request<AppSnapshot>('delivery.getState')
       assert.equal(afterRemove.events.some((e) => e.repo === 'it/grp/a'), false)
       assert.equal(afterRemove.unreadCount, 1)
+    } finally {
+      await h.deactivate()
+      globalThis.fetch = origFetch
+    }
+  })
+
+  test('Kerjan whoami caches id per URL/token, handles 401/500, and upgrades v0.2.4 state without notification burst', async () => {
+    const origFetch = globalThis.fetch
+    let whoamiCalls = 0
+    let whoamiStatus = 200
+    let whoamiId = 42
+    let includeNewTicket = false
+    const seenListArgs: Array<Record<string, unknown>> = []
+
+    const makeRpc = (id: unknown, result: unknown) =>
+      new Response(JSON.stringify({ jsonrpc: '2.0', id, result }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      })
+
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const req = JSON.parse(String(init?.body ?? '{}')) as {
+        id?: unknown
+        method?: string
+        params?: { name?: string; arguments?: Record<string, unknown> }
+      }
+      if (req.method === 'initialize') return makeRpc(req.id, { protocolVersion: '2025-03-26' })
+      if (req.method === 'notifications/initialized') return new Response('', { status: 202 })
+      if (req.method === 'tools/list') {
+        return makeRpc(req.id, {
+          tools: [
+            { name: 'whoami', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
+            {
+              name: 'list_tickets',
+              inputSchema: {
+                type: 'object',
+                properties: { assignee_id: { type: 'integer' } },
+                additionalProperties: false
+              }
+            },
+            { name: 'get_ticket', inputSchema: { type: 'object', additionalProperties: false } }
+          ]
+        })
+      }
+      if (req.method === 'tools/call' && req.params?.name === 'whoami') {
+        whoamiCalls += 1
+        if (whoamiStatus === 401) return new Response('unauthorized', { status: 401 })
+        if (whoamiStatus === 500) return new Response('server error', { status: 500 })
+        return makeRpc(req.id, { structuredContent: { id: whoamiId, name: 'Synth User' } })
+      }
+      if (req.method === 'tools/call' && req.params?.name === 'list_tickets') {
+        seenListArgs.push(req.params.arguments ?? {})
+        const tickets = [
+          { id: 10, key: 'DEMO-10', title: 'My read ticket', status: 'in_progress', updated_at: '2026-12-20T09:00:00Z' },
+          { id: 11, key: 'DEMO-11', title: 'My unread ticket', status: 'todo', updated_at: '2026-12-20T08:00:00Z' },
+          { id: 50, key: 'DEMO-50', title: 'Newly listed mine', status: 'todo', updated_at: '2026-12-20T07:00:00Z' }
+        ]
+        if (includeNewTicket) {
+          tickets.push({ id: 51, key: 'DEMO-51', title: 'Brand new after upgrade', status: 'in_progress', updated_at: '2026-12-21T09:00:00Z' })
+        }
+        return makeRpc(req.id, { structuredContent: { tickets } })
+      }
+      return makeRpc(req.id, {})
+    }) as typeof fetch
+
+    const now = Date.parse('2026-12-20T09:00:00Z')
+    const v024State = createEmptyModeState()
+    v024State.baselineDone = ['kerjan']
+    v024State.baselineScopes = []
+    v024State.followedKeys = ['DEMO-50', 'PRD-2']
+    v024State.seenIds.kerjan = [
+      'kerjan:ticket:PRD-1:todo',
+      'kerjan:ticket:DEMO-10:in_progress',
+      'kerjan:ticket:DEMO-11:todo'
+    ]
+    v024State.tickets = [
+      { key: 'PRD-1', title: 'Other person ticket', state: 'todo', tone: 'gray', repo: '', follow: false, correlation: { status: 'cocok', reason: 'Primary' }, updatedAt: now },
+      { key: 'PRD-2', title: 'Followed other ticket', state: 'todo', tone: 'gray', repo: '', follow: true, correlation: { status: 'cocok', reason: 'Primary' }, updatedAt: now },
+      { key: 'DEMO-10', title: 'My read ticket', state: 'in_progress', tone: 'blue', repo: '', follow: false, correlation: { status: 'cocok', reason: 'Primary' }, updatedAt: now },
+      { key: 'DEMO-11', title: 'My unread ticket', state: 'todo', tone: 'gray', repo: '', follow: false, correlation: { status: 'cocok', reason: 'Primary' }, updatedAt: now }
+    ]
+    v024State.events = [
+      { id: 'kerjan:ticket:PRD-1:todo', provider: 'kerjan', ticketKey: 'PRD-1', kind: 'ticket', title: 'Ticket todo', author: 'Other', subtitle: 'PRD-1', body: 'Other', timestamp: now, unread: true, correlation: { status: 'cocok', reason: 'Primary' } },
+      { id: 'kerjan:ticket:PRD-2:todo', provider: 'kerjan', ticketKey: 'PRD-2', kind: 'ticket', title: 'Ticket todo', author: 'Other', subtitle: 'PRD-2', body: 'Other', timestamp: now, unread: false, correlation: { status: 'cocok', reason: 'Primary' } },
+      { id: 'kerjan:ticket:DEMO-10:in_progress', provider: 'kerjan', ticketKey: 'DEMO-10', kind: 'ticket', title: 'Ticket in_progress', author: 'Me', subtitle: 'DEMO-10', body: 'Mine', timestamp: now, unread: false, correlation: { status: 'cocok', reason: 'Primary' } },
+      { id: 'kerjan:ticket:DEMO-11:todo', provider: 'kerjan', ticketKey: 'DEMO-11', kind: 'ticket', title: 'Ticket todo', author: 'Me', subtitle: 'DEMO-11', body: 'Mine', timestamp: now, unread: true, correlation: { status: 'cocok', reason: 'Primary' } }
+    ]
+    v024State.unreadIds = ['kerjan:ticket:PRD-1:todo', 'kerjan:ticket:DEMO-11:todo']
+    v024State.providerHealth.kerjan.state = 'ok'
+    v024State.providerHealth.kerjan.baselineDone = true
+    v024State.providerHealth.kerjan.lastSuccessAt = now
+
+    const shared = {
+      settings: {
+        ...DEFAULT_SETTINGS,
+        kerjanEnabled: true,
+        kerjanUrl: 'https://kerjan.example.invalid/mcp'
+      },
+      secrets: { 'kerjan.token': 'kj-tok-v025' },
+      storage: { 'deliveryDesk.live.v1': v024State }
+    }
+    let h = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: shared.settings,
+      secrets: shared.secrets,
+      storage: shared.storage
+    })
+    const restart = async () => {
+      const snap = h.data()
+      await h.deactivate()
+      h = await mountTestWorker(workerModule, {
+        secretProtection: 'os-keyring',
+        settings: snap.settings,
+        secrets: snap.secrets,
+        storage: snap.storage
+      })
+    }
+
+    try {
+      // First poll after upgrade from v0.2.4:
+      // - Other people's tickets/events (PRD-1, PRD-2) disappear from tickets & events.
+      // - Unread count reconciles to 1 (DEMO-11 only).
+      // - Newly listed DEMO-50 triggers 0 notifications and stays read (baseline).
+      // - Explicit follow on DEMO-50 is preserved; PRD-1 is not followed.
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      assert.equal(whoamiCalls, 1)
+      assert.deepEqual(seenListArgs[0], { assignee_id: 42 })
+      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 0, 'upgrade must not burst notifications')
+      const afterUpgrade = await h.request<AppSnapshot>('delivery.getState')
+      assert.deepEqual(afterUpgrade.tickets.map((t) => t.key).sort(), ['DEMO-10', 'DEMO-11', 'DEMO-50'])
+      assert.equal(afterUpgrade.events.some((e) => e.ticketKey === 'PRD-1' || e.ticketKey === 'PRD-2'), false)
+      assert.equal(afterUpgrade.unreadCount, 1)
+      assert.equal(afterUpgrade.events.find((e) => e.ticketKey === 'DEMO-10')?.unread, false)
+      assert.equal(afterUpgrade.events.find((e) => e.ticketKey === 'DEMO-11')?.unread, true)
+      assert.equal(afterUpgrade.events.find((e) => e.ticketKey === 'DEMO-50')?.unread, false)
+      assert.equal(afterUpgrade.tickets.find((t) => t.key === 'DEMO-50')?.follow, true)
+
+      // Second poll uses cached whoami id (still 1 call) and notifies for brand new ticket DEMO-51.
+      includeNewTicket = true
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      assert.equal(whoamiCalls, 1, 'whoami id must be cached in memory across polls')
+      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 1)
+      const afterNew = await h.request<AppSnapshot>('delivery.getState')
+      assert.equal(afterNew.events.find((e) => e.ticketKey === 'DEMO-51')?.unread, true)
+      assert.equal(afterNew.unreadCount, 2)
+
+      // Restart re-calls whoami (memory-only cache) and keeps baseline scope (no re-baseline flood).
+      await restart()
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      assert.equal(whoamiCalls, 2, 'whoami cache must be memory-only across restart')
+      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 0)
+
+      // URL change clears cache and re-calls whoami.
+      await h.request('delivery.updateSettings', { kerjanUrl: 'https://kerjan-new.example.invalid/mcp' })
+      await h.request('delivery.saveSecret', { provider: 'kerjan', token: 'kj-tok-new-url', targetUrl: 'https://kerjan-new.example.invalid/mcp' })
+      whoamiId = 88
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      assert.equal(whoamiCalls, 3)
+      assert.deepEqual(seenListArgs[seenListArgs.length - 1], { assignee_id: 88 })
+
+      // Token change with whoami returning 500 keeps unfiltered tickets with notice (never empty).
+      whoamiStatus = 500
+      await h.request('delivery.saveSecret', { provider: 'kerjan', token: 'kj-tok-500', targetUrl: 'https://kerjan-new.example.invalid/mcp' })
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      const after500 = await h.request<AppSnapshot>('delivery.getState')
+      assert.equal(after500.providers.kerjan.state, 'ok')
+      assert.ok(after500.tickets.length > 0)
+      assert.match(after500.providers.kerjan.notice ?? '', /not limited to you/i)
+
+      // Token change with whoami returning 401 stays auth error/backoff.
+      whoamiStatus = 401
+      await h.request('delivery.saveSecret', { provider: 'kerjan', token: 'kj-tok-401', targetUrl: 'https://kerjan-new.example.invalid/mcp' })
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      const after401 = await h.request<AppSnapshot>('delivery.getState')
+      assert.equal(after401.providers.kerjan.state, 'backoff')
+      assert.match(after401.providers.kerjan.lastError ?? '', /401/)
     } finally {
       await h.deactivate()
       globalThis.fetch = origFetch

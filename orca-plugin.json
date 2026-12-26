@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "delivery-desk",
   "name": "Delivery Desk",
-  "version": "0.2.4",
+  "version": "0.3.0",
   "description": "Read-only monitoring inbox for Kerjan tickets, Jira Cloud, Linear, GitHub, GitLab merge requests, and Jenkins builds, with automatic correlation and manual sending to Orca.",
   "author": {
     "name": "oddieradhie"
@@ -73,7 +73,7 @@
         "text": "0",
         "icon": "bell",
         "tone": "neutral",
-        "tooltip": "Delivery Desk v0.2.4: no unread activity",
+        "tooltip": "Delivery Desk v0.3.0: no unread activity",
         "command": "delivery-desk.refresh"
       }
     ],
@@ -142,7 +142,7 @@
       {
         "key": "kerjanEnabled",
         "title": "Enable Kerjan MCP",
-        "description": "Enable read-only polling of the Kerjan MCP endpoint (list_tickets and get_ticket).",
+        "description": "Enable read-only polling of the Kerjan MCP endpoint (whoami, list_tickets, and get_ticket).",
         "type": "boolean",
         "default": false
       },

@@ -1,9 +1,9 @@
-# Delivery Desk v0.2.4
+# Delivery Desk v0.3.0
 
 An Orca plugin that monitors activity from **Jira Cloud**, **Linear**, **GitHub**, **Kerjan (MCP)**, **GitLab** (GitLab.com and self-managed), and **Jenkins** (including multibranch jobs) in one Inbox. Every source is read **read-only**. The plugin correlates activity across sources, then prepares **manual** sending to an Orca Bot or Agent. Nothing is sent automatically.
 
 - Repository: https://github.com/oddieradhie/orca-delivery-desk
-- Version: **0.2.4** (`orca-plugin.json`, `CHANGELOG.md`)
+- Version: **0.3.0** (`orca-plugin.json`, `CHANGELOG.md`)
 - License: [MIT](./LICENSE)
 - Status: published to the Orca catalog at <https://orca.dev/plugins/oddieradhie/orca-delivery-desk>.
 
@@ -55,7 +55,7 @@ All sources are **optional**, off by default, and read-only (polling). There are
 | **Jira Cloud** | New in v0.2.0 | Issues per project, status, comments | 10 projects, 25 issues per page, 2 pages |
 | **Linear** | New in v0.2.0 | Issues per team, status, comments | 5 teams, 25 issues per page, 2 pages |
 | **GitHub** | Expanded in v0.2.2 | Optional repo discovery (`GET /user/repos`), Issues & comments (default on), Pull requests & reviews (default off), GitHub Actions workflow runs (default off) | 5 repos per rotating cycle, up to 500 discovered |
-| Kerjan (MCP) | Existing | `list_tickets`, `get_ticket` | see the Kerjan section |
+| Kerjan (MCP) | Existing | `whoami`, `list_tickets`, `get_ticket` | see the Kerjan section |
 | GitLab | Existing | Merge requests, notes | see the GitLab section |
 | Jenkins | Existing | Builds and multibranch | see the Jenkins section |
 
@@ -180,7 +180,8 @@ All sources are optional and off by default. Enable only the ones you need. The 
 | Kerjan project scope (optional) | `DEMO` |
 | Token | stored in Orca secrets (`kerjan.token`) |
 
-- Tools called: `list_tickets` and `get_ticket` (reads comments and status history). There are no write tools.
+- Tools called: `whoami` (when advertised together with `list_tickets.assignee_id`), `list_tickets`, and `get_ticket` (reads comments and status history). There are no write tools.
+- My tickets only & ordering: when the server advertises both `whoami` and a numeric `assignee_id` argument on `list_tickets`, Delivery Desk calls `whoami` with no arguments, keeps only its numeric `id` in memory (bound to the URL and token, cleared when either changes), and passes `assignee_id` to `list_tickets`. Nothing else from `whoami` is stored or logged. If either is not advertised or `whoami` fails (other than HTTP 401, which stays an authentication error), Delivery Desk falls back to unfiltered workspace tickets and shows a notice that tickets are not limited to you. Before applying the 20-ticket limit, canceled tickets (`canceled_at`) are dropped and the rest are sorted with `in_progress` first, then `todo` and other open states, then `done` (newest `updated_at` first, falling back to highest numeric `id`). On upgrade from v0.2.4, other users' stored tickets and events are cleared on the first successful poll without flooding notifications for newly listed tickets, and explicit follows are preserved.
 - Response size limit & schema awareness: Kerjan MCP inspects `tools/list` once before `list_tickets` when a project scope is set, before `get_ticket` details when the list is non-empty (so advertised key names like `ticket_key` are honored even with a blank scope), or on size-limit retry. It only sends a project filter or numeric page-size argument explicitly advertised in `list_tickets.inputSchema`. If the server does not advertise a project filter, Delivery Desk filters returned tickets locally by project metadata or exact `<PROJECT>-` key prefix without fetching other tickets' details (and errors instead of returning a misleading empty list if scope cannot be verified). `get_ticket` sends only a single key argument matching its schema when available, is skipped if its schema sets `additionalProperties: false` without a recognized key property (including when `properties` is absent), and falls back compatibly to `key` if `tools/list` is unsupported. Responses are capped at **4 MiB** (other providers keep 2 MiB); truncated responses and corrupt JSON inside tool content or SSE streams fail with safe errors naming the RPC step without echoing payloads or tokens.
 - How to get a token: tenant menus vary, so ask your Kerjan administrator for a **read-only** MCP access token scoped to your project, then paste it in Settings and click **Save token**.
 - The endpoint must be Streamable HTTP over `https://` (or opt-in HTTP options below). JSON and SSE responses are supported.
@@ -348,7 +349,7 @@ git diff --check                      # whitespace and line endings
 
 ## Repository Layout
 
-- `orca-plugin.json`: manifest v2 (`id: delivery-desk`, `version: 0.2.4`).
+- `orca-plugin.json`: manifest v2 (`id: delivery-desk`, `version: 0.3.0`).
 - `src/protocol.ts`: data contract, version, and request/event types.
 - `src/worker.ts`: worker entry, panel handlers, polling, and status bar.
 - `src/core/`: redaction and security, correlation, polling coordinator, separate storage, demo dataset, and the Orca bridge.

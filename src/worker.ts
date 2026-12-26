@@ -57,7 +57,7 @@ import { GitLabProjectCache, discoverGitLabProjects, fetchGitLab, parseGitLabSco
 import { JIRA_CLOUD_URL_ERROR, fetchJira, isAtlassianCloudUrl, validateJiraConfig } from './providers/jira'
 import { fetchLinear, validateLinearConfig } from './providers/linear'
 import { fetchJenkins, validateJenkinsConfig } from './providers/jenkins'
-import { fetchKerjanMcp, validateKerjanConfig } from './providers/kerjan'
+import { KerjanAssigneeCache, fetchKerjanMcp, validateKerjanConfig } from './providers/kerjan'
 
 const STATUS_BAR_ITEM_ID = 'delivery-desk-unread'
 
@@ -174,6 +174,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   const bridge = new OrcaBridge({ host: orca.host })
   const gitlabCache = new GitLabProjectCache()
   const githubCache = new GitHubRepoCache()
+  const kerjanAssigneeCache = new KerjanAssigneeCache()
   const KEYRING_READ_ERROR = 'The OS keyring could not be read. Retrying automatically.'
   const secretCache = Object.fromEntries(PROVIDER_IDS.map((p) => [p, null])) as Record<ProviderId, string | null>
   const secretGen = Object.fromEntries(PROVIDER_IDS.map((p) => [p, 0])) as Record<ProviderId, number>
@@ -513,7 +514,9 @@ export default function activate(orca: OrcaWorkerApi): void {
         id: 'kerjan',
         isEnabled: (s) => s.kerjanEnabled,
         isConfigured: guardConfigured('kerjan', validateKerjanConfig),
-        fetch: guardFetch('kerjan', () => fetchKerjanMcp({ settings, token: secretCache.kerjan }))
+        fetch: guardFetch('kerjan', () =>
+          fetchKerjanMcp({ settings, token: secretCache.kerjan, assigneeCache: kerjanAssigneeCache })
+        )
       },
       gitlab: {
         id: 'gitlab',
@@ -769,6 +772,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     poller.resetProvider(p)
     if (p === 'gitlab') gitlabCache.clear()
     if (p === 'github') githubCache.clear()
+    if (p === 'kerjan') kerjanAssigneeCache.clear()
     liveState.events = liveState.events.filter((e) => e.provider !== p)
     liveState.tickets = liveState.tickets.filter((t) => providerOfTicketKey(t.key) !== p)
     liveState.unreadIds = liveState.events.filter((e) => e.unread).map((e) => e.id)
@@ -791,6 +795,16 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (h.state === 'ok' || h.state === 'backoff' || h.state === 'error') {
       h.state = 'ready'
     }
+  }
+
+  const kerjanUrlChanged = (prev: DeliverySettings, next: DeliverySettings): boolean => {
+    const httpFlagsChanged =
+      next.allowLocalHttp !== prev.allowLocalHttp || next.allowPrivateHttp !== prev.allowPrivateHttp
+    const isHttp = (u: string) => u.trim().toLowerCase().startsWith('http://')
+    return (
+      next.kerjanUrl !== prev.kerjanUrl ||
+      (httpFlagsChanged && (isHttp(next.kerjanUrl) || isHttp(prev.kerjanUrl)))
+    )
   }
 
   const changedConnectionProviders = (prev: DeliverySettings, next: DeliverySettings): ProviderId[] => {
@@ -1381,12 +1395,14 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
 
       const changedProviders = changedConnectionProviders(prevSettings, next)
+      const clearKerjanAssignee = kerjanUrlChanged(prevSettings, next)
       const modeChanged = next.demoMode !== prevSettings.demoMode
       if (modeChanged) {
         queuedFullPoll = null
         modeEpoch += 1
       }
       settings = next
+      if (clearKerjanAssignee) kerjanAssigneeCache.clear()
       applyConnectionChanges(changedProviders)
 
       if (modeChanged) {
@@ -1798,12 +1814,14 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   const applyExternalSettings = async (next: DeliverySettings): Promise<void> => {
     const changedProviders = changedConnectionProviders(settings, next)
+    const clearKerjanAssignee = kerjanUrlChanged(settings, next)
     const modeChanged = next.demoMode !== settings.demoMode
     if (modeChanged) {
       queuedFullPoll = null
       modeEpoch += 1
     }
     settings = next
+    if (clearKerjanAssignee) kerjanAssigneeCache.clear()
     applyConnectionChanges(changedProviders)
     if (modeChanged) {
       recentNotifications = []

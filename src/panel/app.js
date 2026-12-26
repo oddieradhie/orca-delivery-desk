@@ -556,7 +556,7 @@
     if (state.loading && !state.snapshot) {
       base.innerHTML =
         '<div class="empty" style="padding-top:90px">' + icon('refresh', 26) +
-        '<p style="margin-top:12px">Loading Delivery Desk v0.2.4…</p></div>';
+        '<p style="margin-top:12px">Loading Delivery Desk v0.3.0…</p></div>';
       return;
     }
     if (state.loadError && !state.snapshot) {

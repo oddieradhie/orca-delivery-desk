@@ -131,8 +131,8 @@ function makeSnapshot(overrides: Partial<AppSnapshot> = {}): AppSnapshot {
     updatedAt: now
   }
   return {
-    version: '0.2.4',
-    versionLabel: 'v0.2.4',
+    version: '0.3.0',
+    versionLabel: 'v0.3.0',
     brand: 'Delivery Desk',
     mode: 'live',
     revision: 1,
@@ -2514,6 +2514,108 @@ window.orca.shell.openExternal = async function (url) {
         return Boolean(card && a && !a.disabled);
       })()`)
       assert.equal(inSameCard, true, 'focus must move to an enabled control inside the same provider card')
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('Inbox and Tickets lists scroll above the footer at 340-1400 px and long detail scrolls at height 500', async () => {
+    const now = 1_700_000_000_000
+    const longBody = Array.from({ length: 40 }, (_, i) => `Detail paragraph ${i + 1}: synthetic long line content for scrolling verification.`).join('\n\n')
+    const events = Array.from({ length: 60 }, (_, i) => ({
+      id: `scroll:kerjan:DEMO-${i + 1}:c1`,
+      provider: 'kerjan' as const,
+      ticketKey: `DEMO-${i + 1}`,
+      kind: 'comment' as const,
+      title: `Comment ${i + 1}`,
+      author: 'Sarah',
+      subtitle: `Sarah · Ticket ${i + 1}`,
+      body: i === 0 ? longBody : `Synthetic event body ${i + 1}`,
+      url: `https://kerjan.example.invalid/tickets/DEMO-${i + 1}`,
+      repo: 'reporting-service',
+      timestamp: now - i * 60_000,
+      unread: i < 5,
+      correlation: { status: 'cocok' as const, reason: 'Matched by key.', matchedBy: ['key' as const] }
+    }))
+    const tickets = Array.from({ length: 60 }, (_, i) => ({
+      key: `DEMO-${i + 1}`,
+      title: `Synthetic ticket ${i + 1}`,
+      state: i % 3 === 0 ? 'In progress' : 'Todo',
+      tone: (i % 3 === 0 ? 'blue' : 'gray') as 'blue' | 'gray',
+      repo: 'reporting-service',
+      url: `https://kerjan.example.invalid/tickets/DEMO-${i + 1}`,
+      follow: false,
+      correlation: { status: 'cocok' as const, reason: 'Matched by key.', matchedBy: ['key' as const] },
+      updatedAt: now - i * 60_000
+    }))
+
+    const page = await openPage(makeSnapshot({ events, tickets, unreadCount: 5 }))
+    try {
+      await waitFor(page, 'document.querySelectorAll(".list .item").length === 60')
+      for (const width of [340, 600, 700, 1000, 1400]) {
+        await page.cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false })
+        for (const tabIndex of [0, 1]) {
+          await page.evaluate(`(() => {
+            const btn = document.querySelector('[data-action="tab"][data-tab="${tabIndex}"]');
+            if (btn) btn.click();
+          })()`)
+          await waitFor(page, 'document.querySelectorAll(".list .item").length === 60')
+          const metrics = await page.evaluate<{
+            clientHeight: number
+            scrollHeight: number
+            scrollTop: number
+            lastBottom: number
+            footTop: number
+          }>(`(() => {
+            const list = document.querySelector('.list');
+            list.scrollTop = 1000000;
+            const last = list.querySelector('.item:last-child').getBoundingClientRect();
+            const foot = document.querySelector('.foot').getBoundingClientRect();
+            return {
+              clientHeight: list.clientHeight,
+              scrollHeight: list.scrollHeight,
+              scrollTop: list.scrollTop,
+              lastBottom: last.bottom,
+              footTop: foot.top
+            };
+          })()`)
+          const tabLabel = tabIndex === 0 ? 'Inbox' : 'Tickets'
+          assert.ok(metrics.scrollHeight > metrics.clientHeight, `${tabLabel} at ${width}px must overflow (${metrics.scrollHeight} <= ${metrics.clientHeight})`)
+          assert.ok(metrics.scrollTop > 0, `${tabLabel} at ${width}px must scroll (scrollTop=${metrics.scrollTop})`)
+          assert.ok(metrics.lastBottom <= metrics.footTop + 1, `${tabLabel} at ${width}px last item must end above footer (${metrics.lastBottom} > ${metrics.footTop})`)
+        }
+      }
+
+      // Check detail pane scrolling at short panel height (500 px).
+      await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1000, height: 500, deviceScaleFactor: 1, mobile: false })
+      await page.evaluate(`(() => {
+        const tab0 = document.querySelector('[data-action="tab"][data-tab="0"]');
+        if (tab0) tab0.click();
+      })()`)
+      await waitFor(page, 'document.querySelectorAll(".list .item").length === 60')
+      await page.evaluate(`document.querySelector('.list .item').click()`)
+      await waitFor(page, 'document.querySelector(".detailbody").scrollHeight > document.querySelector(".detailbody").clientHeight')
+      const detailMetrics = await page.evaluate<{
+        scrollHeight: number
+        clientHeight: number
+        scrollTop: number
+        bodyBottom: number
+        actionTop: number
+      }>(`(() => {
+        const body = document.querySelector('.detailbody');
+        body.scrollTop = 1000000;
+        const bodyRect = body.getBoundingClientRect();
+        const actionRect = document.querySelector('.action').getBoundingClientRect();
+        return {
+          scrollHeight: body.scrollHeight,
+          clientHeight: body.clientHeight,
+          scrollTop: body.scrollTop,
+          bodyBottom: bodyRect.bottom,
+          actionTop: actionRect.top
+        };
+      })()`)
+      assert.ok(detailMetrics.scrollTop > 0, 'detailbody must scroll at height 500')
+      assert.ok(detailMetrics.bodyBottom <= detailMetrics.actionTop + 1, 'detailbody must end above action bar')
     } finally {
       await page.close()
     }
