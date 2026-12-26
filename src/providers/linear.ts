@@ -1,6 +1,7 @@
 import type { ActivityEvent, BadgeTone, DeliverySettings, ProviderFetchResult, TicketRecord } from '../protocol'
 import { linearTicketKey } from '../core/keys'
 import { redactSecrets, sanitizePersonName, truncateText, validateExternalLink } from '../core/security'
+import { mapTicketBucket } from '../core/ticketStatus'
 import { parseScopeList } from './gitlab'
 import { ProviderHttpError, parseRetryAfterMs, safeFetchText } from './http'
 
@@ -22,7 +23,7 @@ export interface LinearProviderOptions {
 }
 
 const ISSUES_QUERY = `query DeliveryIssues($teams: [String!], $since: DateTimeOrDuration!, $first: Int!, $after: String) {
-  issues(first: $first, after: $after, orderBy: updatedAt, filter: { team: { key: { in: $teams } }, updatedAt: { gte: $since } }) {
+  issues(first: $first, after: $after, orderBy: updatedAt, filter: { team: { key: { in: $teams } }, assignee: { isMe: { eq: true } }, updatedAt: { gte: $since } }) {
     pageInfo { hasNextPage endCursor }
     nodes {
       id identifier title url updatedAt
@@ -190,7 +191,9 @@ function collectIssue(
   const ticketKey = linearTicketKey(identifier)
   const title = truncateText(redactSecrets(issue.title ?? identifier, extraSecrets), 180)
   const statusName = redactSecrets(issue.state?.name ?? 'No status', extraSecrets)
-  const tone = linearStateTone(issue.state?.type)
+  const statusCategory = issue.state?.type
+  const statusBucket = mapTicketBucket({ provider: 'linear', state: statusName, statusCategory })
+  const tone = linearStateTone(statusCategory)
   const updatedAt = pickTimestamp(issue.updatedAt, now)
   const issueUrl = validateExternalLink(issue.url)
   const teamKey = issue.team?.key ?? ''
@@ -202,6 +205,9 @@ function collectIssue(
     key: ticketKey,
     title,
     state: statusName,
+    provider: 'linear',
+    ...(statusCategory ? { statusCategory } : {}),
+    statusBucket,
     tone,
     repo: '',
     url: issueUrl,

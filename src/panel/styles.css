@@ -203,24 +203,89 @@ aside {
   flex-direction: column;
 }
 .nav {
-  gap: 18px;
-  padding: 0 15px;
+  gap: 12px;
+  padding: 0 12px;
   border-bottom: 1px solid var(--line);
   flex: none;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
-.nav button {
+.nav::-webkit-scrollbar { display: none; }
+.nav button[role="tab"] {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   font-weight: 550;
   color: var(--mut);
-  padding: 13px 0 11px;
+  padding: 11px 0 9px;
   border-bottom: 2px solid transparent;
-  font-size: 13px;
+  font-size: 12.5px;
   white-space: nowrap;
+  flex: none;
 }
-.nav button.on { color: #c6cbff; border-color: #9ea6ff; }
-html.light #app .nav button.on { color: #3640a3; border-color: #4f5bd5; }
+.nav button[role="tab"].on { color: #c6cbff; border-color: #9ea6ff; }
+html.light #app .nav button[role="tab"].on { color: #3640a3; border-color: #4f5bd5; }
+.inbox-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  padding: 0 13px 10px;
+  flex: none;
+}
+.stat-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--event-bg);
+  min-width: 0;
+  text-align: left;
+}
+.stat-btn:hover { background: var(--soft); }
+.stat-btn[aria-pressed="true"] {
+  border-color: var(--hi);
+  background: var(--active-bg);
+  color: var(--txt);
+}
+.stat-btn .stat-num {
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+.stat-btn .stat-label {
+  font-size: 10.5px;
+  color: var(--mut);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.src-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--txt);
+  opacity: 0.88;
+}
+.people-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--mut);
+}
+.list {
+  padding: 0 7px 10px;
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+  scrollbar-width: thin;
+  scrollbar-color: #444754 transparent;
+}
 .num {
   background: #3c4268;
   color: #d6dbff;
@@ -1071,5 +1136,7 @@ html.light #app .hint-box.warn {
   .link svg:last-child { display: none; }
   .demo { padding: 1px 4px; }
   .drawer .check { font-size: 11.5px; }
-  .nav { gap: 10px; padding: 0 10px; }
+  .nav { gap: 9px; padding: 0 10px; }
+  .nav button[role="tab"] { font-size: 12px; gap: 4px; }
+  .inbox-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 0 10px 8px; }
 }

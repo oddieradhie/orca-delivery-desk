@@ -2,10 +2,14 @@ import { createHash } from 'node:crypto'
 import type { ActivityEvent, BadgeTone, DeliverySettings, ProviderFetchResult, TicketRecord } from '../protocol'
 import { APP_BRAND, APP_VERSION } from '../protocol'
 import { redactSecrets, sanitizePersonName, truncateText, validateExternalLink, validateServiceUrl } from '../core/security'
+import { mapTicketBucket } from '../core/ticketStatus'
 import { ProviderHttpError, safeFetchText } from './http'
 
 const MCP_PROTOCOL_VERSION = '2025-03-26'
 export const KERJAN_MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+export const KERJAN_MAX_OPEN_TICKETS = 200
+export const KERJAN_MAX_DONE_TICKETS = 20
+const KERJAN_DETAIL_CONCURRENCY = 4
 const LIST_LIMIT_CANDIDATES = ['limit', 'page_size', 'per_page', 'max_results', 'pageSize', 'perPage', 'maxResults'] as const
 const LIST_PROJECT_CANDIDATES = ['project', 'project_key', 'projectKey', 'project_code', 'projectCode'] as const
 const GET_TICKET_KEY_CANDIDATES = ['key', 'ticket_key', 'ticketKey', 'id'] as const
@@ -71,6 +75,8 @@ export interface KerjanProviderOptions {
   settings: DeliverySettings
   token: string | null
   assigneeCache?: KerjanAssigneeCache
+  previousTickets?: ReadonlyMap<string, { state: string; updatedAt: number }>
+  detailConcurrency?: number
   fetchImpl?: typeof fetch
   timeoutMs?: number
   maxTicketDetails?: number
@@ -188,6 +194,38 @@ function ticketNumericId(item: RawRecord): number {
   const key = pickString(item, ['key', 'ticket_key', 'code'])
   const match = /-(\d+)$/.exec(key)
   return match ? Number(match[1]) : 0
+}
+
+function capKerjanTickets(list: readonly RawRecord[], maxTotal?: number): RawRecord[] {
+  if (typeof maxTotal === 'number' && Number.isFinite(maxTotal) && maxTotal >= 0) {
+    return list.slice(0, maxTotal)
+  }
+  const open: RawRecord[] = []
+  const done: RawRecord[] = []
+  for (const item of list) {
+    const state = pickString(item, ['status', 'state', 'stage']) || 'Open'
+    const bucket = mapTicketBucket({ provider: 'kerjan', state })
+    if (bucket === 'done') {
+      if (done.length < KERJAN_MAX_DONE_TICKETS) done.push(item)
+    } else if (open.length < KERJAN_MAX_OPEN_TICKETS) {
+      open.push(item)
+    }
+  }
+  return [...open, ...done]
+}
+
+async function mapWithConcurrency<T, R>(items: readonly T[], limit: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let nextIdx = 0
+  const workers = Array.from({ length: Math.min(Math.max(1, limit), items.length) }, async () => {
+    while (true) {
+      const idx = nextIdx++
+      if (idx >= items.length) return
+      results[idx] = await fn(items[idx], idx)
+    }
+  })
+  await Promise.all(workers)
+  return results
 }
 
 function filterAndSortKerjanTickets(list: readonly RawRecord[]): RawRecord[] {
@@ -660,7 +698,7 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
     )
     unfilteredList = matched
   }
-  const rawList = filterAndSortKerjanTickets(unfilteredList).slice(0, options.maxTicketDetails ?? 20)
+  const rawList = capKerjanTickets(filterAndSortKerjanTickets(unfilteredList), options.maxTicketDetails)
   const getTicketKeyArg = pickGetTicketKeyArgName(getTicketSchema)
 
   let memberMap: Map<number, string> | null = null
@@ -727,13 +765,25 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
   const tickets: Omit<TicketRecord, 'follow' | 'correlation'>[] = []
   const events: Omit<ActivityEvent, 'unread' | 'isBaseline' | 'correlation'>[] = []
   const now = Date.now()
+  const prevMap = options.previousTickets
+  const concurrency = Math.max(1, options.detailConcurrency ?? KERJAN_DETAIL_CONCURRENCY)
 
-  for (const item of rawList) {
+  const fetched = await mapWithConcurrency(rawList, concurrency, async (item) => {
     const baseKey = pickString(item, ['key', 'ticket_key', 'id', 'code']).toUpperCase()
-    if (!baseKey) continue
+    if (!baseKey) return null
+
+    const summaryState = pickString(item, ['status', 'state', 'stage']) || 'Open'
+    const summaryBucket = mapTicketBucket({ provider: 'kerjan', state: summaryState })
+    const summaryUpdatedAt = parseOptionalTimestamp(item.updated_at ?? item.updatedAt)
+    const prev = prevMap?.get(baseKey)
+    const unchangedDone =
+      summaryBucket === 'done' &&
+      prev !== undefined &&
+      prev.state === summaryState &&
+      (summaryUpdatedAt === null || prev.updatedAt === summaryUpdatedAt)
 
     let detail: RawRecord = item
-    if (getTicketKeyArg) {
+    if (getTicketKeyArg && !unchangedDone) {
       try {
         // L2: get_ticket accepts exactly one ticket key argument (never add extra arguments).
         const detailPayload = await callTool('get_ticket', { [getTicketKeyArg]: baseKey })
@@ -745,6 +795,12 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
         // Keep list summary when detail call fails for one ticket
       }
     }
+    return { item, baseKey, detail }
+  })
+
+  for (const entry of fetched) {
+    if (!entry) continue
+    const { item, baseKey, detail } = entry
 
     const title = truncateText(
       redactSecrets(
@@ -755,6 +811,7 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
     )
     const state =
       pickString(detail, ['status', 'state', 'stage']) || pickString(item, ['status', 'state', 'stage']) || 'Open'
+    const statusBucket = mapTicketBucket({ provider: 'kerjan', state })
     const repo =
       pickString(detail, ['repo', 'repository', 'service', 'component', 'project']) ||
       pickString(item, ['repo', 'repository', 'project'])
@@ -770,6 +827,8 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
       key: baseKey,
       title,
       state,
+      provider: 'kerjan',
+      statusBucket,
       tone: mapTicketTone(state),
       repo,
       url,

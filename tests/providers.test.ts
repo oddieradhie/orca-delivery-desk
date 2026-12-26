@@ -11,7 +11,7 @@ import {
 } from '../src/providers/gitlab'
 import { safeFetchText } from '../src/providers/http'
 import { buildJenkinsJobApiUrl, fetchJenkins, validateJenkinsConfig } from '../src/providers/jenkins'
-import { fetchGitHub } from '../src/providers/github'
+import { GitHubRepoCache, fetchGitHub } from '../src/providers/github'
 import { fetchJira, validateJiraConfig } from '../src/providers/jira'
 import { KERJAN_MAX_RESPONSE_BYTES, KerjanAssigneeCache, fetchKerjanMcp, parseMcpResponseBody, validateKerjanConfig } from '../src/providers/kerjan'
 import { fetchLinear } from '../src/providers/linear'
@@ -1820,14 +1820,134 @@ describe('providers (synthetic fixtures)', () => {
         return makeRpc(req.id, {})
       }
     })
-    assert.equal(sortedRes.tickets.length, 20)
+    // Default keeps ALL 7 open tickets + up to 20 done tickets (19 non-canceled done = 26 total).
+    assert.equal(sortedRes.tickets.length, 26)
     assert.equal(sortedRes.tickets.some((t) => t.key === 'DEMO-2'), false, 'canceled ticket must be dropped')
     assert.deepEqual(
       sortedRes.tickets.slice(0, 7).map((t) => t.key),
       ['DEMO-8', 'DEMO-7', 'DEMO-6', 'DEMO-9', 'DEMO-5', 'DEMO-4', 'DEMO-3']
     )
     assert.equal(sortedRes.tickets[7].state, 'done')
-    assert.equal(sortedRes.tickets.some((t) => t.key === 'DEMO-1'), false, 'oldest done ticket should be sliced off at 20')
+
+    // Explicit maxTicketDetails: 20 still caps total at 20.
+    const cappedRes = await fetchKerjanMcp({
+      settings: baseSettings,
+      token: 'kj-tok-sort',
+      maxTicketDetails: 20,
+      fetchImpl: async (_url, init) => {
+        const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string; params?: { name?: string } }
+        if (req.method === 'initialize') return makeRpc(req.id, { protocolVersion: '2025-03-26' })
+        if (req.method === 'notifications/initialized') return new Response('', { status: 202 })
+        if (req.method === 'tools/list') return makeRpc(req.id, { tools: fullTools })
+        if (req.method === 'tools/call' && req.params?.name === 'whoami') return makeRpc(req.id, { structuredContent: { id: 42 } })
+        if (req.method === 'tools/call' && req.params?.name === 'list_tickets') {
+          return makeRpc(req.id, { structuredContent: { tickets: unsortedTickets } })
+        }
+        return makeRpc(req.id, {})
+      }
+    })
+    assert.equal(cappedRes.tickets.length, 20)
+    assert.equal(cappedRes.tickets.some((t) => t.key === 'DEMO-1'), false, 'oldest done ticket should be sliced off at 20')
+  })
+
+  test('Kerjan skips get_ticket for unchanged done tickets and respects concurrency bound; Linear uses isMe; GitHub uses /user assignee', async () => {
+    const makeRpc = (id: unknown, result: unknown) => makeResponse(JSON.stringify({ jsonrpc: '2.0', id, result }))
+    let inFlight = 0
+    let maxInFlight = 0
+    const detailedKeys: string[] = []
+    const kjTools = [
+      { name: 'list_tickets', inputSchema: { type: 'object', properties: {} } },
+      { name: 'get_ticket', inputSchema: { type: 'object', properties: { key: { type: 'string' } } } }
+    ]
+    const prev = new Map<string, { state: string; updatedAt: number }>([
+      ['DEMO-DONE-SAME', { state: 'done', updatedAt: Date.parse('2026-12-20T00:00:00Z') }]
+    ])
+    const kjRes = await fetchKerjanMcp({
+      settings: { ...DEFAULT_SETTINGS, kerjanEnabled: true, kerjanUrl: 'https://kerjan.example.invalid/mcp' },
+      token: 'kj-smart',
+      previousTickets: prev,
+      detailConcurrency: 2,
+      fetchImpl: async (_url, init) => {
+        const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string; params?: { name?: string; arguments?: { key?: string } } }
+        if (req.method === 'initialize') return makeRpc(req.id, { protocolVersion: '2025-03-26' })
+        if (req.method === 'notifications/initialized') return new Response('', { status: 202 })
+        if (req.method === 'tools/list') return makeRpc(req.id, { tools: kjTools })
+        if (req.method === 'tools/call' && req.params?.name === 'list_tickets') {
+          return makeRpc(req.id, {
+            structuredContent: {
+              tickets: [
+                { key: 'DEMO-OPEN-1', title: 'Open 1', status: 'in_progress', updated_at: '2026-12-20T01:00:00Z' },
+                { key: 'DEMO-OPEN-2', title: 'Open 2', status: 'todo', updated_at: '2026-12-20T01:00:00Z' },
+                { key: 'DEMO-OPEN-3', title: 'Open 3', status: 'in_review', updated_at: '2026-12-20T01:00:00Z' },
+                { key: 'DEMO-DONE-SAME', title: 'Done same', status: 'done', updated_at: '2026-12-20T00:00:00Z' }
+              ]
+            }
+          })
+        }
+        if (req.method === 'tools/call' && req.params?.name === 'get_ticket') {
+          detailedKeys.push(String(req.params.arguments?.key))
+          inFlight += 1
+          maxInFlight = Math.max(maxInFlight, inFlight)
+          await new Promise((r) => setTimeout(r, 10))
+          inFlight -= 1
+          return makeRpc(req.id, { structuredContent: { key: req.params.arguments?.key, title: 'Detail', status: 'in_progress' } })
+        }
+        return makeRpc(req.id, {})
+      }
+    })
+    assert.equal(kjRes.tickets.length, 4)
+    assert.equal(detailedKeys.includes('DEMO-DONE-SAME'), false, 'unchanged done ticket must skip get_ticket')
+    assert.equal(detailedKeys.length, 3)
+    assert.ok(maxInFlight <= 2, `concurrency bound exceeded: ${maxInFlight}`)
+
+    // Linear sends assignee: { isMe: { eq: true } }.
+    let linearQuery = ''
+    await fetchLinear({
+      settings: { ...DEFAULT_SETTINGS, linearEnabled: true, linearTeams: 'ENG' },
+      token: 'lin-me',
+      fetchImpl: async (_url, init) => {
+        linearQuery = String((JSON.parse(String(init?.body ?? '{}')) as { query?: string }).query ?? '')
+        return makeResponse(JSON.stringify({ data: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } }))
+      }
+    })
+    assert.match(linearQuery, /assignee:\s*\{\s*isMe:\s*\{\s*eq:\s*true\s*\}\s*\}/)
+
+    // GitHub resolves GET /user, passes assignee=<login>, caches login, and warns when /user fails (non-401).
+    let userCalls = 0
+    const issueUrls: string[] = []
+    const ghCache = new GitHubRepoCache()
+    const ghFetch: typeof fetch = async (url) => {
+      const u = String(url)
+      if (u.endsWith('/user')) {
+        userCalls += 1
+        return makeResponse(JSON.stringify({ login: 'octo-me' }))
+      }
+      if (u.includes('/issues/comments')) return makeResponse('[]')
+      issueUrls.push(u)
+      return makeResponse(JSON.stringify([
+        { number: 1, title: 'Mine', state: 'open', updated_at: new Date().toISOString(), assignee: { login: 'octo-me' } },
+        { number: 2, title: 'Other', state: 'open', updated_at: new Date().toISOString(), assignee: { login: 'someone-else' } }
+      ]))
+    }
+    const ghSettings: DeliverySettings = { ...DEFAULT_SETTINGS, githubEnabled: true, githubRepos: 'example/svc', githubIssuesEnabled: true, githubPullsEnabled: false, githubActionsEnabled: false }
+    const g1 = await fetchGitHub({ settings: ghSettings, token: 'gh-me-tok', cache: ghCache, fetchImpl: ghFetch })
+    assert.equal(userCalls, 1)
+    assert.ok(issueUrls[0].includes('assignee=octo-me'))
+    assert.deepEqual(g1.tickets.map((t) => t.key), ['GH:example/svc#1'])
+    await fetchGitHub({ settings: ghSettings, token: 'gh-me-tok', cache: ghCache, fetchImpl: ghFetch })
+    assert.equal(userCalls, 1, 'GitHub login must be cached per token')
+
+    const gFail = await fetchGitHub({
+      settings: ghSettings,
+      token: 'gh-fail-tok',
+      fetchImpl: async (url) => {
+        if (String(url).endsWith('/user')) return new Response('err', { status: 500 })
+        if (String(url).includes('/issues/comments')) return makeResponse('[]')
+        return makeResponse(JSON.stringify([{ number: 3, title: 'Fallback', state: 'open', updated_at: new Date().toISOString() }]))
+      }
+    })
+    assert.equal(gFail.tickets.length, 1)
+    assert.match(gFail.notice ?? '', /not limited to you/i)
   })
 
   test('ticket people (assignee/creator) are resolved via list_members for Kerjan, populated for Jira/Linear/GitHub, redacted, bounded, and never emails', async () => {

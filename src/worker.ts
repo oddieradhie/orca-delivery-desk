@@ -514,9 +514,20 @@ export default function activate(orca: OrcaWorkerApi): void {
         id: 'kerjan',
         isEnabled: (s) => s.kerjanEnabled,
         isConfigured: guardConfigured('kerjan', validateKerjanConfig),
-        fetch: guardFetch('kerjan', () =>
-          fetchKerjanMcp({ settings, token: secretCache.kerjan, assigneeCache: kerjanAssigneeCache })
-        )
+        fetch: guardFetch('kerjan', () => {
+          const previousTickets = new Map<string, { state: string; updatedAt: number }>()
+          for (const t of liveState.tickets) {
+            if (providerOfTicketKey(t.key) === 'kerjan') {
+              previousTickets.set(t.key, { state: t.state, updatedAt: t.updatedAt })
+            }
+          }
+          return fetchKerjanMcp({
+            settings,
+            token: secretCache.kerjan,
+            assigneeCache: kerjanAssigneeCache,
+            previousTickets
+          })
+        })
       },
       gitlab: {
         id: 'gitlab',

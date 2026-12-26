@@ -181,7 +181,7 @@ describe('Jira Cloud fetch', () => {
 
     const result = await fetchJira({ settings, token: 'token-sintetis-uji', fetchImpl })
     assert.equal(bodies.length, 2)
-    assert.equal(bodies[0].jql, 'project in ("SYN", "LAY") AND updated >= -7d ORDER BY updated DESC')
+    assert.equal(bodies[0].jql, 'project in ("SYN", "LAY") AND assignee = currentUser() AND updated >= -7d ORDER BY updated DESC')
     assert.equal(bodies[0].maxResults, 25)
     assert.equal(bodies[1].nextPageToken, 'halaman-2')
     assert.ok(auths.every((a) => a.startsWith('Basic ')))

@@ -126,9 +126,68 @@
     return false;
   }
 
+  const TABS = [
+    { id: 'inbox', label: 'Inbox', icon: 'inbox' },
+    { id: 'board', label: 'Board', icon: 'ci' },
+    { id: 'sprint', label: 'Sprint', icon: 'refresh' },
+    { id: 'backlog', label: 'Backlog', icon: 'ticket' },
+    { id: 'activity', label: 'Activity', icon: 'bell' }
+  ];
+  const TAB_IDS = TABS.map((t) => t.id);
+  const DONE_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
+  const REVIEW_NAME_RE = /(?:^|[\s_-])(review|in[\s_-]?review|qa|uat|verif\w*|testing)(?:$|[\s_-])/i;
+
+  function ticketBucketOf(t) {
+    if (t && t.statusBucket) return t.statusBucket;
+    const provider = (t && t.provider) || trackerOfKey(t && t.key);
+    const rawState = String((t && t.state) || '').trim();
+    const normState = rawState.toLowerCase().replace(/[\s-]+/g, '_');
+    const cat = String((t && t.statusCategory) || '').trim().toLowerCase();
+    if (provider === 'jira' && cat) {
+      if (cat === 'done') return 'done';
+      if (cat === 'indeterminate') return REVIEW_NAME_RE.test(rawState) ? 'review' : 'in_progress';
+      if (cat === 'new' || cat === 'to do' || cat === 'todo') return 'todo';
+    }
+    if (provider === 'linear' && cat) {
+      if (cat === 'completed') return 'done';
+      if (cat === 'canceled') return 'other';
+      if (cat === 'started') return REVIEW_NAME_RE.test(rawState) ? 'review' : 'in_progress';
+      if (cat === 'unstarted' || cat === 'backlog' || cat === 'triage') return 'todo';
+    }
+    if (provider === 'github' && cat) {
+      if (cat === 'closed') return 'done';
+      if (cat === 'open') return REVIEW_NAME_RE.test(rawState) ? 'review' : 'todo';
+    }
+    if (/^(done|closed|resolved|released|completed)$/.test(normState)) return 'done';
+    if (REVIEW_NAME_RE.test(rawState)) return 'review';
+    if (/^(in_progress|doing|active|dev|development|started)$/.test(normState)) return 'in_progress';
+    if (/^(todo|to_do|not_started|open|backlog|new|planned|triage|unstarted)$/.test(normState)) return 'todo';
+    return 'other';
+  }
+
+  function inboxBucketOrder(b) {
+    if (b === 'in_progress') return 0;
+    if (b === 'review') return 1;
+    if (b === 'todo') return 2;
+    if (b === 'other') return 3;
+    return 4;
+  }
+
+  function normalizeTab(raw) {
+    if (typeof raw === 'string' && TAB_IDS.includes(raw)) return raw;
+    return 'inbox';
+  }
+
+  function tabLabelOf(id) {
+    const found = TABS.find((t) => t.id === id);
+    return found ? found.label : 'Inbox';
+  }
+
   const state = {
     snapshot: null,
-    tab: 0,
+    tab: 'inbox',
+    inboxStatusFilter: 'all',
+    scrollByTab: {},
     query: '',
     filter: 'All',
     selectedEventId: null,
@@ -290,17 +349,30 @@
     state.toastTimer = setTimeout(() => { box.textContent = ''; }, 8000);
   }
 
+  function activityEventsOf(snap) {
+    if (!snap || !Array.isArray(snap.events)) return [];
+    return snap.events.filter((e) => e.kind !== 'ticket');
+  }
+
   function currentEvent() {
     const snap = state.snapshot;
     if (!snap || snap.events.length === 0) return null;
+    if (state.tab === 'activity') {
+      const act = activityEventsOf(snap);
+      return act.find((e) => e.id === state.selectedEventId) || act[0] || null;
+    }
     return snap.events.find((e) => e.id === state.selectedEventId) || snap.events[0];
   }
 
   function currentTicket() {
     const snap = state.snapshot;
     if (!snap) return null;
+    if (state.tab === 'inbox' && state.selectedTicketKey) {
+      const hit = snap.tickets.find((t) => t.key === state.selectedTicketKey);
+      if (hit) return hit;
+    }
     const ev = currentEvent();
-    const key = state.tab === 1 && state.selectedTicketKey ? state.selectedTicketKey : (ev ? ev.ticketKey : null);
+    const key = ev ? ev.ticketKey : state.selectedTicketKey;
     if (key) {
       const hit = snap.tickets.find((t) => t.key === key);
       if (hit) return hit;
@@ -332,17 +404,69 @@
     return (PROVIDER_NAMES[ev.provider] || '') === state.filter;
   }
 
-  function ticketMatchesFilter(ticket) {
+  function ticketMatchesBaseFilter(ticket) {
     const snap = state.snapshot;
+    const provider = ticket.provider || trackerOfKey(ticket.key);
     const q = state.query.trim().toLowerCase();
     if (q) {
-      const hay = [ticket.key, ticket.title, ticket.repo, ticket.state].join(' ').toLowerCase();
+      const hay = [
+        ticket.key,
+        ticket.title,
+        ticket.repo,
+        ticket.state,
+        ticket.assignee || '',
+        ticket.creator || '',
+        PROVIDER_NAMES[provider] || ''
+      ].join(' ').toLowerCase();
       if (!hay.includes(q)) return false;
     }
     if (state.filter === 'All') return true;
     if (state.filter === 'Following') return ticket.follow;
     if (state.filter === 'Unread') return snap.events.some((e) => e.ticketKey === ticket.key && e.unread);
-    return snap.events.some((e) => e.ticketKey === ticket.key && PROVIDER_NAMES[e.provider] === state.filter);
+    return (PROVIDER_NAMES[provider] || '') === state.filter;
+  }
+
+  function inboxEligibleTickets(snap) {
+    const cutoff = Date.now() - DONE_LOOKBACK_MS;
+    return snap.tickets.filter((t) => {
+      if (!ticketMatchesBaseFilter(t)) return false;
+      const b = ticketBucketOf(t);
+      if (b === 'done') return (t.updatedAt || 0) >= cutoff;
+      return true;
+    });
+  }
+
+  function renderInboxDashboard(tickets) {
+    let inProgress = 0;
+    let review = 0;
+    let todo = 0;
+    let done = 0;
+    for (const t of tickets) {
+      const b = ticketBucketOf(t);
+      if (b === 'in_progress') inProgress += 1;
+      else if (b === 'review') review += 1;
+      else if (b === 'todo') todo += 1;
+      else if (b === 'done') done += 1;
+    }
+    const items = [
+      { id: 'in_progress', label: 'In progress', count: inProgress },
+      { id: 'review', label: 'Review', count: review },
+      { id: 'todo', label: 'To do', count: todo },
+      { id: 'done', label: 'Done (7d)', count: done }
+    ];
+    return (
+      '<div class="inbox-stats" role="group" aria-label="Filter Inbox by status">' +
+      items.map((it) => {
+        const pressed = state.inboxStatusFilter === it.id;
+        return (
+          '<button type="button" class="stat-btn" data-action="inbox-status" data-status="' + it.id + '" aria-pressed="' + (pressed ? 'true' : 'false') + '">' +
+          '<span class="stat-num">' + it.count + '</span>' +
+          '<span class="stat-label">' + esc(it.label) + '</span>' +
+          '</button>'
+        );
+      }).join('') +
+      '</div>'
+    );
   }
 
   function renderItems() {
@@ -350,8 +474,8 @@
     const snap = state.snapshot;
     if (!container || !snap) return;
 
-    if (state.tab === 0) {
-      const filtered = snap.events.filter(matchesFilter);
+    if (state.tab === 'activity') {
+      const filtered = activityEventsOf(snap).filter(matchesFilter);
       if (filtered.length === 0) {
         container.innerHTML = renderEmptyList(snap);
         return;
@@ -376,25 +500,51 @@
       return;
     }
 
-    const filteredTickets = snap.tickets.filter(ticketMatchesFilter);
+    if (state.tab === 'board' || state.tab === 'sprint' || state.tab === 'backlog') {
+      container.innerHTML =
+        '<div class="empty">' +
+        '<p style="margin:6px 0"><b>' + esc(tabLabelOf(state.tab)) + '</b> view is loading in the next update.</p>' +
+        '</div>';
+      return;
+    }
+
+    const baseTickets = inboxEligibleTickets(snap);
+    const statsEl = $('inboxStatsSlot');
+    if (statsEl) statsEl.innerHTML = renderInboxDashboard(baseTickets);
+
+    const filteredTickets = baseTickets
+      .filter((t) => state.inboxStatusFilter === 'all' || ticketBucketOf(t) === state.inboxStatusFilter)
+      .slice()
+      .sort((a, b) => {
+        const diff = inboxBucketOrder(ticketBucketOf(a)) - inboxBucketOrder(ticketBucketOf(b));
+        if (diff !== 0) return diff;
+        return (b.updatedAt || 0) - (a.updatedAt || 0);
+      });
+
     if (filteredTickets.length === 0) {
       container.innerHTML = renderEmptyList(snap);
       return;
     }
     const activeTicket = currentTicket();
     container.innerHTML = filteredTickets.map((t) => {
+      const provider = t.provider || trackerOfKey(t.key);
+      const provName = PROVIDER_NAMES[provider] || provider;
       const focus = activeTicket && activeTicket.key === t.key;
       const hasUnread = snap.events.some((e) => e.ticketKey === t.key && e.unread);
+      const people = [];
+      if (t.assignee) people.push('Assigned to ' + esc(t.assignee));
+      if (t.creator) people.push('Created by ' + esc(t.creator));
       return (
         '<button type="button" class="item ' + (focus ? 'active' : '') + '" data-action="choose-ticket" data-key="' + esc(t.key) + '" ' +
-        'aria-label="' + esc(t.key + ' ' + t.title) + '"' + (focus ? ' aria-current="true"' : '') + '>' +
-        '<span class="mark">' + icon('ticket', 17) + '</span>' +
+        'aria-label="' + esc(provName + ' ' + t.key + ' ' + t.title) + '"' + (focus ? ' aria-current="true"' : '') + '>' +
+        mark(provider) +
         '<span class="grow">' +
-        '<span class="spread"><span class="line"><span class="mono">' + esc(t.key) + '</span>' +
+        '<span class="spread"><span class="line"><span class="src-label">' + esc(provName) + '</span><span class="mono">' + esc(t.key) + '</span>' +
         (hasUnread ? '<span class="unread" title="Has unread activity"></span>' : '') +
         '</span><span class="tiny">' + esc(relTime(t.updatedAt)) + '</span></span>' +
         '<span class="cut title">' + esc(t.title) + '</span>' +
         '<span class="line">' + tag(t.state, t.tone) + (t.follow ? icon('bell', 13) : '') + '</span>' +
+        (people.length > 0 ? '<span class="people-line">' + people.map((p) => '<span>' + p + '</span>').join('') + '</span>' : '') +
         '</span></button>'
       );
     }).join('');
@@ -528,7 +678,7 @@
 
     return (
       '<div class="detailbody">' +
-      '<button type="button" class="back" data-action="go-back">' + icon('back', 14) + 'Back to ' + (state.tab === 1 ? 'Tickets' : 'Inbox') + '</button>' +
+      '<button type="button" class="back" data-action="go-back">' + icon('back', 14) + 'Back to ' + esc(tabLabelOf(state.tab)) + '</button>' +
       '<div class="spread">' +
       '<div class="line" style="flex-wrap:wrap"><span class="mono">' + esc(keyLabel) + '</span>' + stateBadge + tag(corrMeta.label, corrMeta.cls) + '</div>' +
       (ticket
@@ -596,6 +746,20 @@
       );
     }).join('');
 
+    const activityUnread = activityEventsOf(snap).filter((e) => e.unread).length;
+    const tabsHtml = TABS.map((t) => {
+      const on = state.tab === t.id;
+      const badge = t.id === 'activity' && activityUnread > 0
+        ? ' <span class="num" data-activity-unread="true">' + activityUnread + '</span>'
+        : '';
+      return (
+        '<button type="button" role="tab" id="tab-' + t.id + '" aria-selected="' + (on ? 'true' : 'false') + '" ' +
+        'aria-controls="view-panel" tabindex="' + (on ? '0' : '-1') + '" ' +
+        'class="' + (on ? 'on' : '') + '" data-action="tab" data-tab="' + t.id + '">' +
+        icon(t.icon, 14) + esc(t.label) + badge + '</button>'
+      );
+    }).join('');
+
     base.innerHTML =
       '<header class="bar">' +
       '<div class="line brand-wrap">' + LOGO_SVG +
@@ -611,22 +775,21 @@
       '</div></header>' +
       '<div class="page ' + (state.detailOpen ? 'open' : '') + '">' +
       '<aside>' +
-      '<div class="nav">' +
-      '<button type="button" class="' + (state.tab === 0 ? 'on' : '') + '" data-action="tab" data-tab="0">' +
-      icon('inbox', 16) + 'Inbox' + (snap.unreadCount ? ' <span class="num">' + snap.unreadCount + '</span>' : '') + '</button>' +
-      '<button type="button" class="' + (state.tab === 1 ? 'on' : '') + '" data-action="tab" data-tab="1">' +
-      icon('ticket', 16) + 'Tickets</button>' +
-      '<div class="grow"></div>' +
-      '<button type="button" class="icon" title="Mark all as read" aria-label="Mark all as read" data-action="mark-all">' + icon('check', 16) + '</button>' +
-      '</div>' +
+      '<div class="nav" role="tablist" aria-label="Delivery views">' + tabsHtml + '</div>' +
+      '<div id="view-panel" role="tabpanel" aria-labelledby="tab-' + esc(state.tab) + '" style="display:flex;flex-direction:column;flex:1;min-height:0">' +
       '<div class="search">' +
       '<label class="grow">' + icon('search', 15) +
       '<input type="search" id="searchInput" placeholder="' + esc(state.filter === 'All' ? 'Search tickets or activity' : state.filter) + '" ' +
       'aria-label="Search tickets or activity" value="' + esc(state.query) + '"></label>' +
       '<button type="button" class="icon ' + (state.filter === 'All' ? '' : 'on') + '" title="Filter activity" aria-label="Filter activity" data-action="open-filters">' +
       icon('filter', 16) + '</button>' +
+      (state.tab === 'activity'
+        ? '<button type="button" class="icon" title="Mark all as read" aria-label="Mark all as read" data-action="mark-all">' + icon('check', 16) + '</button>'
+        : '') +
       '</div>' +
+      (state.tab === 'inbox' ? '<div id="inboxStatsSlot"></div>' : '') +
       '<div class="list" id="items"></div>' +
+      '</div>' +
       '</aside>' +
       '<section class="detail">' + renderDetail(snap) + '</section>' +
       '</div>' +
@@ -637,7 +800,10 @@
 
     renderItems();
     const listEl = $('items');
-    if (listEl) listEl.scrollTop = oldScroll;
+    if (listEl) {
+      const saved = state.scrollByTab[state.tab];
+      listEl.scrollTop = typeof saved === 'number' ? saved : oldScroll;
+    }
     updateCountdown();
   }
 
@@ -2042,9 +2208,19 @@
     if (action === 'go-back') { state.detailOpen = false; render(); return; }
 
     if (action === 'tab') {
-      state.tab = Number(el.getAttribute('data-tab')) === 1 ? 1 : 0;
+      const curList = $('items');
+      if (curList) state.scrollByTab[state.tab] = curList.scrollTop;
+      const nextTab = normalizeTab(el.getAttribute('data-tab'));
+      state.tab = nextTab;
       state.detailOpen = false;
       render();
+      return;
+    }
+
+    if (action === 'inbox-status') {
+      const st = el.getAttribute('data-status') || 'all';
+      state.inboxStatusFilter = state.inboxStatusFilter === st ? 'all' : st;
+      renderItems();
       return;
     }
 
@@ -2111,7 +2287,7 @@
     if (action === 'open-notify' || action === 'jump-event') {
       const id = el.getAttribute('data-id');
       if (state.drawerKind) closeLayer();
-      state.tab = 0;
+      state.tab = 'activity';
       state.filter = 'All';
       state.query = '';
       state.selectedEventId = id;
@@ -2124,6 +2300,8 @@
     }
 
     if (action === 'choose-event') {
+      const curList = $('items');
+      if (curList) state.scrollByTab[state.tab] = curList.scrollTop;
       const id = el.getAttribute('data-id');
       state.selectedEventId = id;
       const ev = state.snapshot && state.snapshot.events.find((e) => e.id === id);
@@ -2138,6 +2316,8 @@
     }
 
     if (action === 'choose-ticket') {
+      const curList = $('items');
+      if (curList) state.scrollByTab[state.tab] = curList.scrollTop;
       const key = el.getAttribute('data-key');
       state.selectedTicketKey = key;
       const ev = state.snapshot && state.snapshot.events.find((e) => e.ticketKey === key);
@@ -2916,6 +3096,30 @@
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && $('layer') && $('layer').firstChild) {
         closeLayer();
+        return;
+      }
+      const tabBtn = e.target && e.target.closest ? e.target.closest('[role="tab"][data-tab]') : null;
+      if (tabBtn && (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'Home' || e.key === 'End')) {
+        const tabs = Array.from(document.querySelectorAll('[role="tab"][data-tab]'));
+        const curIdx = tabs.indexOf(tabBtn);
+        if (curIdx < 0) return;
+        e.preventDefault();
+        const nextIdx =
+          e.key === 'Home' ? 0
+            : e.key === 'End' ? tabs.length - 1
+              : e.key === 'ArrowRight' ? (curIdx + 1) % tabs.length
+                : (curIdx - 1 + tabs.length) % tabs.length;
+        const nextTab = tabs[nextIdx];
+        const nextId = nextTab && nextTab.getAttribute('data-tab');
+        if (nextId) {
+          const curList = $('items');
+          if (curList) state.scrollByTab[state.tab] = curList.scrollTop;
+          state.tab = normalizeTab(nextId);
+          state.detailOpen = false;
+          render();
+          const focused = $('tab-' + state.tab);
+          if (focused) focused.focus({ preventScroll: true });
+        }
       }
     });
   }

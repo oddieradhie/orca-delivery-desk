@@ -1,6 +1,7 @@
 import type { ActivityEvent, BadgeTone, DeliverySettings, ProviderFetchResult, TicketRecord } from '../protocol'
 import { jiraTicketKey } from '../core/keys'
 import { redactSecrets, sanitizePersonName, truncateText, validateExternalLink, validateServiceUrl } from '../core/security'
+import { mapTicketBucket } from '../core/ticketStatus'
 import { parseScopeList } from './gitlab'
 import { ProviderHttpError, safeFetchText } from './http'
 
@@ -153,7 +154,7 @@ export async function fetchJira(options: JiraProviderOptions): Promise<ProviderF
   }
   const extraSecrets = [token, auth]
   const url = `${urlCheck.url}/rest/api/3/search/jql`
-  const jql = `project in (${projects.map((p) => `"${p}"`).join(', ')}) AND updated >= -${LOOKBACK_DAYS}d ORDER BY updated DESC`
+  const jql = `project in (${projects.map((p) => `"${p}"`).join(', ')}) AND assignee = currentUser() AND updated >= -${LOOKBACK_DAYS}d ORDER BY updated DESC`
   const now = Date.now()
   const tickets: Omit<TicketRecord, 'follow' | 'correlation'>[] = []
   const events: Omit<ActivityEvent, 'unread' | 'isBaseline' | 'correlation'>[] = []
@@ -258,7 +259,9 @@ function collectIssue(
   const ticketKey = jiraTicketKey(key)
   const title = truncateText(redactSecrets(fields.summary ?? key, extraSecrets), 180)
   const statusName = redactSecrets(fields.status?.name ?? 'No status', extraSecrets)
-  const tone = statusTone(fields.status?.statusCategory?.key)
+  const statusCategory = fields.status?.statusCategory?.key
+  const statusBucket = mapTicketBucket({ provider: 'jira', state: statusName, statusCategory })
+  const tone = statusTone(statusCategory)
   const updatedAt = pickTimestamp(fields.updated, now)
   const issueUrl = validateExternalLink(`${baseUrl}/browse/${encodeURIComponent(key)}`)
   const projectKey = fields.project?.key ?? ''
@@ -270,6 +273,9 @@ function collectIssue(
     key: ticketKey,
     title,
     state: statusName,
+    provider: 'jira',
+    ...(statusCategory ? { statusCategory } : {}),
+    statusBucket,
     tone,
     repo: '',
     url: issueUrl,

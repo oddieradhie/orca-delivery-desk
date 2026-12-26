@@ -12,6 +12,7 @@ import type {
 import { extractTicketKeys } from '../core/correlate'
 import { githubTicketKey } from '../core/keys'
 import { redactSecrets, sanitizeErrorMessage, sanitizePersonName, truncateText, validateExternalLink } from '../core/security'
+import { mapTicketBucket } from '../core/ticketStatus'
 import { parseScopeList } from './gitlab'
 import { ProviderHttpError, safeFetchText } from './http'
 
@@ -138,6 +139,7 @@ export class GitHubRepoCache {
   private readonly ttlMs: number
   private generation = 0
   private lastTokenFp: string | null = null
+  private userLogin: string | null = null
   private entries = new Map<string, CachedRepoList>()
   private cursors = new Map<string, number>()
   private baselineSeen = new Map<string, Set<string>>()
@@ -208,8 +210,19 @@ export class GitHubRepoCache {
     return allRepos.every((r) => seen.has(r.toLowerCase()))
   }
 
+  getUserLogin(token: string): string | null {
+    this.ensureContext(hashToken(token))
+    return this.userLogin
+  }
+
+  setUserLogin(token: string, login: string): void {
+    this.ensureContext(hashToken(token))
+    this.userLogin = login
+  }
+
   clear(): void {
     this.generation += 1
+    this.userLogin = null
     this.entries.clear()
     this.cursors.clear()
     this.baselineSeen.clear()
@@ -560,6 +573,12 @@ export async function fetchGitHub(options: GitHubProviderOptions): Promise<Provi
 
   let reposWithHardErrorOnly = 0
   let lastBatchHardError: unknown = null
+  let githubLogin: string | null = null
+  if (options.settings.githubIssuesEnabled && selectedRepos.length > 0) {
+    const resolvedUser = await resolveAuthenticatedGitHubLogin(token, headers, extraSecrets, timeoutMs, options.cache, options.fetchImpl)
+    githubLogin = resolvedUser.login
+    if (resolvedUser.notice) notices.push(resolvedUser.notice)
+  }
 
   for (const repoObj of selectedRepos) {
     const repo = repoObj.fullName
@@ -569,7 +588,7 @@ export async function fetchGitHub(options: GitHubProviderOptions): Promise<Provi
 
     if (options.settings.githubIssuesEnabled) {
       try {
-        await fetchIssuesForRepo(repo, since, headers, extraSecrets, now, timeoutMs, options.fetchImpl, tickets, events)
+        await fetchIssuesForRepo(repo, since, githubLogin, headers, extraSecrets, now, timeoutMs, options.fetchImpl, tickets, events)
         completedScopes.push(`github:${repo.toLowerCase()}:issues`)
       } catch (err) {
         if (isRateLimitError(err)) throw err
@@ -654,9 +673,51 @@ export async function fetchGitHub(options: GitHubProviderOptions): Promise<Provi
   }
 }
 
+async function resolveAuthenticatedGitHubLogin(
+  token: string,
+  headers: Record<string, string>,
+  extraSecrets: readonly string[],
+  timeoutMs: number,
+  cache: GitHubRepoCache | undefined,
+  fetchImpl: typeof fetch | undefined
+): Promise<{ login: string | null; notice?: string }> {
+  const cached = cache?.getUserLogin(token)
+  if (cached) return { login: cached }
+  try {
+    const res = await safeFetchText(`${API}/user`, {
+      headers,
+      expectedOrigin: API,
+      timeoutMs,
+      extraSecrets,
+      fetchImpl
+    })
+    const parsed = JSON.parse(res.text) as unknown
+    const login =
+      parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof (parsed as GitHubUserApi).login === 'string'
+        ? (parsed as GitHubUserApi).login!.trim()
+        : ''
+    if (!login) {
+      return {
+        login: null,
+        notice: 'Could not determine your GitHub username (GET /user returned no login); showing repository issues not limited to you.'
+      }
+    }
+    cache?.setUserLogin(token, login)
+    return { login }
+  } catch (err) {
+    if (err instanceof ProviderHttpError && err.status === 401) throw err
+    if (isRateLimitError(err)) throw err
+    return {
+      login: null,
+      notice: 'Could not determine your GitHub username (GET /user failed); showing repository issues not limited to you.'
+    }
+  }
+}
+
 async function fetchIssuesForRepo(
   repo: string,
   since: string,
+  assigneeLogin: string | null,
   headers: Record<string, string>,
   extraSecrets: readonly string[],
   now: number,
@@ -665,14 +726,25 @@ async function fetchIssuesForRepo(
   tickets: Omit<TicketRecord, 'follow' | 'correlation'>[],
   events: Omit<ActivityEvent, 'unread' | 'isBaseline' | 'correlation'>[]
 ): Promise<void> {
+  const assigneeLower = assigneeLogin ? assigneeLogin.toLowerCase() : null
+  const assigneeParam = assigneeLogin ? `&assignee=${encodeURIComponent(assigneeLogin)}` : ''
   const issuesSeen = new Set<number>()
   for (let page = 1; page <= MAX_PAGES; page++) {
-    const url = `${API}/repos/${repoPath(repo)}/issues?state=all&sort=updated&direction=desc&since=${encodeURIComponent(since)}&per_page=${PAGE_SIZE}&page=${page}`
+    const url = `${API}/repos/${repoPath(repo)}/issues?state=all&sort=updated&direction=desc&since=${encodeURIComponent(since)}${assigneeParam}&per_page=${PAGE_SIZE}&page=${page}`
     const res = await safeFetchText(url, { headers, expectedOrigin: API, timeoutMs, extraSecrets, fetchImpl })
     const items = JSON.parse(res.text) as GitHubIssue[]
     if (!Array.isArray(items)) break
     for (const item of items) {
       if (!item || typeof item.number !== 'number' || item.pull_request) continue
+      if (assigneeLower) {
+        const assignedLogins = [
+          item.assignee?.login,
+          ...(Array.isArray(item.assignees) ? item.assignees.map((a) => a?.login) : [])
+        ]
+          .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+          .map((x) => x.toLowerCase())
+        if (assignedLogins.length > 0 && !assignedLogins.includes(assigneeLower)) continue
+      }
       issuesSeen.add(item.number)
       collectIssue(repo, item, extraSecrets, now, tickets, events)
     }
@@ -886,6 +958,8 @@ function collectIssue(
   const issueUrl = validateExternalLink(issue.html_url)
   const author = redactSecrets(issue.user?.login ?? 'GitHub', extraSecrets)
   const stateLabel = closed ? 'Closed' : 'Open'
+  const statusCategory = closed ? 'closed' : 'open'
+  const statusBucket = mapTicketBucket({ provider: 'github', state: stateLabel, statusCategory })
   const assigneeName = sanitizePersonName(
     issue.assignee?.name || issue.assignee?.login || issue.assignees?.[0]?.name || issue.assignees?.[0]?.login,
     extraSecrets
@@ -896,6 +970,9 @@ function collectIssue(
     key: ticketKey,
     title,
     state: stateLabel,
+    provider: 'github',
+    statusCategory,
+    statusBucket,
     tone: closed ? 'violet' : 'blue',
     repo,
     url: issueUrl,

@@ -7,6 +7,7 @@ export type ProviderId = 'kerjan' | 'gitlab' | 'jenkins' | 'jira' | 'linear' | '
 export const PROVIDER_IDS: readonly ProviderId[] = ['kerjan', 'gitlab', 'jenkins', 'jira', 'linear', 'github']
 export type PollIntervalSec = 30 | 60 | 180
 export type BadgeTone = 'blue' | 'red' | 'green' | 'amber' | 'gray' | 'violet'
+export type TicketStatusBucket = 'todo' | 'in_progress' | 'review' | 'done' | 'other'
 export type CorrelationStatus = 'cocok' | 'tidak_cocok' | 'ambigu' | 'belum_terhubung'
 export type ProviderHealthState =
   | 'ok'
@@ -73,6 +74,9 @@ export interface TicketRecord {
   key: string
   title: string
   state: string
+  statusCategory?: string
+  statusBucket?: TicketStatusBucket
+  provider?: ProviderId
   tone: BadgeTone
   repo: string
   url?: string

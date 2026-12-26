@@ -455,6 +455,7 @@ window.__handlers['delivery.listBotChats'] = async function (input) {
 `
     const page = await openPage(makeSnapshot(), scenario)
     try {
+      await click(page, '[data-action="tab"][data-tab="activity"]')
       await openComposeReady(page)
       const initialBot = await page.evaluate<string>('document.getElementById("composeBot").value')
       assert.equal(initialBot, '')
@@ -474,6 +475,7 @@ window.__handlers['delivery.listBotChats'] = async function (input) {
       assert.ok(optionValues.includes('chat-active'))
 
       await selectValue(page, 'composeChat', '__home__')
+      await click(page, '[data-action="tab"][data-tab="activity"]')
       await waitFor(page, '!document.querySelector(\'[data-action="compose-preview"]\').disabled')
       await click(page, '[data-action="compose-preview"]')
       await waitFor(page, 'Boolean(document.querySelector("[data-action=\\"send-confirm\\"]"))')
@@ -498,6 +500,7 @@ window.__handlers['delivery.listBotChats'] = async function (input) {
 
       await selectValue(page, 'composeAgent', 'codex')
       await selectValue(page, 'composeWorkspace', 'ws-1')
+      await click(page, '[data-action="tab"][data-tab="activity"]')
       await waitFor(page, '!document.querySelector(\'[data-action="compose-preview"]\').disabled')
       await click(page, '[data-action="compose-preview"]')
       await waitFor(page, 'Boolean(document.querySelector("[data-action=\\"send-confirm\\"]"))')
@@ -536,6 +539,7 @@ window.__handlers['delivery.listBotChats'] = function (input) {
 `
     const page = await openPage(makeSnapshot(), scenario)
     try {
+      await click(page, '[data-action="tab"][data-tab="activity"]')
       await openComposeReady(page)
       await selectValue(page, 'composeBot', 'Delivery')
       await waitFor(page, 'Boolean(window.__resolveSlowA)')
@@ -581,6 +585,7 @@ window.__handlers['delivery.listBotChats'] = async function () {
       await selectValue(page, 'composeBot', 'Delivery')
       await waitFor(page, 'document.querySelectorAll("#composeChat option").length >= 2')
       await selectValue(page, 'composeChat', 'chat-active')
+      await click(page, '[data-action="tab"][data-tab="activity"]')
       await waitFor(page, '!document.querySelector(\'[data-action="compose-preview"]\').disabled')
       await click(page, '[data-action="compose-preview"]')
       await waitFor(page, 'Boolean(document.querySelector("[data-action=\\"send-confirm\\"]"))')
@@ -630,10 +635,12 @@ window.__handlers['delivery.sendToOrca'] = function (input, options) {
 `
     const page = await openPage(makeSnapshot(), scenario)
     try {
+      await click(page, '[data-action="tab"][data-tab="activity"]')
       await openComposeReady(page)
       await selectValue(page, 'composeBot', 'Delivery')
       await waitFor(page, 'document.querySelectorAll("#composeChat option").length >= 2')
       await selectValue(page, 'composeChat', 'chat-active')
+      await click(page, '[data-action="tab"][data-tab="activity"]')
       await waitFor(page, '!document.querySelector(\'[data-action="compose-preview"]\').disabled')
       await click(page, '[data-action="compose-preview"]')
       await waitFor(page, 'Boolean(document.querySelector("[data-action=\\"send-confirm\\"]"))')
@@ -712,10 +719,12 @@ window.__handlers['delivery.sendToOrca'] = async function () {
 `
     const page = await openPage(makeSnapshot(), scenario)
     try {
+      await click(page, '[data-action="tab"][data-tab="activity"]')
       await openComposeReady(page)
       await selectValue(page, 'composeBot', 'Delivery')
       await waitFor(page, 'document.querySelectorAll("#composeChat option").length >= 2')
       await selectValue(page, 'composeChat', 'chat-active')
+      await click(page, '[data-action="tab"][data-tab="activity"]')
       await waitFor(page, '!document.querySelector(\'[data-action="compose-preview"]\').disabled')
       await click(page, '[data-action="compose-preview"]')
       await waitFor(page, 'Boolean(document.querySelector("[data-action=\\"send-confirm\\"]"))')
@@ -742,10 +751,12 @@ window.__handlers['delivery.sendToOrca'] = async function () {
 `
     const page = await openPage(makeSnapshot(), scenario)
     try {
+      await click(page, '[data-action="tab"][data-tab="activity"]')
       await openComposeReady(page)
       await selectValue(page, 'composeBot', 'Delivery')
       await waitFor(page, 'document.querySelectorAll("#composeChat option").length >= 2')
       await selectValue(page, 'composeChat', 'chat-active')
+      await click(page, '[data-action="tab"][data-tab="activity"]')
       await waitFor(page, '!document.querySelector(\'[data-action="compose-preview"]\').disabled')
       await click(page, '[data-action="compose-preview"]')
       await waitFor(page, 'Boolean(document.querySelector("[data-action=\\"send-confirm\\"]"))')
@@ -801,6 +812,7 @@ window.__handlers['delivery.sendToOrca'] = async function (input, options) {
     const ticketA = snapshotA.tickets[0]
     const page = await openPage(snapshotA, scenario)
     try {
+      await click(page, '[data-action="tab"][data-tab="activity"]')
       await openComposeReady(page)
       // Polling inserts B before A while selectedEventId is still null and compose stays open.
       const snapshotB = makeSnapshot({
@@ -836,6 +848,7 @@ window.__handlers['delivery.sendToOrca'] = async function (input, options) {
       await selectValue(page, 'composeBot', 'Delivery')
       await waitFor(page, 'document.querySelectorAll("#composeChat option").length >= 2')
       await selectValue(page, 'composeChat', 'chat-active')
+      await click(page, '[data-action="tab"][data-tab="activity"]')
       await waitFor(page, '!document.querySelector(\'[data-action="compose-preview"]\').disabled')
       await click(page, '[data-action="compose-preview"]')
       await waitFor(page, 'Boolean(document.querySelector("[data-action=\\"send-confirm\\"]"))')
@@ -952,6 +965,7 @@ window.__handlers['delivery.sendToOrca'] = async function (input) {
     const ticketB = { ...ticketA, key: 'DEMO-102', title: 'Tiket B', updatedAt: ticketA.updatedAt + 10_000 }
     const page = await openPage(snapshotA, LINKS_SCENARIO)
     try {
+      await click(page, '[data-action="tab"][data-tab="activity"]')
       await click(page, '[data-action="open-links"]')
       await waitFor(page, 'document.getElementById("layer").innerText.includes("DEMO-101 · Ekspor CSV")')
 
@@ -1004,6 +1018,8 @@ window.__handlers['delivery.removeLink'] = async function () {
     const ticketB = { ...ticketA, key: 'DEMO-102', title: 'Tiket B', updatedAt: ticketA.updatedAt + 10_000 }
     const page = await openPage(snapshotA, scenario)
     try {
+      await click(page, '[data-action="tab"][data-tab="activity"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="open-links"]\'))')
       await click(page, '[data-action="open-links"]')
       await waitFor(page, 'document.getElementById("layer").innerText.includes("DEMO-101 · Ekspor CSV")')
 
@@ -1067,6 +1083,7 @@ window.__handlers['delivery.sendToOrca'] = async function (input) {
       await selectValue(page, 'composeBot', 'Delivery')
       await waitFor(page, 'document.querySelectorAll("#composeChat option").length >= 2')
       await selectValue(page, 'composeChat', 'chat-active')
+      await click(page, '[data-action="tab"][data-tab="activity"]')
       await waitFor(page, '!document.querySelector(\'[data-action="compose-preview"]\').disabled')
       await click(page, '[data-action="compose-preview"]')
       await waitFor(page, 'Boolean(document.querySelector("[data-action=\\"send-confirm\\"]"))')
@@ -1133,6 +1150,7 @@ window.__handlers['delivery.sendToOrca'] = async function (input) {
 `
     const page = await openPage(makeSnapshot(), scenario)
     try {
+      await click(page, '[data-action="tab"][data-tab="activity"]')
       await openComposeReady(page)
       const composeText = await page.evaluate<string>('document.getElementById("layer").innerText')
       assert.ok(composeText.includes('no_active_sender_terminal'))
@@ -1140,6 +1158,7 @@ window.__handlers['delivery.sendToOrca'] = async function (input) {
       await selectValue(page, 'composeBot', 'Delivery')
       await waitFor(page, 'document.querySelectorAll("#composeChat option").length >= 2')
       await selectValue(page, 'composeChat', 'chat-active')
+      await click(page, '[data-action="tab"][data-tab="activity"]')
       await waitFor(page, '!document.querySelector(\'[data-action="compose-preview"]\').disabled')
       await click(page, '[data-action="compose-preview"]')
       await waitFor(page, 'Boolean(document.querySelector("[data-action=\\"send-confirm\\"]"))')
@@ -1170,6 +1189,7 @@ window.__handlers['delivery.sendToOrca'] = async function (input) {
       tickets: [],
       unreadCount: 3
     }))
+    await click(page, '[data-action="tab"][data-tab="activity"]')
     await click(page, '[data-action="open-filters"]')
     await waitFor(page, 'Boolean(document.querySelector(\'[data-action="set-filter"][data-filter="Jira"]\'))')
     await click(page, '[data-action="set-filter"][data-filter="Jira"]')
@@ -1750,6 +1770,7 @@ window.__handlers['delivery.deleteSecret'] = async function (input) {
     })
     const page = await openPage(snap)
     try {
+      await click(page, '[data-action="tab"][data-tab="activity"]')
       for (const theme of ['dark', 'light'] as const) {
         await page.evaluate(`(() => {
           document.documentElement.classList.remove('dark', 'light');
@@ -2145,6 +2166,7 @@ window.__handlers['delivery.listBotChats'] = async function () {
       await selectValue(page, 'composeBot', 'Delivery')
       await waitFor(page, 'document.querySelectorAll("#composeChat option").length >= 3')
       await selectValue(page, 'composeChat', '__home__')
+      await click(page, '[data-action="tab"][data-tab="activity"]')
       await waitFor(page, '!document.querySelector(\'[data-action="compose-preview"]\').disabled')
       await click(page, '[data-action="compose-preview"]')
       await waitFor(page, 'Boolean(document.getElementById("previewMsg"))')
@@ -2568,9 +2590,9 @@ window.orca.shell.openExternal = async function (url) {
       await waitFor(page, 'document.querySelectorAll(".list .item").length === 60')
       for (const width of [340, 600, 700, 1000, 1400]) {
         await page.cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false })
-        for (const tabIndex of [0, 1]) {
+        for (const tabId of ['inbox', 'activity'] as const) {
           await page.evaluate(`(() => {
-            const btn = document.querySelector('[data-action="tab"][data-tab="${tabIndex}"]');
+            const btn = document.querySelector('[data-action="tab"][data-tab="${tabId}"]');
             if (btn) btn.click();
           })()`)
           await waitFor(page, 'document.querySelectorAll(".list .item").length === 60')
@@ -2593,7 +2615,7 @@ window.orca.shell.openExternal = async function (url) {
               footTop: foot.top
             };
           })()`)
-          const tabLabel = tabIndex === 0 ? 'Inbox' : 'Tickets'
+          const tabLabel = tabId === 'inbox' ? 'Inbox' : 'Activity'
           assert.ok(metrics.scrollHeight > metrics.clientHeight, `${tabLabel} at ${width}px must overflow (${metrics.scrollHeight} <= ${metrics.clientHeight})`)
           assert.ok(metrics.scrollTop > 0, `${tabLabel} at ${width}px must scroll (scrollTop=${metrics.scrollTop})`)
           assert.ok(metrics.lastBottom <= metrics.footTop + 1, `${tabLabel} at ${width}px last item must end above footer (${metrics.lastBottom} > ${metrics.footTop})`)
@@ -2603,7 +2625,7 @@ window.orca.shell.openExternal = async function (url) {
       // Check detail pane scrolling at short panel height (500 px).
       await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1000, height: 500, deviceScaleFactor: 1, mobile: false })
       await page.evaluate(`(() => {
-        const tab0 = document.querySelector('[data-action="tab"][data-tab="0"]');
+        const tab0 = document.querySelector('[data-action="tab"][data-tab="activity"]');
         if (tab0) tab0.click();
       })()`)
       await waitFor(page, 'document.querySelectorAll(".list .item").length === 60')
@@ -2928,6 +2950,92 @@ window.orca.shell.openExternal = async function (url) {
       await waitFor(page, 'window.__getStateCalls === 1', 5500)
       await new Promise((r) => setTimeout(r, 1400))
       assert.equal(await page.evaluate<number>('window.__getStateCalls'), 1, 'must refetch only once per stale nextPollAt (no loop)')
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('C1 tabs (Inbox, Board, Sprint, Backlog, Activity), Inbox dashboard counts/filter/people/order, Activity hides plain ticket events, and unread badge moves to Activity', async () => {
+    const now = Date.now()
+    const day = 24 * 60 * 60 * 1000
+    const snap = makeSnapshot({
+      unreadCount: 3,
+      tickets: [
+        { key: 'DEMO-1', title: 'Done old (9d)', state: 'Done', provider: 'kerjan', statusBucket: 'done', tone: 'green', repo: '', follow: false, assignee: 'Alex', correlation: { status: 'cocok', reason: 'r' }, updatedAt: now - 9 * day },
+        { key: 'DEMO-2', title: 'Done recent (2d)', state: 'Done', provider: 'kerjan', statusBucket: 'done', tone: 'green', repo: '', follow: false, assignee: 'Alex', creator: 'Sarah', correlation: { status: 'cocok', reason: 'r' }, updatedAt: now - 2 * day },
+        { key: 'JIRA:SYN-1', title: 'Todo Jira', state: 'To Do', provider: 'jira', statusCategory: 'new', statusBucket: 'todo', tone: 'gray', repo: '', follow: false, assignee: 'Alex', creator: 'Dan', correlation: { status: 'cocok', reason: 'r' }, updatedAt: now - 10_000 },
+        { key: 'LINEAR:ENG-2', title: 'Review Linear', state: 'In Review', provider: 'linear', statusCategory: 'started', statusBucket: 'review', tone: 'amber', repo: '', follow: false, assignee: 'Alex', correlation: { status: 'cocok', reason: 'r' }, updatedAt: now - 5_000 },
+        { key: 'GH:example/svc#9', title: 'WIP GitHub', state: 'Open', provider: 'github', statusCategory: 'open', statusBucket: 'in_progress', tone: 'blue', repo: 'example/svc', follow: false, assignee: 'Alex', creator: 'octo', correlation: { status: 'cocok', reason: 'r' }, updatedAt: now - 1_000 }
+      ],
+      events: [
+        { id: 'ev-plain', provider: 'kerjan', ticketKey: 'DEMO-2', kind: 'ticket', title: 'Ticket done', author: 'Sarah', subtitle: 'plain repeat', body: 'repeat', timestamp: now - 1000, unread: true, correlation: { status: 'cocok', reason: 'r' } },
+        { id: 'ev-comment', provider: 'jira', ticketKey: 'JIRA:SYN-1', kind: 'comment', title: 'New comment', author: 'Dan', subtitle: 'SYN-1', body: 'Real comment', timestamp: now - 2000, unread: true, correlation: { status: 'cocok', reason: 'r' } },
+        { id: 'ev-mr', provider: 'gitlab', ticketKey: null, kind: 'mr', title: 'MR !9 opened', author: 'Ben', subtitle: 'repo', body: 'Unlinked MR', timestamp: now - 3000, unread: true, correlation: { status: 'belum_terhubung', reason: 'none' } }
+      ]
+    })
+    const page = await openPage(snap)
+    try {
+      await waitFor(page, 'document.querySelectorAll(\'[role="tab"]\').length === 5')
+      const tabOrder = await page.evaluate<string[]>('Array.from(document.querySelectorAll(\'[role="tab"]\')).map(b => b.getAttribute("data-tab"))')
+      assert.deepEqual(tabOrder, ['inbox', 'board', 'sprint', 'backlog', 'activity'])
+
+      // Unread badge sits on Activity tab ONLY (count 2, excluding plain ticket event).
+      assert.equal(await page.evaluate<string>('document.querySelector("#tab-inbox .num") ? document.querySelector("#tab-inbox .num").textContent : ""'), '')
+      assert.equal(await page.evaluate<string>('document.querySelector("#tab-activity .num").textContent'), '2')
+
+      // Inbox counts exclude 9-day-old Done ticket, rows ordered in_progress -> review -> todo -> done.
+      const stats = await page.evaluate<string[]>('Array.from(document.querySelectorAll(".stat-btn .stat-num")).map(el => el.textContent)')
+      assert.deepEqual(stats, ['1', '1', '1', '1'])
+      const rowKeys = await page.evaluate<string[]>('Array.from(document.querySelectorAll("#items .item")).map(el => el.getAttribute("data-key"))')
+      assert.deepEqual(rowKeys, ['GH:example/svc#9', 'LINEAR:ENG-2', 'JIRA:SYN-1', 'DEMO-2'])
+      const rowText = await page.evaluate<string>('document.querySelector("#items").innerText')
+      assert.match(rowText, /GitHub/)
+      assert.match(rowText, /Linear/)
+      assert.match(rowText, /Jira/)
+      assert.match(rowText, /Kerjan/)
+      assert.match(rowText, /Assigned to Alex/)
+      assert.match(rowText, /Created by Dan/)
+
+      // Filter button toggles pressed state and filters rows.
+      await click(page, '.stat-btn[data-status="review"]')
+      assert.equal(await page.evaluate<string>('document.querySelector(\'.stat-btn[data-status="review"]\').getAttribute("aria-pressed")'), 'true')
+      assert.equal(await page.evaluate<number>('document.querySelectorAll("#items .item").length'), 1)
+      await click(page, '.stat-btn[data-status="review"]')
+      assert.equal(await page.evaluate<number>('document.querySelectorAll("#items .item").length'), 4)
+
+      // Source filter updates counts and rows together.
+      await click(page, '[data-action="open-filters"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="set-filter"][data-filter="Jira"]\'))')
+      await click(page, '[data-action="set-filter"][data-filter="Jira"]')
+      assert.deepEqual(await page.evaluate<string[]>('Array.from(document.querySelectorAll(".stat-btn .stat-num")).map(el => el.textContent)'), ['0', '0', '1', '0'])
+      assert.equal(await page.evaluate<number>('document.querySelectorAll("#items .item").length'), 1)
+      await click(page, '[data-action="open-filters"]')
+      await click(page, '[data-action="set-filter"][data-filter="All"]')
+
+      // Activity tab hides plain kind="ticket" event and keeps comment + unlinked MR.
+      await click(page, '#tab-activity')
+      await waitFor(page, 'document.querySelectorAll("#items .item").length === 2')
+      const actText = await page.evaluate<string>('document.querySelector("#items").innerText')
+      assert.ok(!actText.includes('Ticket done'), 'plain ticket event must not appear in Activity')
+      assert.ok(actText.includes('New comment'))
+      assert.ok(actText.includes('MR !9 opened'))
+
+      // Keyboard ArrowRight switches tab from inbox -> board.
+      await click(page, '#tab-inbox')
+      await page.evaluate('document.getElementById("tab-inbox").focus();')
+      await page.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39, nativeVirtualKeyCode: 39 })
+      await page.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39, nativeVirtualKeyCode: 39 })
+      assert.equal(await page.evaluate<string>('document.querySelector("#tab-board").getAttribute("aria-selected")'), 'true')
+
+      // Narrow 340 px dark & light has zero app overflow and all 5 tabs reachable.
+      for (const theme of ['dark', 'light'] as const) {
+        await page.evaluate(`document.documentElement.classList.toggle('light', ${theme === 'light'});`)
+        for (const width of [340, 600, 1000]) {
+          await page.cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false })
+          const ok = await page.evaluate<boolean>('document.getElementById("app").scrollWidth <= document.getElementById("app").clientWidth + 1')
+          assert.equal(ok, true, `overflow at ${width}px ${theme}`)
+        }
+      }
     } finally {
       await page.close()
     }
