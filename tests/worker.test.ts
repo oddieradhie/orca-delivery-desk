@@ -4540,12 +4540,12 @@ describe('worker integration', () => {
               ]
             })
           }
-          if (args.sprint_id === 10) {
+          if (args.sprint_id === 10 || (!args.assignee_id && !args.sprint_id)) {
             return rpc({
               tickets: [
-                { id: 1, key: 'K-1', title: 'Mine 1', status: 'in_progress', assignee_id: 7, sprint_id: 10, updated_at: '2026-12-20T09:00:00Z' },
-                { id: 2, key: 'K-2', title: 'Mine 2', status: 'todo', assignee_id: 7, sprint_id: 10, updated_at: '2026-12-20T08:00:00Z' },
-                { id: 3, key: 'K-3', title: 'Done other', status: 'done', assignee_id: 9, sprint_id: 10, updated_at: '2026-12-20T07:00:00Z' }
+                { id: 1, key: 'K-1', title: 'Mine 1', kind: 'task', status: 'in_progress', assignee_id: 7, sprint_id: 10, updated_at: '2026-12-20T09:00:00Z' },
+                { id: 2, key: 'K-2', title: 'Mine 2', kind: 'task', status: 'todo', assignee_id: 7, sprint_id: 10, updated_at: '2026-12-20T08:00:00Z' },
+                { id: 3, key: 'K-3', title: 'Done other', kind: 'task', status: 'done', assignee_id: 9, sprint_id: 10, updated_at: '2026-12-20T07:00:00Z' }
               ]
             })
           }
@@ -4899,6 +4899,119 @@ describe('worker integration', () => {
       assert.equal(demoMeta.mode, 'demo')
       assert.equal((await h.request<import('../src/protocol').TicketWriteResult>('delivery.addTicketComment', { provider: 'kerjan', ticketKey: 'DEMO-101', binding: demoMeta.binding!, body: 'Demo comment' })).ok, true)
       assert.equal(calls.length, callsBeforeDemo)
+    } finally {
+      await h.deactivate()
+      globalThis.fetch = origFetch
+    }
+  })
+
+  test('real Kerjan sprint/backlog/board semantics: sprint shows my tasks, progress counts tasks only (no canceled), caches task list once, backlog ON shows my open tasks, board caps my open first', async () => {
+    const origFetch = globalThis.fetch
+    let kindTaskCalls = 0
+    let serverHonorsSprintForTasks = false
+    const ME = 7
+    const stories = Array.from({ length: 15 }, (_, i) => ({
+      id: 100 + i,
+      key: `ST-${i + 1}`,
+      kind: 'story',
+      title: `Story ${i + 1}`,
+      status: i === 0 ? 'done' : 'todo',
+      sprint_id: 10,
+      updated_at: '2026-12-20T08:00:00Z'
+    }))
+    const tasks = [
+      { id: 1, key: 'TK-1', kind: 'task', title: 'My active task', status: 'in_progress', assignee_id: ME, sprint_id: 10, story_key: 'ST-1', updated_at: '2026-12-20T09:00:00Z' },
+      { id: 2, key: 'TK-2', kind: 'task', title: 'My done task', status: 'done', assignee_id: ME, sprint_id: 10, story_key: 'ST-1', updated_at: '2026-12-20T07:00:00Z' },
+      { id: 3, key: 'TK-3', kind: 'task', title: 'Peer todo task', status: 'todo', assignee_id: 9, sprint_id: 10, story_key: 'ST-2', updated_at: '2026-12-20T08:30:00Z' },
+      { id: 4, key: 'TK-4', kind: 'task', title: 'Canceled task', status: 'done', assignee_id: ME, sprint_id: 10, story_key: 'ST-2', canceled_at: '2026-12-20T08:40:00Z', updated_at: '2026-12-20T08:40:00Z' },
+      { id: 5, key: 'TK-5', kind: 'task', title: 'My backlog task', status: 'todo', assignee_id: ME, sprint_id: null, updated_at: '2026-12-20T06:00:00Z' }
+    ]
+    const manyTasks = Array.from({ length: 450 }, (_, i) => ({
+      id: 500 + i,
+      key: `BLK-${i + 1}`,
+      kind: 'task',
+      title: `Bulk task ${i + 1}`,
+      status: i === 449 ? 'todo' : 'in_progress',
+      assignee_id: i === 449 ? ME : 9,
+      sprint_id: 99,
+      updated_at: i === 449 ? '2026-12-19T00:00:00Z' : '2026-12-20T09:00:00Z'
+    }))
+
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      if (!String(url).startsWith('https://kerjan.example.invalid/mcp')) return new Response('[]', { status: 200 })
+      const req = JSON.parse(String(init?.body ?? '{}')) as { id?: number; method?: string; params?: { name?: string; arguments?: Record<string, unknown> } }
+      const rpc = (sc: unknown) => new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { structuredContent: sc } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      if (req.method === 'initialize') return rpc({ protocolVersion: '2025-03-26' })
+      if (req.method === 'tools/list') {
+        return rpc({
+          tools: [
+            { name: 'whoami', inputSchema: { type: 'object', properties: {} } },
+            { name: 'list_sprints', inputSchema: { type: 'object', properties: {} } },
+            { name: 'list_tickets', inputSchema: { type: 'object', properties: { assignee_id: { type: 'integer' }, sprint_id: { type: 'integer' }, kind: { type: 'string' }, backlog: { type: 'boolean' } } } }
+          ]
+        })
+      }
+      if (req.params?.name === 'whoami') return rpc({ id: ME, name: 'Me' })
+      if (req.params?.name === 'list_sprints') {
+        return rpc({ sprints: [{ id: 10, name: 'Sprint 10', state: 'active', start_date: '2026-12-01' }] })
+      }
+      if (req.params?.name === 'list_tickets') {
+        const a = req.params.arguments ?? {}
+        if (a.sprint_id && a.kind === 'task') return rpc({ tickets: [] })
+        if (a.sprint_id && !a.kind) {
+          return rpc({ tickets: serverHonorsSprintForTasks ? [...stories, ...tasks.filter((t) => t.sprint_id === 10)] : stories })
+        }
+        if (a.backlog === true && a.kind === 'story') {
+          return rpc({ tickets: [{ id: 200, key: 'ST-BL', kind: 'story', title: 'Backlog story', status: 'todo', sprint_id: null, updated_at: '2026-12-20T05:00:00Z' }] })
+        }
+        if (a.backlog === true && a.kind === 'task') return rpc({ tickets: [...tasks, ...manyTasks] })
+        if (a.assignee_id === ME) return rpc({ tickets: [...tasks, ...manyTasks].filter((t) => t.assignee_id === ME) })
+        if (a.kind === 'task') {
+          kindTaskCalls += 1
+          return rpc({ tickets: [...tasks, ...manyTasks] })
+        }
+        return rpc({ tickets: [] })
+      }
+      return rpc({})
+    }) as typeof fetch
+
+    const h = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: { ...DEFAULT_SETTINGS, demoMode: false, kerjanEnabled: true, kerjanUrl: 'https://kerjan.example.invalid/mcp' },
+      secrets: { 'kerjan.token': 'kj-tok' }
+    })
+    try {
+      // Sprint ON: shows my 2 non-canceled sprint tasks; progress counts ALL 3 non-canceled sprint tasks (1/3), NOT 15 stories.
+      const spOn = await h.request<import('../src/protocol').WorkViewResponse>('delivery.getWorkView', { view: 'sprint', source: 'kerjan', sprintId: 'kerjan:10', assignedToMe: true })
+      assert.deepEqual(spOn.tickets.map((t) => t.key).sort(), ['TK-1', 'TK-2'])
+      assert.equal(spOn.tickets.find((t) => t.key === 'TK-1')?.storyKey, 'ST-1')
+      assert.deepEqual(spOn.sprintProgress, { done: 1, total: 3 })
+      assert.equal(kindTaskCalls, 1)
+
+      // Board with sprint selected OFF: reuses cached task list (still 1 call), combines stories + tasks, same progress 1/3.
+      const bdSprintOff = await h.request<import('../src/protocol').WorkViewResponse>('delivery.getWorkView', { view: 'board', source: 'kerjan', sprintId: 'kerjan:10', assignedToMe: false })
+      assert.equal(kindTaskCalls, 1, 'Sprint and Board with sprint selected must reuse cached task list')
+      assert.deepEqual(bdSprintOff.sprintProgress, { done: 1, total: 3 })
+      assert.ok(bdSprintOff.tickets.some((t) => t.key === 'ST-1'))
+      assert.ok(bdSprintOff.tickets.some((t) => t.key === 'TK-3'))
+      assert.equal(new Set(bdSprintOff.tickets.map((t) => t.key)).size, bdSprintOff.tickets.length)
+
+      // Server that honors sprint_id for tasks yields no duplicates.
+      serverHonorsSprintForTasks = true
+      const spOffForce = await h.request<import('../src/protocol').WorkViewResponse>('delivery.getWorkView', { view: 'sprint', source: 'kerjan', sprintId: 'kerjan:10', assignedToMe: false, force: true })
+      assert.equal(new Set(spOffForce.tickets.map((t) => t.key)).size, spOffForce.tickets.length)
+      assert.deepEqual(spOffForce.sprintProgress, { done: 1, total: 3 })
+
+      // Backlog ON shows my open un-sprinted task (TK-5); Backlog OFF shows stories (ST-BL).
+      const blOn = await h.request<import('../src/protocol').WorkViewResponse>('delivery.getWorkView', { view: 'backlog', source: 'kerjan', assignedToMe: true })
+      assert.deepEqual(blOn.tickets.map((t) => t.key), ['TK-5'])
+      const blOff = await h.request<import('../src/protocol').WorkViewResponse>('delivery.getWorkView', { view: 'backlog', source: 'kerjan', assignedToMe: false })
+      assert.deepEqual(blOff.tickets.map((t) => t.key), ['ST-BL'])
+
+      // Board OFF with > 400 rows puts my open tickets FIRST ahead of newer peer open tickets.
+      const bdOff = await h.request<import('../src/protocol').WorkViewResponse>('delivery.getWorkView', { view: 'board', source: 'kerjan', assignedToMe: false })
+      assert.equal(bdOff.tickets.length, 400)
+      assert.ok(bdOff.tickets.slice(0, 3).some((t) => t.key === 'BLK-450'), 'my open ticket must be ordered ahead of peers before capping')
     } finally {
       await h.deactivate()
       globalThis.fetch = origFetch

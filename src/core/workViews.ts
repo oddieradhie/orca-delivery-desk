@@ -47,6 +47,7 @@ export class WorkViewCache {
   private readonly ttlMs: number
   private entries = new Map<string, { provider: WorkSourceId; entry: CacheEntry }>()
   private jiraSprintField = new Map<string, string>()
+  private kerjanTasks = new Map<string, { at: number; rows: WorkTicketRow[] }>()
 
   constructor(ttlMs = WORK_VIEW_CACHE_TTL_MS) {
     this.ttlMs = ttlMs
@@ -74,16 +75,32 @@ export class WorkViewCache {
     this.jiraSprintField.set(bindingKey, fieldId)
   }
 
+  getKerjanTasks(bindingKey: string, now = Date.now()): WorkTicketRow[] | null {
+    const rec = this.kerjanTasks.get(bindingKey)
+    if (!rec) return null
+    if (now - rec.at >= this.ttlMs) {
+      this.kerjanTasks.delete(bindingKey)
+      return null
+    }
+    return rec.rows
+  }
+
+  setKerjanTasks(bindingKey: string, rows: WorkTicketRow[], now = Date.now()): void {
+    this.kerjanTasks.set(bindingKey, { at: now, rows })
+  }
+
   clearProvider(provider: ProviderId): void {
     for (const [k, v] of Array.from(this.entries.entries())) {
       if (v.provider === provider) this.entries.delete(k)
     }
     if (provider === 'jira') this.jiraSprintField.clear()
+    if (provider === 'kerjan') this.kerjanTasks.clear()
   }
 
   clearAll(): void {
     this.entries.clear()
     this.jiraSprintField.clear()
+    this.kerjanTasks.clear()
   }
 }
 
@@ -140,13 +157,42 @@ const WORK_BUCKET_ORDER: Record<WorkTicketRow['statusBucket'], number> = {
 }
 
 function sortTicketsOpenFirst(tickets: readonly WorkTicketRow[]): WorkTicketRow[] {
+  const rank = (t: WorkTicketRow): number => {
+    if (t.statusBucket === 'done') return 2
+    if (t.assignedToMe === true) return 0
+    return 1
+  }
   return tickets.slice().sort((a, b) => {
-    const ba = WORK_BUCKET_ORDER[a.statusBucket] ?? 3
-    const bb = WORK_BUCKET_ORDER[b.statusBucket] ?? 3
-    if (ba !== bb) return ba - bb
+    const ra = rank(a)
+    const rb = rank(b)
+    if (ra !== rb) return ra - rb
+    if (ra !== 2) {
+      const ba = WORK_BUCKET_ORDER[a.statusBucket] ?? 3
+      const bb = WORK_BUCKET_ORDER[b.statusBucket] ?? 3
+      if (ba !== bb) return ba - bb
+    }
     if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt
     return a.key.localeCompare(b.key)
   })
+}
+
+function isKerjanTaskRow(t: WorkTicketRow): boolean {
+  const k = (t.kind ?? '').toLowerCase()
+  if (k === 'story' || k === 'epic') return false
+  return true
+}
+
+function dedupeWorkRows(rows: readonly WorkTicketRow[]): WorkTicketRow[] {
+  const map = new Map<string, WorkTicketRow>()
+  for (const r of rows) {
+    const prev = map.get(r.key)
+    if (!prev) {
+      map.set(r.key, r)
+    } else if (prev.assignedToMe === undefined && r.assignedToMe !== undefined) {
+      map.set(r.key, { ...prev, ...r })
+    }
+  }
+  return Array.from(map.values())
 }
 
 export function boundWorkViewResponse(
@@ -554,6 +600,8 @@ async function fetchKerjanWorkView(
       const assignee = sanitizePersonName(r.assignee_name ?? (aId !== null ? memberMap.get(aId) : undefined), extraSecrets)
       const creator = sanitizePersonName(r.creator_name ?? (cId !== null ? memberMap.get(cId) : undefined), extraSecrets)
       const sId = r.sprint_id !== undefined && r.sprint_id !== null ? `kerjan:${String(r.sprint_id)}` : undefined
+      const kind = typeof r.kind === 'string' && r.kind.trim() ? r.kind.trim().toLowerCase() : undefined
+      const storyKey = typeof r.story_key === 'string' && r.story_key.trim() ? r.story_key.trim().toUpperCase() : undefined
       out.push({
         key,
         title: truncateText(redactSecrets(String(r.title ?? r.summary ?? key), extraSecrets), 180),
@@ -565,6 +613,8 @@ async function fetchKerjanWorkView(
         ...(assignee ? { assignee } : {}),
         ...(creator ? { creator } : {}),
         ...(sId ? { sprintId: sId } : {}),
+        ...(kind ? { kind } : {}),
+        ...(storyKey ? { storyKey } : {}),
         updatedAt: parseTs(r.updated_at ?? r.updatedAt, now),
         ...(myId !== null && aId !== null ? { assignedToMe: aId === myId } : {})
       })
@@ -572,54 +622,90 @@ async function fetchKerjanWorkView(
     return out
   }
 
+  const nowTs = opts.now ?? Date.now()
+  const taskCacheKey = `${urlCheck.url}|${hashKey(token)}|${opts.settings.kerjanProject.trim()}`
+  const loadAllTasks = async (): Promise<WorkTicketRow[]> => {
+    if (!opts.request.force) {
+      const cached = opts.cache.getKerjanTasks(taskCacheKey, nowTs)
+      if (cached) return cached
+    }
+    const args: Record<string, unknown> = 'kind' in listProps ? { kind: 'task' } : {}
+    const raw = unwrap(await sendRpc('tools/call', { name: 'list_tickets', arguments: args }))
+    const rows = dedupeWorkRows(normalizeRaw(raw)).filter(isKerjanTaskRow)
+    opts.cache.setKerjanTasks(taskCacheKey, rows, nowTs)
+    return rows
+  }
+
+  const loadSprintStories = async (sid: string): Promise<WorkTicketRow[]> => {
+    if (!('sprint_id' in listProps)) return []
+    const numeric = sid.replace(/^kerjan:/, '')
+    const args: Record<string, unknown> = {
+      sprint_id: /^\d+$/.test(numeric) ? Number(numeric) : numeric
+    }
+    const raw = unwrap(await sendRpc('tools/call', { name: 'list_tickets', arguments: args }))
+    return dedupeWorkRows(normalizeRaw(raw)).filter((t) => !t.sprintId || t.sprintId === sid)
+  }
+
   const listArgs: Record<string, unknown> = {}
   const noticeParts: string[] = []
   let selectedSprintId: string | undefined
 
   if (view === 'backlog') {
+    if (assignedToMe && myId !== null) {
+      // Real Kerjan backlog stories have no assignee; show my open un-sprinted tasks instead.
+      const myArgs: Record<string, unknown> = 'assignee_id' in listProps ? { assignee_id: myId } : {}
+      const raw = unwrap(await sendRpc('tools/call', { name: 'list_tickets', arguments: myArgs }))
+      const tickets = dedupeWorkRows(normalizeRaw(raw)).filter(
+        (t) => isKerjanTaskRow(t) && !t.sprintId && t.statusBucket !== 'done' && t.assignedToMe === true
+      )
+      return {
+        result: { provider: 'kerjan', status: 'ok', sprints, tickets, totalCount: tickets.length, truncated: false },
+        allTickets: tickets
+      }
+    }
     if ('backlog' in listProps) listArgs.backlog = true
     if ('kind' in listProps) listArgs.kind = 'story'
-    if (assignedToMe && myId !== null && 'assignee_id' in listProps) listArgs.assignee_id = myId
     const raw = unwrap(await sendRpc('tools/call', { name: 'list_tickets', arguments: listArgs }))
-    let tickets = normalizeRaw(raw).filter((t) => !t.sprintId && t.statusBucket !== 'done')
-    if (assignedToMe && myId !== null) tickets = tickets.filter((t) => t.assignedToMe !== false)
+    const tickets = dedupeWorkRows(normalizeRaw(raw)).filter((t) => !t.sprintId && t.statusBucket !== 'done')
     return {
       result: { provider: 'kerjan', status: 'ok', sprints, tickets, totalCount: tickets.length, truncated: false },
       allTickets: tickets
     }
   }
 
-  if (view === 'sprint') {
+  if (view === 'sprint' || (view === 'board' && sprintId)) {
+    const allTasks = await loadAllTasks()
     let chosen: WorkSprint | undefined
     if (sprintId && sprints.some((s) => s.id === sprintId)) {
       chosen = sprints.find((s) => s.id === sprintId)
-    } else if ('sprint_id' in listProps && myId !== null && 'assignee_id' in listProps) {
-      // Pick the default active sprint from the user's own tickets before querying that sprint.
-      const myRaw = unwrap(await sendRpc('tools/call', { name: 'list_tickets', arguments: { assignee_id: myId } }))
-      chosen = pickDefaultSprint(sprints, normalizeRaw(myRaw))
-    }
-    let full: WorkTicketRow[] | null = null
-    if (!chosen) {
-      const allRaw = unwrap(await sendRpc('tools/call', { name: 'list_tickets', arguments: {} }))
-      full = normalizeRaw(allRaw)
-      chosen = pickDefaultSprint(sprints, full)
+    } else if (view === 'sprint') {
+      const forDefault = myId !== null ? allTasks.filter((t) => t.assignedToMe === true) : allTasks
+      chosen = pickDefaultSprint(sprints, forDefault)
     }
     selectedSprintId = chosen?.id
-    if (full === null) {
-      const numericSprint = selectedSprintId ? selectedSprintId.replace(/^kerjan:/, '') : ''
-      if (numericSprint && 'sprint_id' in listProps) {
-        listArgs.sprint_id = /^\d+$/.test(numericSprint) ? Number(numericSprint) : numericSprint
+    const sprintTasks = selectedSprintId ? allTasks.filter((t) => t.sprintId === selectedSprintId && isKerjanTaskRow(t)) : []
+    // Progress always counts the sprint's non-canceled tasks regardless of the Assigned to me toggle.
+    const progress = selectedSprintId
+      ? { done: sprintTasks.filter((t) => t.statusBucket === 'done').length, total: sprintTasks.length }
+      : undefined
+
+    let tickets: WorkTicketRow[]
+    if (assignedToMe && myId !== null) {
+      let mine: WorkTicketRow[]
+      if ('assignee_id' in listProps) {
+        const myRaw = unwrap(await sendRpc('tools/call', { name: 'list_tickets', arguments: { assignee_id: myId } }))
+        mine = dedupeWorkRows(normalizeRaw(myRaw))
+      } else {
+        mine = allTasks.filter((t) => t.assignedToMe === true)
       }
-      const raw = unwrap(await sendRpc('tools/call', { name: 'list_tickets', arguments: listArgs }))
-      full = normalizeRaw(raw)
+      tickets = selectedSprintId
+        ? mine.filter((t) => t.sprintId === selectedSprintId && t.assignedToMe === true)
+        : mine.filter((t) => t.assignedToMe === true)
+    } else {
+      const stories = selectedSprintId ? await loadSprintStories(selectedSprintId) : []
+      // Combine stories + tasks and dedupe so servers that include tasks under sprint_id never duplicate rows.
+      tickets = dedupeWorkRows([...stories, ...sprintTasks])
     }
-    if (selectedSprintId && !('sprint_id' in listProps)) {
-      full = full.filter((t) => t.sprintId === selectedSprintId)
-    } else if (selectedSprintId) {
-      full = full.filter((t) => !t.sprintId || t.sprintId === selectedSprintId)
-    }
-    const progress = { done: full.filter((t) => t.statusBucket === 'done').length, total: full.length }
-    const tickets = assignedToMe && myId !== null ? full.filter((t) => t.assignedToMe === true) : full
     if (assignedToMe && myId === null) {
       noticeParts.push('Could not determine your Kerjan user ID; showing all sprint tickets.')
     }
@@ -630,24 +716,26 @@ async function fetchKerjanWorkView(
         ...(noticeParts.length ? { notice: noticeParts.join(' ') } : {}),
         sprints,
         ...(selectedSprintId ? { selectedSprintId } : {}),
-        sprintProgress: progress,
+        ...(progress ? { sprintProgress: progress } : {}),
         tickets,
         totalCount: tickets.length,
         truncated: false
       },
-      allTickets: full
+      allTickets: sprintTasks
     }
   }
 
-  // Board view
-  if (sprintId && 'sprint_id' in listProps) {
-    const num = sprintId.replace(/^kerjan:/, '')
-    listArgs.sprint_id = /^\d+$/.test(num) ? Number(num) : num
+  // Board view (all sprints)
+  if (assignedToMe && myId !== null && 'assignee_id' in listProps) {
+    const raw = unwrap(await sendRpc('tools/call', { name: 'list_tickets', arguments: { assignee_id: myId } }))
+    const tickets = dedupeWorkRows(normalizeRaw(raw)).filter((t) => t.assignedToMe !== false)
+    return {
+      result: { provider: 'kerjan', status: 'ok', sprints, tickets, totalCount: tickets.length, truncated: false },
+      allTickets: tickets
+    }
   }
-  if (assignedToMe && myId !== null && 'assignee_id' in listProps) listArgs.assignee_id = myId
-  const raw = unwrap(await sendRpc('tools/call', { name: 'list_tickets', arguments: listArgs }))
-  let tickets = normalizeRaw(raw)
-  if (assignedToMe && myId !== null) tickets = tickets.filter((t) => t.assignedToMe !== false)
+  const allTasks = await loadAllTasks()
+  const tickets = assignedToMe && myId !== null ? allTasks.filter((t) => t.assignedToMe !== false) : allTasks
   if (assignedToMe && myId === null) noticeParts.push('Could not determine your Kerjan user ID; showing all board tickets.')
   return {
     result: {
@@ -1127,7 +1215,7 @@ export async function fetchLiveWorkView(opts: LiveWorkViewOptions): Promise<Work
   const allTickets = sources.flatMap((s) => s.tickets)
   const selectedSprintId = sources.find((s) => s.selectedSprintId)?.selectedSprintId
   const sprintProgress =
-    view === 'sprint'
+    view === 'sprint' || (view === 'board' && opts.request.sprintId)
       ? sources.reduce(
           (acc, s) => {
             if (s.sprintProgress) {

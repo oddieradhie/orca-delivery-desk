@@ -600,7 +600,7 @@
       '<span class="src-label">' + esc(provName) + '</span><span class="mono work-card-key">' + esc(t.key) + '</span></span>' +
       '<span class="tiny work-card-time">' + esc(relTime(t.updatedAt)) + '</span></span>' +
       '<span class="cut" style="font-weight:550;font-size:12.5px">' + esc(t.title) + '</span>' +
-      '<span class="line">' + tag(t.state, t.tone) + '</span>' +
+      '<span class="line">' + tag(t.state, t.tone) + (t.storyKey ? '<span class="tiny">Story <span class="mono">' + esc(t.storyKey) + '</span></span>' : '') + '</span>' +
       (people.length ? '<span class="people-line">' + people.map((p) => '<span>' + p + '</span>').join('') + '</span>' : '') +
       '</button>' +
       (canQuick

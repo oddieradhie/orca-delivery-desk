@@ -454,6 +454,8 @@ export interface WorkTicketRow {
   assignee?: string
   creator?: string
   sprintId?: string
+  kind?: string
+  storyKey?: string
   updatedAt: number
   assignedToMe?: boolean
 }
