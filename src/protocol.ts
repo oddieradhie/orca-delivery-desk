@@ -427,6 +427,71 @@ export interface ProviderPollResult {
   snapshot: AppSnapshot
 }
 
+export type WorkViewKind = 'board' | 'sprint' | 'backlog'
+export type WorkSourceId = 'kerjan' | 'jira' | 'linear' | 'github'
+export const WORK_SOURCE_IDS: readonly WorkSourceId[] = ['kerjan', 'jira', 'linear', 'github']
+
+export interface WorkSprint {
+  id: string
+  name: string
+  state: 'active' | 'future' | 'closed' | 'unknown'
+  startDate?: string
+  endDate?: string
+  goal?: string
+  team?: string
+}
+
+export interface WorkTicketRow {
+  key: string
+  title: string
+  state: string
+  statusBucket: TicketStatusBucket
+  provider: WorkSourceId
+  tone: BadgeTone
+  url?: string
+  assignee?: string
+  creator?: string
+  sprintId?: string
+  updatedAt: number
+  assignedToMe?: boolean
+}
+
+export interface WorkSourceResult {
+  provider: WorkSourceId
+  status: 'ok' | 'disabled' | 'unconfigured' | 'error' | 'rate_limited' | 'unsupported'
+  message?: string
+  notice?: string
+  sprints: WorkSprint[]
+  selectedSprintId?: string
+  sprintProgress?: { done: number; total: number }
+  tickets: WorkTicketRow[]
+  totalCount: number
+  truncated: boolean
+}
+
+export interface WorkViewRequest {
+  view: WorkViewKind
+  source?: WorkSourceId | 'all'
+  sprintId?: string
+  assignedToMe?: boolean
+  force?: boolean
+}
+
+export interface WorkViewResponse {
+  view: WorkViewKind
+  source: WorkSourceId | 'all'
+  assignedToMe: boolean
+  generatedAt: number
+  sources: WorkSourceResult[]
+  sprints: WorkSprint[]
+  selectedSprintId?: string
+  sprintProgress?: { done: number; total: number }
+  tickets: WorkTicketRow[]
+  totalCount: number
+  truncated: boolean
+  truncationNotice?: string
+}
+
 declare module 'orca' {
   interface PluginRequests {
     'delivery.getState': { input?: undefined; output: AppSnapshot }
@@ -451,6 +516,7 @@ declare module 'orca' {
     }
     'delivery.sendToOrca': { input: SendToOrcaInput; output: SendToOrcaResult }
     'delivery.removeLink': { input: { ticketKey: string; linkId: string }; output: AppSnapshot }
+    'delivery.getWorkView': { input: WorkViewRequest; output: WorkViewResponse }
   }
 
   interface PluginPanelEvents {

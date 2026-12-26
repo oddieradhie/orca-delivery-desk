@@ -2824,7 +2824,7 @@ window.orca.shell.openExternal = async function (url) {
       // 3. Layout check at 340, 600, 1000 px in both dark and light themes (collapsed and expanded).
       for (const theme of ['dark', 'light'] as const) {
         await page.evaluate(`document.documentElement.classList.toggle('light', ${theme === 'light'});`)
-        for (const width of [340, 600, 1000]) {
+        for (const width of [340, 445, 600, 1000]) {
           await page.cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false })
           for (const expand of [false, true]) {
             await click(page, expand ? '[data-action="settings-expand-all"]' : '[data-action="settings-collapse-all"]')
@@ -3030,12 +3030,129 @@ window.orca.shell.openExternal = async function (url) {
       // Narrow 340 px dark & light has zero app overflow and all 5 tabs reachable.
       for (const theme of ['dark', 'light'] as const) {
         await page.evaluate(`document.documentElement.classList.toggle('light', ${theme === 'light'});`)
-        for (const width of [340, 600, 1000]) {
+        for (const width of [340, 445, 600, 1000]) {
           await page.cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false })
-          const ok = await page.evaluate<boolean>('document.getElementById("app").scrollWidth <= document.getElementById("app").clientWidth + 1')
-          assert.equal(ok, true, `overflow at ${width}px ${theme}`)
+          const check = await page.evaluate<{ overflow: boolean; navFullWidth: boolean; clippedTab: string | null }>(`(() => {
+            const app = document.getElementById("app");
+            const nav = document.querySelector(".nav");
+            const navRect = nav.getBoundingClientRect();
+            const appRect = app.getBoundingClientRect();
+            let clippedTab = null;
+            for (const b of nav.querySelectorAll('[role="tab"]')) {
+              const r = b.getBoundingClientRect();
+              if (r.right > navRect.right + 1 || r.left < navRect.left - 1) clippedTab = b.getAttribute('data-tab');
+            }
+            return {
+              overflow: app.scrollWidth > app.clientWidth + 1,
+              navFullWidth: navRect.width >= appRect.width - 2,
+              clippedTab
+            };
+          })()`)
+          assert.equal(check.overflow, false, `overflow at ${width}px ${theme}`)
+          assert.equal(check.navFullWidth, true, `tab bar must span full panel width at ${width}px ${theme}`)
+          assert.equal(check.clippedTab, null, `tab ${check.clippedTab} must not be cut off at ${width}px ${theme}`)
         }
       }
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('C2 Board, Sprint, Backlog views render, ignore stale responses, keep custom columns, and work at 340/600/1000 px dark & light', async () => {
+    const now = Date.now()
+    const snap = makeSnapshot()
+    const scenario = `
+      window.__workCalls = 0;
+      window.__staleResolved = false;
+      window.__handlers['delivery.getWorkView'] = async function (input) {
+        window.__workCalls += 1;
+        const callNo = window.__workCalls;
+        const view = input.view;
+        const baseSprints = [
+          { id: 'kerjan:12', name: 'Sprint 12', state: 'active', startDate: '2026-12-20', endDate: '2027-01-03', goal: 'Ship export.' },
+          { id: 'linear:c48', name: 'Cycle 48', state: 'active', startDate: '2026-12-21', endDate: '2027-01-04', team: 'ENG' }
+        ];
+        if (view === 'board' && input.force && callNo === 2) {
+          await new Promise(r => setTimeout(r, 180));
+          window.__staleResolved = true;
+          return {
+            view: 'board',
+            source: input.source || 'all',
+            assignedToMe: Boolean(input.assignedToMe),
+            generatedAt: ${now},
+            sources: [{ provider: 'kerjan', status: 'ok', sprints: baseSprints, tickets: [], totalCount: 1, truncated: false }],
+            sprints: baseSprints,
+            tickets: [{ key: 'STALE-1', title: 'Stale board card', state: 'To do', statusBucket: 'todo', provider: 'kerjan', tone: 'gray', updatedAt: ${now}, assignedToMe: true }],
+            totalCount: 1,
+            truncated: false
+          };
+        }
+        const tickets = view === 'backlog'
+          ? [{ key: 'DEMO-99', title: 'Backlog item', state: 'Backlog', statusBucket: 'todo', provider: 'kerjan', tone: 'gray', updatedAt: ${now}, assignedToMe: false }]
+          : [
+              { key: 'DEMO-1', title: 'Todo card', state: 'To do', statusBucket: 'todo', provider: 'kerjan', tone: 'gray', sprintId: 'kerjan:12', updatedAt: ${now}, assignedToMe: true },
+              { key: 'DEMO-2', title: 'Blocked card', state: 'Blocked', statusBucket: 'other', provider: 'kerjan', tone: 'red', sprintId: 'kerjan:12', updatedAt: ${now}, assignedToMe: true },
+              { key: 'DEMO-3', title: 'Done card', state: 'Done', statusBucket: 'done', provider: 'kerjan', tone: 'green', sprintId: 'kerjan:12', updatedAt: ${now}, assignedToMe: true }
+            ];
+        return {
+          view,
+          source: input.source || 'all',
+          assignedToMe: Boolean(input.assignedToMe),
+          generatedAt: ${now},
+          sources: [
+            { provider: 'kerjan', status: 'ok', sprints: baseSprints, tickets, totalCount: tickets.length, truncated: false },
+            { provider: 'jira', status: 'error', message: 'Jira timeout', sprints: [], tickets: [], totalCount: 0, truncated: false },
+            { provider: 'github', status: view === 'board' ? 'ok' : 'unsupported', message: view === 'board' ? '' : 'GitHub Issues appear in Inbox and Board only.', sprints: [], tickets: [], totalCount: 0, truncated: false }
+          ],
+          sprints: baseSprints,
+          selectedSprintId: view === 'sprint' ? 'kerjan:12' : undefined,
+          sprintProgress: view === 'sprint' ? { done: 1, total: 3 } : undefined,
+          tickets,
+          totalCount: tickets.length,
+          truncated: false
+        };
+      };
+    `
+    const page = await openPage(snap, scenario)
+    try {
+      await waitFor(page, 'Boolean(document.querySelector("#tab-board"))')
+      await click(page, '#tab-board')
+      await waitFor(page, 'document.querySelectorAll(".board-col").length === 5')
+      // Custom status column "Blocked" kept its real name; Jira error banner has Check button.
+      assert.ok(await page.evaluate<boolean>('Boolean(document.querySelector(\'[data-board-col="other:Blocked"]\'))'))
+      assert.match(await page.evaluate<string>('document.querySelector("#workViewSlot").innerText'), /Jira timeout/)
+      assert.ok(await page.evaluate<boolean>('Boolean(document.querySelector(\'[data-action="work-check-source"][data-provider="jira"]\'))'))
+
+      // Responsive check across 340, 600, 1000 px dark & light.
+      for (const theme of ['dark', 'light'] as const) {
+        await page.evaluate(`document.documentElement.classList.toggle('light', ${theme === 'light'});`)
+        for (const width of [340, 445, 600, 1000]) {
+          await page.cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false })
+          const ok = await page.evaluate<boolean>('document.getElementById("app").scrollWidth <= document.getElementById("app").clientWidth + 1')
+          assert.equal(ok, true, `Board overflow at ${width}px ${theme}`)
+        }
+      }
+
+      // Trigger a slow Board refresh (call #2), switch to Sprint immediately, and confirm late Board response is ignored.
+      await click(page, '[data-action="work-refresh"]')
+      await click(page, '#tab-sprint')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-sprint-summary="true"]\'))')
+      await waitFor(page, 'window.__staleResolved === true', 2000)
+      const spText = await page.evaluate<string>('document.querySelector("#workViewSlot").innerText')
+      assert.ok(!spText.includes('STALE-1'), 'late response from previous view/request must be ignored')
+      assert.match(spText, /1 \/ 3 done/)
+      assert.match(spText, /Cycle: Cycle 48/)
+      assert.match(spText, /GitHub Issues appear in Inbox and Board only/)
+
+      // Backlog tab defaults Assigned to me OFF and shows backlog card.
+      await click(page, '#tab-backlog')
+      await waitFor(page, 'document.querySelector("#workViewSlot").innerText.includes("Backlog item")')
+      assert.equal(await page.evaluate<boolean>('document.querySelector(\'[data-work-mine="backlog"]\').checked'), false)
+
+      // Clicking a card opens detail and Back returns to Backlog.
+      await click(page, '[data-action="choose-ticket"][data-key="DEMO-99"]')
+      await waitFor(page, 'document.querySelector(".detail h2").textContent.includes("Backlog item")')
+      assert.match(await page.evaluate<string>('document.querySelector(".back").textContent'), /Back to Backlog/)
     } finally {
       await page.close()
     }

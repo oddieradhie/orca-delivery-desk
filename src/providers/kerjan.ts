@@ -196,22 +196,53 @@ function ticketNumericId(item: RawRecord): number {
   return match ? Number(match[1]) : 0
 }
 
-function capKerjanTickets(list: readonly RawRecord[], maxTotal?: number): RawRecord[] {
+const DONE_RECENT_MS = 7 * 24 * 60 * 60 * 1000
+
+function ticketSortTimestamp(item: RawRecord): number | null {
+  const candidates = [
+    item.updated_at, item.updatedAt,
+    item.done_at, item.doneAt,
+    item.created_at, item.createdAt
+  ]
+  let best: number | null = null
+  for (const c of candidates) {
+    const t = parseOptionalTimestamp(c)
+    if (t !== null && (best === null || t > best)) best = t
+  }
+  return best
+}
+
+function ticketDoneTimestamp(item: RawRecord): number | null {
+  return (
+    parseOptionalTimestamp(item.done_at ?? item.doneAt) ??
+    parseOptionalTimestamp(item.updated_at ?? item.updatedAt) ??
+    parseOptionalTimestamp(item.created_at ?? item.createdAt)
+  )
+}
+
+function capKerjanTickets(list: readonly RawRecord[], maxTotal?: number, now = Date.now()): RawRecord[] {
   if (typeof maxTotal === 'number' && Number.isFinite(maxTotal) && maxTotal >= 0) {
     return list.slice(0, maxTotal)
   }
+  const cutoff = now - DONE_RECENT_MS
   const open: RawRecord[] = []
-  const done: RawRecord[] = []
+  const recentDone: RawRecord[] = []
+  const olderDone: RawRecord[] = []
   for (const item of list) {
     const state = pickString(item, ['status', 'state', 'stage']) || 'Open'
     const bucket = mapTicketBucket({ provider: 'kerjan', state })
     if (bucket === 'done') {
-      if (done.length < KERJAN_MAX_DONE_TICKETS) done.push(item)
+      const doneAt = ticketDoneTimestamp(item)
+      if (doneAt !== null && doneAt >= cutoff) {
+        recentDone.push(item)
+      } else if (olderDone.length < KERJAN_MAX_DONE_TICKETS) {
+        olderDone.push(item)
+      }
     } else if (open.length < KERJAN_MAX_OPEN_TICKETS) {
       open.push(item)
     }
   }
-  return [...open, ...done]
+  return [...open, ...recentDone, ...olderDone]
 }
 
 async function mapWithConcurrency<T, R>(items: readonly T[], limit: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
@@ -235,8 +266,8 @@ function filterAndSortKerjanTickets(list: readonly RawRecord[]): RawRecord[] {
     .sort((a, b) => {
       const groupDiff = ticketStatusSortOrder(a) - ticketStatusSortOrder(b)
       if (groupDiff !== 0) return groupDiff
-      const aTime = parseOptionalTimestamp(a.updated_at ?? a.updatedAt)
-      const bTime = parseOptionalTimestamp(b.updated_at ?? b.updatedAt)
+      const aTime = ticketSortTimestamp(a)
+      const bTime = ticketSortTimestamp(b)
       if (aTime !== null && bTime !== null) {
         if (aTime !== bTime) return bTime - aTime
       } else if (aTime !== null) {
@@ -626,22 +657,21 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
     if (cachedId !== null) {
       assigneeId = cachedId
     } else {
+      let me: unknown
       try {
-        const me = await callTool('whoami', {})
-        const rawId = me && typeof me === 'object' ? (me as RawRecord).id : undefined
-        if (typeof rawId === 'number' && Number.isSafeInteger(rawId) && rawId > 0) {
-          assigneeId = rawId
-          options.assigneeCache?.set(urlCheck.url, token, assigneeId)
-        } else {
-          notices.push(
-            'Could not determine your Kerjan user ID (whoami returned no numeric id); showing workspace tickets not limited to you.'
-          )
-        }
+        me = await callTool('whoami', {})
       } catch (err) {
         if (err instanceof ProviderHttpError && err.status === 401) throw err
-        notices.push(
-          'Could not determine your Kerjan user ID (whoami failed); showing workspace tickets not limited to you.'
+        throw new Error(
+          `Kerjan whoami failed (${err instanceof Error ? err.message : 'unavailable'}); keeping previous tickets until it recovers.`
         )
+      }
+      const rawId = me && typeof me === 'object' ? (me as RawRecord).id : undefined
+      if (typeof rawId === 'number' && Number.isSafeInteger(rawId) && rawId > 0) {
+        assigneeId = rawId
+        options.assigneeCache?.set(urlCheck.url, token, assigneeId)
+      } else {
+        throw new Error('Kerjan whoami returned no valid numeric id; keeping previous tickets until it recovers.')
       }
     }
     if (assigneeId !== null) {
@@ -783,24 +813,41 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
       (summaryUpdatedAt === null || prev.updatedAt === summaryUpdatedAt)
 
     let detail: RawRecord = item
+    let envelope: RawRecord = item
     if (getTicketKeyArg && !unchangedDone) {
       try {
         // L2: get_ticket accepts exactly one ticket key argument (never add extra arguments).
         const detailPayload = await callTool('get_ticket', { [getTicketKeyArg]: baseKey })
         if (detailPayload && typeof detailPayload === 'object') {
           const dp = detailPayload as RawRecord
+          envelope = dp
           detail = dp.ticket && typeof dp.ticket === 'object' ? (dp.ticket as RawRecord) : dp
         }
       } catch {
         // Keep list summary when detail call fails for one ticket
       }
     }
-    return { item, baseKey, detail }
+    return { item, baseKey, detail, envelope, prev }
   })
+
+  const resolveMemberById = (rec: RawRecord, idKeys: readonly string[]): string | undefined => {
+    if (!memberMap) return undefined
+    for (const k of idKeys) {
+      const v = rec[k]
+      if (typeof v === 'number' && Number.isSafeInteger(v) && v > 0) {
+        const hit = memberMap.get(v)
+        if (hit) return hit
+      } else if (typeof v === 'string' && /^\d+$/.test(v.trim())) {
+        const hit = memberMap.get(Number(v.trim()))
+        if (hit) return hit
+      }
+    }
+    return undefined
+  }
 
   for (const entry of fetched) {
     if (!entry) continue
-    const { item, baseKey, detail } = entry
+    const { item, baseKey, detail, envelope, prev } = entry
 
     const title = truncateText(
       redactSecrets(
@@ -819,7 +866,34 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
       pickString(detail, ['url', 'web_url', 'link']) || pickString(item, ['url', 'web_url', 'link']),
       urlCheck.url
     )
-    const updatedAt = parseTimestamp(detail.updated_at ?? detail.updatedAt ?? item.updated_at ?? item.updatedAt, now)
+
+    const detailComments = extractArray(detail, ['comments', 'notes', 'discussions'])
+    const comments = detailComments.length > 0 ? detailComments : extractArray(envelope, ['comments', 'notes', 'discussions'])
+    const detailHistory = extractArray(detail, ['status_history', 'statusHistory', 'history', 'transitions', 'changelog'])
+    const history = detailHistory.length > 0 ? detailHistory : extractArray(envelope, ['status_history', 'statusHistory', 'history', 'transitions', 'changelog'])
+
+    // Compute updatedAt strictly from real timestamps (never Date.now()).
+    const tsCandidates: Array<number | null> = [
+      parseOptionalTimestamp(detail.updated_at ?? detail.updatedAt),
+      parseOptionalTimestamp(item.updated_at ?? item.updatedAt),
+      parseOptionalTimestamp(detail.done_at ?? detail.doneAt),
+      parseOptionalTimestamp(item.done_at ?? item.doneAt)
+    ]
+    for (const c of comments) {
+      tsCandidates.push(parseOptionalTimestamp(c.created_at ?? c.createdAt ?? c.updated_at ?? c.timestamp))
+    }
+    for (const h of history) {
+      tsCandidates.push(parseOptionalTimestamp(h.created_at ?? h.changed_at ?? h.timestamp ?? h.at))
+    }
+    let updatedAt = 0
+    for (const t of tsCandidates) {
+      if (t !== null && t > updatedAt) updatedAt = t
+    }
+    if (updatedAt === 0) {
+      const created = parseOptionalTimestamp(detail.created_at ?? detail.createdAt ?? item.created_at ?? item.createdAt)
+      updatedAt = created ?? (prev?.updatedAt || 0)
+    }
+
     const assignee = resolvePerson(detail, item, ['assignee_name', 'assigneeName', 'assignee'], ['assignee_id', 'assigneeId'])
     const creator = resolvePerson(detail, item, ['creator_name', 'creatorName', 'creator', 'created_by'], ['created_by', 'createdBy', 'creator_id', 'creatorId'])
 
@@ -837,25 +911,27 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
       updatedAt
     })
 
-    const comments = extractArray(detail, ['comments', 'notes', 'discussions'])
     for (let i = 0; i < comments.length; i++) {
       const c = comments[i]
       const cid = pickString(c, ['id', 'comment_id']) || `${updatedAt}-${i}`
-      const author = pickString(c, ['author', 'user', 'created_by', 'name']) || 'Tim'
+      const rawAuthor =
+        resolveMemberById(c, ['author_id', 'authorId', 'user_id', 'userId', 'created_by']) ||
+        sanitizePersonName(pickString(c, ['author', 'author_name', 'user', 'name']), extraSecrets) ||
+        'Unknown'
       const body = truncateText(
         redactSecrets(pickString(c, ['body', 'text', 'content', 'comment', 'message']), extraSecrets),
         1000
       )
       if (!body) continue
-      const ts = parseTimestamp(c.created_at ?? c.createdAt ?? c.updated_at ?? c.timestamp, updatedAt)
+      const ts = parseOptionalTimestamp(c.created_at ?? c.createdAt ?? c.updated_at ?? c.timestamp) ?? updatedAt
       events.push({
         id: `kerjan:comment:${baseKey}:${cid}`,
         provider: 'kerjan',
         ticketKey: baseKey,
         kind: 'comment',
         title: 'New comment',
-        author: redactSecrets(author, extraSecrets),
-        subtitle: `${redactSecrets(author, extraSecrets)} · ${truncateText(title, 60)}`,
+        author: rawAuthor,
+        subtitle: `${rawAuthor} · ${truncateText(title, 60)}`,
         body,
         url,
         repo,
@@ -865,34 +941,93 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
       })
     }
 
-    const history = extractArray(detail, ['status_history', 'statusHistory', 'history', 'transitions', 'changelog'])
     for (let i = 0; i < history.length; i++) {
       const h = history[i]
-      const hid = pickString(h, ['id', 'transition_id']) || `${pickString(h, ['to', 'status', 'new_status', 'state'])}-${i}`
-      const from = pickString(h, ['from', 'old_status', 'previous_status'])
-      const to = pickString(h, ['to', 'new_status', 'status', 'state']) || state
-      const actor = pickString(h, ['author', 'actor', 'changed_by', 'user']) || 'System'
-      const ts = parseTimestamp(h.created_at ?? h.changed_at ?? h.timestamp ?? h.at, updatedAt)
+      const field = pickString(h, ['field']).toLowerCase()
+      if (field === 'created') continue
+      const hid = pickString(h, ['id', 'transition_id']) || `${pickString(h, ['new_value', 'to', 'status', 'new_status', 'state'])}-${i}`
+      const actor =
+        resolveMemberById(h, ['actor_id', 'actorId', 'author_id', 'authorId', 'changed_by_id', 'user_id']) ||
+        sanitizePersonName(pickString(h, ['actor', 'actor_name', 'author', 'changed_by', 'user']), extraSecrets) ||
+        'Unknown'
+      const ts = parseOptionalTimestamp(h.created_at ?? h.changed_at ?? h.timestamp ?? h.at) ?? updatedAt
       const note = pickString(h, ['note', 'reason', 'comment'])
-      const body = redactSecrets(
-        [from ? `Status changed from ${from} to ${to}.` : `Ticket status: ${to}.`, note].filter(Boolean).join('\n'),
-        extraSecrets
-      )
-      events.push({
-        id: `kerjan:status:${baseKey}:${hid}`,
-        provider: 'kerjan',
-        ticketKey: baseKey,
-        kind: 'status',
-        title: `Status: ${to}`,
-        author: redactSecrets(actor, extraSecrets),
-        subtitle: from ? `${from} → ${to}` : `${baseKey} · ${to}`,
-        body,
-        url,
-        repo,
-        stateLabel: to,
-        stateTone: mapTicketTone(to),
-        timestamp: ts
-      })
+
+      if (!field || field === 'status') {
+        const from = pickString(h, ['old_value', 'from', 'old_status', 'previous_status'])
+        const to = pickString(h, ['new_value', 'to', 'new_status', 'status', 'state']) || state
+        const body = redactSecrets(
+          [from ? `Status changed from ${from} to ${to}.` : `Ticket status: ${to}.`, note].filter(Boolean).join('\n'),
+          extraSecrets
+        )
+        events.push({
+          id: `kerjan:status:${baseKey}:${hid}`,
+          provider: 'kerjan',
+          ticketKey: baseKey,
+          kind: 'status',
+          title: `Status: ${to}`,
+          author: actor,
+          subtitle: from ? `${from} → ${to}` : `${baseKey} · ${to}`,
+          body,
+          url,
+          repo,
+          stateLabel: to,
+          stateTone: mapTicketTone(to),
+          timestamp: ts
+        })
+      } else if (field === 'assignee' || field === 'assignee_id') {
+        const rawNew = h.new_value
+        const resolved =
+          (typeof rawNew === 'number' && memberMap?.get(rawNew)) ||
+          (typeof rawNew === 'string' && /^\d+$/.test(rawNew.trim()) && memberMap?.get(Number(rawNew.trim()))) ||
+          sanitizePersonName(typeof rawNew === 'string' ? rawNew : undefined, extraSecrets) ||
+          'Unassigned'
+        const body = redactSecrets([`Assigned to ${resolved}.`, note].filter(Boolean).join('\n'), extraSecrets)
+        events.push({
+          id: `kerjan:status:${baseKey}:${hid}`,
+          provider: 'kerjan',
+          ticketKey: baseKey,
+          kind: 'status',
+          title: `Assigned to ${resolved}`,
+          author: actor,
+          subtitle: `${baseKey} · ${resolved}`,
+          body,
+          url,
+          repo,
+          stateLabel: state,
+          stateTone: mapTicketTone(state),
+          timestamp: ts
+        })
+      } else {
+        const oldVal = pickString(h, ['old_value', 'from'])
+        const newVal = pickString(h, ['new_value', 'to'])
+        const body = redactSecrets(
+          [
+            oldVal || newVal
+              ? `Changed ${field}${oldVal ? ` from ${oldVal}` : ''}${newVal ? ` to ${newVal}` : ''}.`
+              : `Changed ${field}.`,
+            note
+          ]
+            .filter(Boolean)
+            .join('\n'),
+          extraSecrets
+        )
+        events.push({
+          id: `kerjan:status:${baseKey}:${hid}`,
+          provider: 'kerjan',
+          ticketKey: baseKey,
+          kind: 'status',
+          title: `Changed ${field}`,
+          author: actor,
+          subtitle: oldVal && newVal ? `${field}: ${oldVal} → ${newVal}` : `${baseKey} · ${field}`,
+          body,
+          url,
+          repo,
+          stateLabel: state,
+          stateTone: mapTicketTone(state),
+          timestamp: ts
+        })
+      }
     }
 
     if (comments.length === 0 && history.length === 0) {

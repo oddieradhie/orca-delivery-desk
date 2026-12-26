@@ -1734,31 +1734,32 @@ describe('providers (synthetic fixtures)', () => {
       assert.match(res.notice ?? '', /not limited to you/i)
     }
 
-    // 3. whoami non-401 failure (500 / RPC error / missing id) -> unfiltered with notice, never 0 tickets.
+    // 3. whoami non-401 failure (500 / RPC error / missing id) when advertised MUST throw (backoff + preserve previous tickets).
     for (const mode of ['http500', 'rpcErr', 'badId'] as const) {
-      const res = await fetchKerjanMcp({
-        settings: baseSettings,
-        token: 'kj-tok-fail',
-        fetchImpl: async (_url, init) => {
-          const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string; params?: { name?: string; arguments?: Record<string, unknown> } }
-          if (req.method === 'initialize') return makeRpc(req.id, { protocolVersion: '2025-03-26' })
-          if (req.method === 'notifications/initialized') return new Response('', { status: 202 })
-          if (req.method === 'tools/list') return makeRpc(req.id, { tools: fullTools })
-          if (req.method === 'tools/call' && req.params?.name === 'whoami') {
-            if (mode === 'http500') return new Response('boom', { status: 500 })
-            if (mode === 'rpcErr') return makeResponse(JSON.stringify({ jsonrpc: '2.0', id: req.id, error: { code: -32000, message: 'unavailable' } }))
-            return makeRpc(req.id, { structuredContent: { name: 'No numeric id' } })
-          }
-          if (req.method === 'tools/call' && req.params?.name === 'list_tickets') {
-            assert.deepEqual(req.params.arguments, {})
-            return makeRpc(req.id, { structuredContent: { tickets: [{ id: 5, key: 'DEMO-5', title: 'Fallback', status: 'todo' }] } })
-          }
-          return makeRpc(req.id, {})
-        }
-      })
-      assert.equal(res.tickets.length, 1, `mode=${mode}`)
-      assert.equal(res.completedScopes, undefined, `mode=${mode}`)
-      assert.match(res.notice ?? '', /not limited to you/i, `mode=${mode}`)
+      await assert.rejects(
+        () =>
+          fetchKerjanMcp({
+            settings: baseSettings,
+            token: 'kj-tok-fail',
+            fetchImpl: async (_url, init) => {
+              const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string; params?: { name?: string; arguments?: Record<string, unknown> } }
+              if (req.method === 'initialize') return makeRpc(req.id, { protocolVersion: '2025-03-26' })
+              if (req.method === 'notifications/initialized') return new Response('', { status: 202 })
+              if (req.method === 'tools/list') return makeRpc(req.id, { tools: fullTools })
+              if (req.method === 'tools/call' && req.params?.name === 'whoami') {
+                if (mode === 'http500') return new Response('boom', { status: 500 })
+                if (mode === 'rpcErr') return makeResponse(JSON.stringify({ jsonrpc: '2.0', id: req.id, error: { code: -32000, message: 'unavailable' } }))
+                return makeRpc(req.id, { structuredContent: { name: 'No numeric id' } })
+              }
+              if (req.method === 'tools/call' && req.params?.name === 'list_tickets') {
+                throw new Error('list_tickets must not be called when advertised whoami fails')
+              }
+              return makeRpc(req.id, {})
+            }
+          }),
+        /whoami/i,
+        `mode=${mode}`
+      )
     }
 
     // 4. whoami HTTP 401 and tools/list HTTP 401 stay authentication errors.
@@ -2090,5 +2091,135 @@ describe('providers (synthetic fixtures)', () => {
     assert.equal(ghRes.tickets[0].creator, 'octo-creator')
     assert.equal('assignee' in ghRes.tickets[1], false)
     assert.equal('creator' in ghRes.tickets[1], false)
+  })
+
+  test('real Kerjan payload shape: no updated_at never falls back to now, history parsed by field, member IDs resolved (fallback Unknown), all recent done kept, Jenkins labels English', async () => {
+    const makeRpc = (id: unknown, result: unknown) => makeResponse(JSON.stringify({ jsonrpc: '2.0', id, result }))
+    const now = Date.now()
+    const DAY = 24 * 60 * 60 * 1000
+    const createdIso = new Date(now - 20 * DAY).toISOString()
+    const commentIso = new Date(now - 3 * DAY).toISOString()
+    const historyIso = new Date(now - 2 * DAY).toISOString()
+    const doneOldIso = new Date(now - 12 * DAY).toISOString()
+    const recentDoneIso = (i: number) => new Date(now - (i % 5 + 1) * DAY).toISOString()
+
+    const tools = [
+      { name: 'whoami', inputSchema: { type: 'object', properties: {} } },
+      { name: 'list_members', inputSchema: { type: 'object', properties: {} } },
+      { name: 'list_tickets', inputSchema: { type: 'object', properties: { assignee_id: { type: 'integer' } } } },
+      { name: 'get_ticket', inputSchema: { type: 'object', properties: { key: { type: 'string' } } } }
+    ]
+    const tickets = [
+      { id: 1, key: 'KJ-1', kind: 'task', title: 'No updated_at', status: 'in_progress', assignee_id: 1, created_by: 2, created_at: createdIso },
+      ...Array.from({ length: 24 }, (_, i) => ({
+        id: 100 + i,
+        key: `KJ-RD-${i}`,
+        kind: 'task',
+        title: `Recent done ${i}`,
+        status: 'done',
+        assignee_id: 1,
+        done_at: recentDoneIso(i),
+        created_at: createdIso
+      })),
+      ...Array.from({ length: 25 }, (_, i) => ({
+        id: 200 + i,
+        key: `KJ-OD-${i}`,
+        kind: 'task',
+        title: `Old done ${i}`,
+        status: 'done',
+        assignee_id: 1,
+        done_at: doneOldIso,
+        created_at: createdIso
+      }))
+    ]
+    const res = await fetchKerjanMcp({
+      settings: { ...DEFAULT_SETTINGS, kerjanEnabled: true, kerjanUrl: 'https://kerjan.example.invalid/mcp' },
+      token: 'kj-real-shape',
+      fetchImpl: async (_url, init) => {
+        const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string; params?: { name?: string; arguments?: { key?: string } } }
+        if (req.method === 'initialize') return makeRpc(req.id, { protocolVersion: '2025-03-26' })
+        if (req.method === 'notifications/initialized') return new Response('', { status: 202 })
+        if (req.method === 'tools/list') return makeRpc(req.id, { tools })
+        if (req.method === 'tools/call' && req.params?.name === 'whoami') return makeRpc(req.id, { structuredContent: { id: 1 } })
+        if (req.method === 'tools/call' && req.params?.name === 'list_members') {
+          return makeRpc(req.id, { structuredContent: { members: [{ id: 1, name: 'Alice' }, { id: 2, name: 'Bob' }] } })
+        }
+        if (req.method === 'tools/call' && req.params?.name === 'list_tickets') {
+          return makeRpc(req.id, { structuredContent: { tickets } })
+        }
+        if (req.method === 'tools/call' && req.params?.name === 'get_ticket') {
+          const key = req.params.arguments?.key
+          if (key === 'KJ-1') {
+            return makeRpc(req.id, {
+              structuredContent: {
+                ticket: { id: 1, key: 'KJ-1', title: 'No updated_at', status: 'in_progress', assignee_id: 1, created_by: 2, created_at: createdIso },
+                comments: [
+                  { id: 'c1', author_id: 2, body: 'Real comment', created_at: commentIso },
+                  { id: 'c2', author_id: 999, body: 'Unknown author comment', created_at: createdIso }
+                ],
+                history: [
+                  { id: 'h-created', field: 'created', actor_id: 2, created_at: createdIso },
+                  { id: 'h-status', field: 'status', actor_id: 1, old_value: 'todo', new_value: 'in_progress', created_at: historyIso },
+                  { id: 'h-assignee', field: 'assignee', actor_id: 2, old_value: 2, new_value: 1, created_at: createdIso },
+                  { id: 'h-estimate', field: 'estimate', actor_id: 999, old_value: '2', new_value: '5', created_at: createdIso }
+                ]
+              }
+            })
+          }
+          return makeRpc(req.id, { structuredContent: { ticket: tickets.find((t) => t.key === key) } })
+        }
+        return makeRpc(req.id, {})
+      }
+    })
+
+    // 1. updatedAt is newest real timestamp (historyIso, 2d ago), NEVER now.
+    const kj1 = res.tickets.find((t) => t.key === 'KJ-1')!
+    assert.equal(kj1.updatedAt, Date.parse(historyIso))
+    assert.ok(Date.now() - kj1.updatedAt > DAY)
+
+    // 2. History parsed by field; created skipped; event IDs kept stable.
+    const hEvs = res.events.filter((e) => e.ticketKey === 'KJ-1' && e.kind === 'status')
+    assert.equal(hEvs.some((e) => e.id.includes('h-created')), false)
+    const statusEv = hEvs.find((e) => e.id === 'kerjan:status:KJ-1:h-status')!
+    assert.equal(statusEv.title, 'Status: in_progress')
+    assert.equal(statusEv.subtitle, 'todo → in_progress')
+    assert.equal(statusEv.author, 'Alice')
+    const assignEv = hEvs.find((e) => e.id === 'kerjan:status:KJ-1:h-assignee')!
+    assert.equal(assignEv.title, 'Assigned to Alice')
+    const estEv = hEvs.find((e) => e.id === 'kerjan:status:KJ-1:h-estimate')!
+    assert.equal(estEv.title, 'Changed estimate')
+    assert.equal(estEv.author, 'Unknown')
+
+    // 3. Comments resolve author_id and fall back to Unknown (never Tim).
+    const c1 = res.events.find((e) => e.id === 'kerjan:comment:KJ-1:c1')!
+    const c2 = res.events.find((e) => e.id === 'kerjan:comment:KJ-1:c2')!
+    assert.equal(c1.author, 'Bob')
+    assert.equal(c2.author, 'Unknown')
+
+    // 5. All 24 recent done tickets kept + 20 older done tickets capped + 1 open = 45 total.
+    assert.equal(res.tickets.filter((t) => t.key.startsWith('KJ-RD-')).length, 24)
+    assert.equal(res.tickets.filter((t) => t.key.startsWith('KJ-OD-')).length, 20)
+
+    // 3b. Jenkins labels are English (no Perubahan:/Pemicu:).
+    const jkRes = await fetchJenkins({
+      settings: { ...DEFAULT_SETTINGS, jenkinsEnabled: true, jenkinsUrl: 'https://jenkins.example.invalid', jenkinsJobs: 'team/svc' },
+      token: 'jk-tok',
+      fetchImpl: async () =>
+        makeResponse(JSON.stringify({
+          name: 'svc',
+          url: 'https://jenkins.example.invalid/job/team/job/svc/',
+          lastBuild: {
+            number: 7,
+            result: 'SUCCESS',
+            timestamp: now,
+            url: 'https://jenkins.example.invalid/job/team/job/svc/7/',
+            actions: [{ causes: [{ shortDescription: 'Started by timer' }] }],
+            changeSets: [{ items: [{ msg: 'Fix export', commitId: 'abc1234' }] }]
+          }
+        }))
+    })
+    assert.match(jkRes.events[0].body, /Changes:/)
+    assert.match(jkRes.events[0].body, /Triggered by:/)
+    assert.ok(!/Perubahan:|Pemicu:/.test(jkRes.events[0].body))
   })
 })

@@ -557,12 +557,17 @@ async function main() {
       dpr: 1,
       maxBytes: 1024 * 1024,
       prepare: async () => {
-        await waitFor(cdp, `Boolean(document.getElementById('p1')?.contentDocument?.querySelector('#app .item')) && Boolean(document.getElementById('p2')?.contentDocument?.querySelector('#app .item'))`)
+        await waitFor(cdp, `Boolean(document.getElementById('p1')?.contentDocument?.querySelector('#tab-activity')) && Boolean(document.getElementById('p2')?.contentDocument?.querySelector('#tab-activity'))`)
         await evalInPage(cdp, `
           const d1 = document.getElementById('p1').contentDocument;
           d1.documentElement.classList.remove('light');
           const d2 = document.getElementById('p2').contentDocument;
           d2.documentElement.classList.remove('light');
+          d2.querySelector('#tab-activity').click();
+        `)
+        await waitFor(cdp, `Boolean(document.getElementById('p2')?.contentDocument?.querySelector('#app .item'))`)
+        await evalInPage(cdp, `
+          const d2 = document.getElementById('p2').contentDocument;
           const el = [...d2.querySelectorAll('.item')].find(x => x.textContent.includes('Build #118 failed'));
           if (el) el.click();
         `)
@@ -577,12 +582,17 @@ async function main() {
       dpr: 2,
       maxBytes: 1536 * 1024,
       prepare: async () => {
-        await waitFor(cdp, `Boolean(document.getElementById('p1')?.contentDocument?.querySelector('#app .item')) && Boolean(document.getElementById('p2')?.contentDocument?.querySelector('#app .item'))`)
+        await waitFor(cdp, `Boolean(document.getElementById('p1')?.contentDocument?.querySelector('#tab-activity')) && Boolean(document.getElementById('p2')?.contentDocument?.querySelector('#tab-activity'))`)
         await evalInPage(cdp, `
           const d1 = document.getElementById('p1').contentDocument;
           d1.documentElement.classList.remove('light');
           const d2 = document.getElementById('p2').contentDocument;
           d2.documentElement.classList.remove('light');
+          d2.querySelector('#tab-activity').click();
+        `)
+        await waitFor(cdp, `Boolean(document.getElementById('p1')?.contentDocument?.querySelector('#app .item')) && Boolean(document.getElementById('p2')?.contentDocument?.querySelector('#app .item'))`)
+        await evalInPage(cdp, `
+          const d2 = document.getElementById('p2').contentDocument;
           const list2 = d2.querySelector('.list');
           const jira = [...d2.querySelectorAll('.item')].find(x => x.textContent.includes('JIRA:SYN-7'));
           if (list2 && jira) list2.scrollTop = Math.max(0, jira.offsetTop - list2.offsetTop - 8);
@@ -598,12 +608,12 @@ async function main() {
       dpr: 2,
       maxBytes: 1536 * 1024,
       prepare: async () => {
-        await waitFor(cdp, `Boolean(document.getElementById('p1')?.contentDocument?.querySelector('[data-action="tab"][data-tab="1"]')) && Boolean(document.getElementById('p2')?.contentDocument?.querySelector('[data-action="tab"][data-tab="1"]'))`)
+        await waitFor(cdp, `Boolean(document.getElementById('p1')?.contentDocument?.querySelector('#tab-inbox')) && Boolean(document.getElementById('p2')?.contentDocument?.querySelector('#tab-inbox'))`)
         await evalInPage(cdp, `
           for (const id of ['p1', 'p2']) {
             const d = document.getElementById(id).contentDocument;
             d.documentElement.classList.remove('light');
-            d.querySelector('[data-action="tab"][data-tab="1"]').click();
+            d.querySelector('#tab-inbox').click();
           }
         `)
         await waitFor(cdp, `Boolean(document.getElementById('p2')?.contentDocument?.querySelector('.item'))`)
@@ -630,11 +640,18 @@ async function main() {
       dpr: 2,
       maxBytes: 1536 * 1024,
       prepare: async () => {
-        await waitFor(cdp, `Boolean(document.getElementById('p1')?.contentDocument?.querySelector('.item')) && Boolean(document.getElementById('p2')?.contentDocument?.querySelector('.item'))`)
+        await waitFor(cdp, `Boolean(document.getElementById('p1')?.contentDocument?.querySelector('#tab-activity')) && Boolean(document.getElementById('p2')?.contentDocument?.querySelector('#tab-activity'))`)
         await evalInPage(cdp, `
           for (const id of ['p1', 'p2']) {
             const d = document.getElementById(id).contentDocument;
             d.documentElement.classList.remove('light');
+            d.querySelector('#tab-activity').click();
+          }
+        `)
+        await waitFor(cdp, `Boolean(document.getElementById('p1')?.contentDocument?.querySelector('.item')) && Boolean(document.getElementById('p2')?.contentDocument?.querySelector('.item'))`)
+        await evalInPage(cdp, `
+          for (const id of ['p1', 'p2']) {
+            const d = document.getElementById(id).contentDocument;
             const ev = [...d.querySelectorAll('.item')].find(x => x.textContent.includes('Build #118 failed'));
             if (ev) ev.click();
           }

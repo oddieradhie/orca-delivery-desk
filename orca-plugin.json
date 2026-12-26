@@ -4,7 +4,7 @@
   "id": "delivery-desk",
   "name": "Delivery Desk",
   "version": "0.3.0",
-  "description": "Read-only monitoring inbox for Kerjan tickets, Jira Cloud, Linear, GitHub, GitLab merge requests, and Jenkins builds, with automatic correlation and manual sending to Orca.",
+  "description": "Read-only monitoring inbox, board, sprint, backlog, and activity views for Kerjan, Jira Cloud, Linear, GitHub, GitLab merge requests, and Jenkins builds, with automatic correlation and manual sending to Orca.",
   "author": {
     "name": "oddieradhie"
   },

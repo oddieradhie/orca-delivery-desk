@@ -178,6 +178,39 @@ describe('storage and panel payload bounds', () => {
     assert.ok(measureJsonBytes(kept) <= STORAGE_MAX_BYTES)
   })
 
+  test('prioritizes open tickets ahead of done tickets beyond 120 and notes if open tickets are trimmed', () => {
+    const state = createEmptyModeState()
+    const now = Date.now()
+    state.tickets = [
+      ...Array.from({ length: 180 }, (_, i) => ({
+        key: `OPEN-${i + 1}`,
+        title: `Open ${i + 1}`,
+        state: 'In progress',
+        statusBucket: 'in_progress' as const,
+        tone: 'blue' as const,
+        repo: '',
+        follow: false,
+        correlation: { status: 'cocok' as const, reason: 'ok' },
+        updatedAt: now - i * 1000
+      })),
+      ...Array.from({ length: 150 }, (_, i) => ({
+        key: `DONE-${i + 1}`,
+        title: `Done ${i + 1}`,
+        state: 'Done',
+        statusBucket: 'done' as const,
+        tone: 'green' as const,
+        repo: '',
+        follow: false,
+        correlation: { status: 'cocok' as const, reason: 'ok' },
+        updatedAt: now - i * 1000
+      }))
+    ]
+    const trimmed = trimForPersistence(state)
+    assert.equal(trimmed.tickets.length, 300)
+    assert.equal(trimmed.tickets.filter((t) => t.key.startsWith('OPEN-')).length, 180, 'all 180 open tickets must survive save/load')
+    assert.equal(trimmed.tickets.filter((t) => t.key.startsWith('DONE-')).length, 120, 'done tickets trimmed first')
+  })
+
   test('boundSnapshotForResult stays under 1 MiB and object cap including links/notifications', () => {
     const state = makeHugeState()
     const snapshot: AppSnapshot = {

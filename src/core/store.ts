@@ -1,3 +1,4 @@
+import { mapTicketBucket } from './ticketStatus'
 import { canonicalTicketKey } from './keys'
 import { PROVIDER_IDS } from '../protocol'
 import type {
@@ -25,8 +26,26 @@ const MAX_SEEN_PER_PROVIDER = 500
 // Up to 500 discovered GitHub repositories × 3 features (issues, pulls, actions).
 export const MAX_BASELINE_SCOPES = 1500
 const MAX_EVENTS = 200
-const MAX_TICKETS = 120
+const MAX_TICKETS = 300
 const MAX_LINKS_PER_TICKET = 20
+
+function isDoneTicket(t: TicketRecord): boolean {
+  const b = t.statusBucket ?? mapTicketBucket({ key: t.key, provider: t.provider, state: t.state, statusCategory: t.statusCategory })
+  return b === 'done'
+}
+
+// Keep all open tickets first, then newest done tickets, so storage trims done/oldest before open.
+function prioritizeTicketsForStorage(raw: readonly TicketRecord[], maxCount = MAX_TICKETS): { kept: TicketRecord[]; droppedOpen: number } {
+  const sorted = raw.slice().sort((a, b) => {
+    const aDone = isDoneTicket(a) ? 1 : 0
+    const bDone = isDoneTicket(b) ? 1 : 0
+    if (aDone !== bDone) return aDone - bDone
+    return (b.updatedAt || 0) - (a.updatedAt || 0)
+  })
+  const kept = sorted.slice(0, maxCount)
+  const droppedOpen = sorted.slice(maxCount).filter((t) => !isDoneTicket(t)).length
+  return { kept, droppedOpen }
+}
 
 // Re-keys links to their canonical ticket key. Mis-cased entries merge into the canonical list
 // (de-duplicated by link id) instead of being dropped, and each link's own ticketKey is corrected.
@@ -263,7 +282,7 @@ export function normalizeLoadedState(raw: unknown): PersistedModeState {
   }
 
   const events = Array.isArray(obj.events) ? obj.events.slice(0, MAX_EVENTS) : []
-  const tickets = Array.isArray(obj.tickets) ? obj.tickets.slice(0, MAX_TICKETS) : []
+  const tickets = Array.isArray(obj.tickets) ? prioritizeTicketsForStorage(obj.tickets, MAX_TICKETS).kept : []
   const followedKeys = Array.isArray(obj.followedKeys)
     ? Array.from(new Set(obj.followedKeys.filter((x): x is string => typeof x === 'string').map(canonicalTicketKey)))
     : []
@@ -432,7 +451,12 @@ export function trimForPersistence(state: PersistedModeState, maxBytes = STORAGE
     })
   )
   let events: ActivityEvent[] = state.events.slice(0, MAX_EVENTS).map((e) => capEvent(e, 1200, 1600))
-  let tickets: TicketRecord[] = state.tickets.slice(0, MAX_TICKETS).map((t) => capTicket(t))
+  const prioritized = prioritizeTicketsForStorage(state.tickets, MAX_TICKETS)
+  let tickets: TicketRecord[] = prioritized.kept.map((t) => capTicket(t))
+  let droppedOpenNotice = prioritized.droppedOpen > 0 ? prioritized.droppedOpen : 0
+  if (droppedOpenNotice > 0) {
+    providerHealth.kerjan.notice = providerHealth.kerjan.notice || `Stored ticket limit reached; ${droppedOpenNotice} open ticket(s) were trimmed.`
+  }
   const links: Record<string, TicketOrcaLink[]> = {}
   for (const [k, v] of Object.entries(canonicalLinkMap(state.links))) {
     if (v.length > 0) links[k] = v.slice(-MAX_LINKS_PER_TICKET).map((l) => capLink(l))
@@ -494,7 +518,15 @@ export function trimForPersistence(state: PersistedModeState, maxBytes = STORAGE
     candidate = build()
   }
   while (tickets.length > 0 && !fits(candidate)) {
-    tickets = tickets.slice(0, Math.max(0, Math.floor(tickets.length * 0.7)))
+    const prevLen = tickets.length
+    const nextLen = Math.max(0, Math.floor(tickets.length * 0.7))
+    const dropped = tickets.slice(nextLen)
+    tickets = tickets.slice(0, nextLen)
+    const droppedOpenNow = dropped.filter((t) => !isDoneTicket(t)).length
+    if (droppedOpenNow > 0 && prevLen > nextLen) {
+      droppedOpenNotice += droppedOpenNow
+      providerHealth.kerjan.notice = `Stored ticket limit reached; ${droppedOpenNotice} open ticket(s) were trimmed.`
+    }
     candidate = build()
   }
 

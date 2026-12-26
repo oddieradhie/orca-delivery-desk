@@ -58,6 +58,8 @@ import { JIRA_CLOUD_URL_ERROR, fetchJira, isAtlassianCloudUrl, validateJiraConfi
 import { fetchLinear, validateLinearConfig } from './providers/linear'
 import { fetchJenkins, validateJenkinsConfig } from './providers/jenkins'
 import { KerjanAssigneeCache, fetchKerjanMcp, validateKerjanConfig } from './providers/kerjan'
+import { WorkViewCache, createDemoWorkView, fetchLiveWorkView } from './core/workViews'
+import type { WorkViewKind, WorkViewRequest, WorkViewResponse } from './protocol'
 
 const STATUS_BAR_ITEM_ID = 'delivery-desk-unread'
 
@@ -175,6 +177,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   const gitlabCache = new GitLabProjectCache()
   const githubCache = new GitHubRepoCache()
   const kerjanAssigneeCache = new KerjanAssigneeCache()
+  const workViewCache = new WorkViewCache()
   const KEYRING_READ_ERROR = 'The OS keyring could not be read. Retrying automatically.'
   const secretCache = Object.fromEntries(PROVIDER_IDS.map((p) => [p, null])) as Record<ProviderId, string | null>
   const secretGen = Object.fromEntries(PROVIDER_IDS.map((p) => [p, 0])) as Record<ProviderId, number>
@@ -789,12 +792,14 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   const applyConnectionChanges = (changedProviders: readonly ProviderId[]): void => {
     for (const p of changedProviders) {
+      workViewCache.clearProvider(p)
       if (p === 'github') {
         poller.bumpGeneration('github')
         githubCache.clear()
       } else {
         poller.resetProvider(p)
         if (p === 'gitlab') gitlabCache.clear()
+        if (p === 'kerjan') kerjanAssigneeCache.clear()
       }
       markProviderNeedsCheck(p)
     }
@@ -802,6 +807,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   const clearProviderTokenData = (p: ProviderId): void => {
     poller.resetProvider(p)
+    workViewCache.clearProvider(p)
     if (p === 'gitlab') gitlabCache.clear()
     if (p === 'github') githubCache.clear()
     if (p === 'kerjan') kerjanAssigneeCache.clear()
@@ -827,16 +833,6 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (h.state === 'ok' || h.state === 'backoff' || h.state === 'error') {
       h.state = 'ready'
     }
-  }
-
-  const kerjanUrlChanged = (prev: DeliverySettings, next: DeliverySettings): boolean => {
-    const httpFlagsChanged =
-      next.allowLocalHttp !== prev.allowLocalHttp || next.allowPrivateHttp !== prev.allowPrivateHttp
-    const isHttp = (u: string) => u.trim().toLowerCase().startsWith('http://')
-    return (
-      next.kerjanUrl !== prev.kerjanUrl ||
-      (httpFlagsChanged && (isHttp(next.kerjanUrl) || isHttp(prev.kerjanUrl)))
-    )
   }
 
   const changedConnectionProviders = (prev: DeliverySettings, next: DeliverySettings): ProviderId[] => {
@@ -1430,14 +1426,12 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
 
       const changedProviders = changedConnectionProviders(prevSettings, next)
-      const clearKerjanAssignee = kerjanUrlChanged(prevSettings, next)
       const modeChanged = next.demoMode !== prevSettings.demoMode
       if (modeChanged) {
         queuedFullPoll = null
         modeEpoch += 1
       }
       settings = next
-      if (clearKerjanAssignee) kerjanAssigneeCache.clear()
       applyConnectionChanges(changedProviders)
 
       if (modeChanged) {
@@ -1833,6 +1827,36 @@ export default function activate(orca: OrcaWorkerApi): void {
     return run
   })
 
+  handlePanel('delivery.getWorkView', async (input: WorkViewRequest): Promise<WorkViewResponse> => {
+    await ensureReady()
+    const validViews: readonly WorkViewKind[] = ['board', 'sprint', 'backlog']
+    const view: WorkViewKind = input && validViews.includes(input.view) ? input.view : 'board'
+    const req: WorkViewRequest = {
+      view,
+      source: input?.source ?? 'all',
+      sprintId: typeof input?.sprintId === 'string' && input.sprintId.trim() ? input.sprintId.trim() : undefined,
+      assignedToMe: typeof input?.assignedToMe === 'boolean' ? input.assignedToMe : view !== 'backlog',
+      force: Boolean(input?.force)
+    }
+    if (settings.demoMode) {
+      return createDemoWorkView(req)
+    }
+    await retryUnreadSecrets(['kerjan', 'jira', 'linear', 'github'])
+    const bindingErrors: Partial<Record<ProviderId, string>> = {}
+    for (const p of ['kerjan', 'jira'] as const) {
+      const err = getTokenBindingError(p, settings)
+      if (err) bindingErrors[p] = err
+    }
+    return fetchLiveWorkView({
+      request: req,
+      settings,
+      secrets: secretCache,
+      bindingErrors,
+      cache: workViewCache,
+      kerjanAssigneeCache
+    })
+  })
+
   handlePanel('delivery.removeLink', async (input) => {
     await ensureReady()
     const state = currentModeState()
@@ -1849,14 +1873,12 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   const applyExternalSettings = async (next: DeliverySettings): Promise<void> => {
     const changedProviders = changedConnectionProviders(settings, next)
-    const clearKerjanAssignee = kerjanUrlChanged(settings, next)
     const modeChanged = next.demoMode !== settings.demoMode
     if (modeChanged) {
       queuedFullPoll = null
       modeEpoch += 1
     }
     settings = next
-    if (clearKerjanAssignee) kerjanAssigneeCache.clear()
     applyConnectionChanges(changedProviders)
     if (modeChanged) {
       recentNotifications = []

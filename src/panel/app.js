@@ -188,6 +188,13 @@
     tab: 'inbox',
     inboxStatusFilter: 'all',
     scrollByTab: {},
+    workViews: {
+      board: { source: 'all', sprintId: '', assignedToMe: true, loading: false, error: '', data: null, activeCol: 'todo' },
+      sprint: { source: 'all', sprintId: '', assignedToMe: true, loading: false, error: '', data: null },
+      backlog: { source: 'all', sprintId: '', assignedToMe: false, loading: false, error: '', data: null }
+    },
+    workViewReqId: 0,
+    workTicketsByKey: {},
     query: '',
     filter: 'All',
     selectedEventId: null,
@@ -367,9 +374,27 @@
   function currentTicket() {
     const snap = state.snapshot;
     if (!snap) return null;
-    if (state.tab === 'inbox' && state.selectedTicketKey) {
+    if ((state.tab === 'inbox' || state.tab === 'board' || state.tab === 'sprint' || state.tab === 'backlog') && state.selectedTicketKey) {
       const hit = snap.tickets.find((t) => t.key === state.selectedTicketKey);
       if (hit) return hit;
+      const wv = state.workTicketsByKey[state.selectedTicketKey];
+      if (wv) {
+        return {
+          key: wv.key,
+          title: wv.title,
+          state: wv.state,
+          statusBucket: wv.statusBucket,
+          provider: wv.provider,
+          tone: wv.tone,
+          repo: '',
+          url: wv.url,
+          assignee: wv.assignee,
+          creator: wv.creator,
+          follow: false,
+          correlation: { status: 'belum_terhubung', reason: 'Loaded from ' + tabLabelOf(state.tab) + ' view.' },
+          updatedAt: wv.updatedAt
+        };
+      }
     }
     const ev = currentEvent();
     const key = ev ? ev.ticketKey : state.selectedTicketKey;
@@ -469,6 +494,219 @@
     );
   }
 
+  async function loadWorkView(view, force) {
+    const v = state.workViews[view];
+    if (!v) return;
+    const reqId = ++state.workViewReqId;
+    v.loading = true;
+    v.error = '';
+    if (state.tab === view) renderWorkView();
+    try {
+      const res = await req('delivery.getWorkView', {
+        view,
+        source: v.source,
+        sprintId: v.sprintId || undefined,
+        assignedToMe: v.assignedToMe,
+        force: Boolean(force)
+      });
+      if (reqId !== state.workViewReqId) return;
+      v.loading = false;
+      v.data = res;
+      if (res && Array.isArray(res.tickets)) {
+        for (const t of res.tickets) {
+          state.workTicketsByKey[t.key] = t;
+        }
+      }
+      if (view === 'sprint' && res && res.selectedSprintId && !v.sprintId) {
+        v.sprintId = res.selectedSprintId;
+      }
+    } catch (err) {
+      if (reqId !== state.workViewReqId) return;
+      v.loading = false;
+      v.error = safeErrText(err);
+    }
+    if (state.tab === view) renderWorkView();
+  }
+
+  function formatSprintOptionLabel(s) {
+    const prefix = s.id && s.id.startsWith('linear:') ? 'Cycle: ' : '';
+    const st = s.state === 'active' ? ' (active)' : s.state === 'future' ? ' (upcoming)' : s.state === 'closed' ? ' (closed)' : '';
+    return prefix + s.name + st;
+  }
+
+  function renderWorkCard(t) {
+    const provName = PROVIDER_NAMES[t.provider] || t.provider;
+    const people = [];
+    if (t.assignee) people.push('Assigned to ' + esc(t.assignee));
+    if (t.creator) people.push('Created by ' + esc(t.creator));
+    return (
+      '<button type="button" class="work-card" data-action="choose-ticket" data-key="' + esc(t.key) + '" aria-label="' + esc(provName + ' ' + t.key + ' ' + t.title) + '">' +
+      '<span class="spread"><span class="line"><span class="prov-mini prov-' + esc(t.provider) + '">' + providerIconSvg(t.provider, 12) + '</span>' +
+      '<span class="src-label">' + esc(provName) + '</span><span class="mono">' + esc(t.key) + '</span></span>' +
+      '<span class="tiny">' + esc(relTime(t.updatedAt)) + '</span></span>' +
+      '<span class="cut" style="font-weight:550;font-size:12.5px">' + esc(t.title) + '</span>' +
+      '<span class="line">' + tag(t.state, t.tone) + '</span>' +
+      (people.length ? '<span class="people-line">' + people.map((p) => '<span>' + p + '</span>').join('') + '</span>' : '') +
+      '</button>'
+    );
+  }
+
+  function renderWorkSourceBanners(data) {
+    if (!data || !Array.isArray(data.sources)) return '';
+    return data.sources.map((s) => {
+      const name = PROVIDER_NAMES[s.provider] || s.provider;
+      if (s.status === 'ok' && !s.notice) return '';
+      if (s.status === 'unsupported') {
+        return '<div class="work-banner" role="note"><span><b>' + esc(name) + ':</b> ' + esc(s.message || 'Not supported in this view.') + '</span></div>';
+      }
+      if (s.status === 'disabled' || s.status === 'unconfigured') {
+        return (
+          '<div class="work-banner warn" role="note"><span><b>' + esc(name) + ':</b> ' + esc(s.message || 'Not configured.') + '</span>' +
+          '<button type="button" class="btn btn-sm" data-action="open-settings">Open settings</button></div>'
+        );
+      }
+      if (s.status === 'error' || s.status === 'rate_limited') {
+        return (
+          '<div class="work-banner err" role="alert"><span><b>' + esc(name) + ':</b> ' + esc(s.message || 'Failed to load.') + '</span>' +
+          '<button type="button" class="btn btn-sm" data-action="work-check-source" data-provider="' + esc(s.provider) + '">Check</button></div>'
+        );
+      }
+      return s.notice ? '<div class="work-banner" role="note"><span><b>' + esc(name) + ':</b> ' + esc(s.notice) + '</span></div>' : '';
+    }).join('');
+  }
+
+  function renderWorkView() {
+    const slot = $('workViewSlot');
+    if (!slot) return;
+    const view = state.tab;
+    const v = state.workViews[view];
+    if (!v) return;
+
+    const prevScroll = slot.querySelector('.work-scroll') ? slot.querySelector('.work-scroll').scrollTop : 0;
+    const sourceOptions = view === 'board'
+      ? [['all', 'All sources'], ['kerjan', 'Kerjan'], ['jira', 'Jira'], ['linear', 'Linear'], ['github', 'GitHub']]
+      : [['all', 'All supported'], ['kerjan', 'Kerjan'], ['jira', 'Jira'], ['linear', 'Linear']];
+    const data = v.data;
+    const sprints = (data && Array.isArray(data.sprints)) ? data.sprints : [];
+    const showSprintPicker = (view === 'sprint' || view === 'board') && sprints.length > 0 && v.source !== 'github';
+    const curSprint = v.sprintId || (data && data.selectedSprintId) || '';
+
+    const noteLine = view === 'sprint'
+      ? '<div class="work-note">Supported sources: Kerjan, Jira, Linear (Cycles). GitHub Issues appear in Inbox and Board only.</div>'
+      : view === 'backlog'
+        ? '<div class="work-note">Supported sources: Kerjan, Jira, Linear. GitHub Issues appear in Inbox and Board only.</div>'
+        : '';
+
+    const controls =
+      '<div class="work-controls">' +
+      '<label class="sr-only" for="workSourceSel">Source</label>' +
+      '<select id="workSourceSel" data-work-source="' + view + '">' +
+      sourceOptions.map(([val, lbl]) => '<option value="' + val + '"' + (v.source === val ? ' selected' : '') + '>' + lbl + '</option>').join('') +
+      '</select>' +
+      (showSprintPicker
+        ? '<label class="sr-only" for="workSprintSel">Sprint or cycle</label>' +
+          '<select id="workSprintSel" data-work-sprint="' + view + '">' +
+          (view === 'board' ? '<option value=""' + (!curSprint ? ' selected' : '') + '>All sprints / cycles</option>' : '') +
+          sprints.map((s) => '<option value="' + esc(s.id) + '"' + (curSprint === s.id ? ' selected' : '') + '>' + esc(formatSprintOptionLabel(s)) + '</option>').join('') +
+          '</select>'
+        : '') +
+      '<label class="check"><input type="checkbox" data-work-mine="' + view + '"' + (v.assignedToMe ? ' checked' : '') + '> Assigned to me</label>' +
+      '<button type="button" class="btn btn-sm" data-action="work-refresh">' + icon('refresh', 13) + 'Refresh</button>' +
+      '</div>';
+
+    if (v.loading && !data) {
+      slot.innerHTML = noteLine + controls + '<div class="empty" role="status">Loading ' + esc(tabLabelOf(view)) + '…</div>';
+      return;
+    }
+    if (v.error) {
+      slot.innerHTML = noteLine + controls + '<div class="work-banner err" role="alert"><span>Failed to load ' + esc(tabLabelOf(view)) + ': ' + esc(v.error) + '</span><button type="button" class="btn btn-sm" data-action="work-refresh">Retry</button></div>';
+      return;
+    }
+
+    const banners = renderWorkSourceBanners(data) +
+      (data && data.truncated && data.truncationNotice ? '<div class="work-banner warn" role="note"><span>' + esc(data.truncationNotice) + '</span></div>' : '');
+    const tickets = (data && Array.isArray(data.tickets)) ? data.tickets : [];
+    const anyOk = Boolean(data && data.sources && data.sources.some((s) => s.status === 'ok'));
+
+    if (view === 'board') {
+      const cols = [
+        { id: 'todo', label: 'To do', items: [] },
+        { id: 'in_progress', label: 'In progress', items: [] },
+        { id: 'review', label: 'Review', items: [] },
+        { id: 'done', label: 'Done', items: [] }
+      ];
+      const customCols = {};
+      for (const t of tickets) {
+        if (t.statusBucket === 'todo') cols[0].items.push(t);
+        else if (t.statusBucket === 'in_progress') cols[1].items.push(t);
+        else if (t.statusBucket === 'review') cols[2].items.push(t);
+        else if (t.statusBucket === 'done') cols[3].items.push(t);
+        else {
+          const cid = 'other:' + t.state;
+          if (!customCols[cid]) customCols[cid] = { id: cid, label: t.state, items: [] };
+          customCols[cid].items.push(t);
+        }
+      }
+      const allCols = cols.concat(Object.values(customCols));
+      if (!allCols.some((c) => c.id === v.activeCol)) v.activeCol = allCols[0].id;
+      const switcher =
+        '<div class="board-switch" role="group" aria-label="Board columns">' +
+        allCols.map((c) =>
+          '<button type="button" data-action="board-col" data-col="' + esc(c.id) + '" aria-pressed="' + (v.activeCol === c.id ? 'true' : 'false') + '">' +
+          esc(c.label) + ' (' + c.items.length + ')</button>'
+        ).join('') +
+        '</div>';
+      const colsHtml =
+        '<div class="board-cols">' +
+        allCols.map((c) =>
+          '<div class="board-col' + (v.activeCol === c.id ? ' is-active' : '') + '" data-board-col="' + esc(c.id) + '">' +
+          '<div class="board-col-head"><span>' + esc(c.label) + '</span><span class="tiny">' + c.items.length + '</span></div>' +
+          '<div class="board-col-body">' +
+          (c.items.length > 0 ? c.items.map(renderWorkCard).join('') : '<div class="tiny" style="padding:8px">No tickets</div>') +
+          '</div></div>'
+        ).join('') +
+        '</div>';
+      slot.innerHTML = noteLine + controls + banners + (tickets.length === 0 && !anyOk ? '<div class="empty">No configured sources returned board data.</div>' : switcher + colsHtml);
+      return;
+    }
+
+    if (view === 'sprint') {
+      const spObj = sprints.find((s) => s.id === curSprint);
+      const prog = (data && data.sprintProgress) || { done: 0, total: 0 };
+      const pct = prog.total > 0 ? Math.round((prog.done / prog.total) * 100) : 0;
+      const card = spObj
+        ? '<div class="sprint-card" data-sprint-summary="true">' +
+          '<div class="spread"><b>' + esc(formatSprintOptionLabel(spObj)) + '</b><span class="tiny" data-sprint-progress="true">' + prog.done + ' / ' + prog.total + ' done</span></div>' +
+          ((spObj.startDate || spObj.endDate) ? '<div class="tiny" style="margin-top:2px">' + esc([spObj.startDate, spObj.endDate].filter(Boolean).join(' – ')) + '</div>' : '') +
+          (spObj.goal ? '<div class="s" style="margin-top:4px">' + esc(spObj.goal) + '</div>' : '') +
+          '<div class="progress-track" aria-hidden="true"><div class="progress-fill" style="width:' + pct + '%"></div></div>' +
+          '</div>'
+        : '';
+      const groups = [
+        { label: 'In progress', items: tickets.filter((t) => t.statusBucket === 'in_progress') },
+        { label: 'Review', items: tickets.filter((t) => t.statusBucket === 'review') },
+        { label: 'To do', items: tickets.filter((t) => t.statusBucket === 'todo') },
+        { label: 'Other', items: tickets.filter((t) => t.statusBucket === 'other') },
+        { label: 'Done', items: tickets.filter((t) => t.statusBucket === 'done') }
+      ].filter((g) => g.items.length > 0);
+      const body = groups.length > 0
+        ? groups.map((g) => '<div class="work-group-head">' + esc(g.label) + ' (' + g.items.length + ')</div><div style="display:flex;flex-direction:column;gap:6px">' + g.items.map(renderWorkCard).join('') + '</div>').join('')
+        : (anyOk ? '<div class="empty">No tickets in this sprint match the filter.</div>' : '<div class="empty">No configured sprint sources returned data.</div>');
+      slot.innerHTML = noteLine + controls + banners + card + '<div class="work-scroll">' + body + '</div>';
+      const sc = slot.querySelector('.work-scroll');
+      if (sc) sc.scrollTop = prevScroll;
+      return;
+    }
+
+    // Backlog view
+    const body = tickets.length > 0
+      ? '<div style="display:flex;flex-direction:column;gap:6px">' + tickets.map(renderWorkCard).join('') + '</div>'
+      : (anyOk ? '<div class="empty">Backlog is empty.</div>' : '<div class="empty">No configured backlog sources returned data.</div>');
+    slot.innerHTML = noteLine + controls + banners + '<div class="work-scroll">' + body + '</div>';
+    const sc = slot.querySelector('.work-scroll');
+    if (sc) sc.scrollTop = prevScroll;
+  }
+
   function renderItems() {
     const container = $('items');
     const snap = state.snapshot;
@@ -501,10 +739,7 @@
     }
 
     if (state.tab === 'board' || state.tab === 'sprint' || state.tab === 'backlog') {
-      container.innerHTML =
-        '<div class="empty">' +
-        '<p style="margin:6px 0"><b>' + esc(tabLabelOf(state.tab)) + '</b> view is loading in the next update.</p>' +
-        '</div>';
+      renderWorkView();
       return;
     }
 
@@ -773,22 +1008,26 @@
       '<span class="' + (snap.polling ? 'spin' : '') + '">' + icon('refresh', 16) + '</span></button>' +
       '<button type="button" class="icon" title="Settings" aria-label="Settings" data-action="open-settings">' + icon('settings', 16) + '</button>' +
       '</div></header>' +
-      '<div class="page ' + (state.detailOpen ? 'open' : '') + '">' +
-      '<aside>' +
       '<div class="nav" role="tablist" aria-label="Delivery views">' + tabsHtml + '</div>' +
+      '<div class="page ' + (state.tab === 'board' || state.tab === 'sprint' || state.tab === 'backlog' ? 'work-mode ' : '') + (state.detailOpen ? 'open' : '') + '">' +
+      '<aside>' +
       '<div id="view-panel" role="tabpanel" aria-labelledby="tab-' + esc(state.tab) + '" style="display:flex;flex-direction:column;flex:1;min-height:0">' +
-      '<div class="search">' +
-      '<label class="grow">' + icon('search', 15) +
-      '<input type="search" id="searchInput" placeholder="' + esc(state.filter === 'All' ? 'Search tickets or activity' : state.filter) + '" ' +
-      'aria-label="Search tickets or activity" value="' + esc(state.query) + '"></label>' +
-      '<button type="button" class="icon ' + (state.filter === 'All' ? '' : 'on') + '" title="Filter activity" aria-label="Filter activity" data-action="open-filters">' +
-      icon('filter', 16) + '</button>' +
-      (state.tab === 'activity'
-        ? '<button type="button" class="icon" title="Mark all as read" aria-label="Mark all as read" data-action="mark-all">' + icon('check', 16) + '</button>'
-        : '') +
-      '</div>' +
-      (state.tab === 'inbox' ? '<div id="inboxStatsSlot"></div>' : '') +
-      '<div class="list" id="items"></div>' +
+      ((state.tab === 'board' || state.tab === 'sprint' || state.tab === 'backlog')
+        ? '<div class="work-shell" id="workViewSlot"></div>'
+        : (
+          '<div class="search">' +
+          '<label class="grow">' + icon('search', 15) +
+          '<input type="search" id="searchInput" placeholder="' + esc(state.filter === 'All' ? 'Search tickets or activity' : state.filter) + '" ' +
+          'aria-label="Search tickets or activity" value="' + esc(state.query) + '"></label>' +
+          '<button type="button" class="icon ' + (state.filter === 'All' ? '' : 'on') + '" title="Filter activity" aria-label="Filter activity" data-action="open-filters">' +
+          icon('filter', 16) + '</button>' +
+          (state.tab === 'activity'
+            ? '<button type="button" class="icon" title="Mark all as read" aria-label="Mark all as read" data-action="mark-all">' + icon('check', 16) + '</button>'
+            : '') +
+          '</div>' +
+          (state.tab === 'inbox' ? '<div id="inboxStatsSlot"></div>' : '') +
+          '<div class="list" id="items"></div>'
+        )) +
       '</div>' +
       '</aside>' +
       '<section class="detail">' + renderDetail(snap) + '</section>' +
@@ -2214,6 +2453,40 @@
       state.tab = nextTab;
       state.detailOpen = false;
       render();
+      if (nextTab === 'board' || nextTab === 'sprint' || nextTab === 'backlog') {
+        void loadWorkView(nextTab, false);
+      }
+      return;
+    }
+
+    if (action === 'work-refresh') {
+      if (state.tab === 'board' || state.tab === 'sprint' || state.tab === 'backlog') {
+        void loadWorkView(state.tab, true);
+      }
+      return;
+    }
+
+    if (action === 'board-col') {
+      const col = el.getAttribute('data-col');
+      if (col) {
+        state.workViews.board.activeCol = col;
+        renderWorkView();
+      }
+      return;
+    }
+
+    if (action === 'work-check-source') {
+      const provider = el.getAttribute('data-provider');
+      if (!provider || !PROVIDER_IDS.includes(provider)) return;
+      try {
+        const res = await req('delivery.pollProvider', { provider });
+        if (res && res.snapshot) state.snapshot = res.snapshot;
+      } catch {
+        // Reload work view regardless so latest error surfaces cleanly
+      }
+      if (state.tab === 'board' || state.tab === 'sprint' || state.tab === 'backlog') {
+        void loadWorkView(state.tab, true);
+      }
       return;
     }
 
@@ -3028,6 +3301,25 @@
         }
         return;
       }
+      const workSource = el.getAttribute && el.getAttribute('data-work-source');
+      if (workSource && state.workViews[workSource]) {
+        state.workViews[workSource].source = el.value || 'all';
+        state.workViews[workSource].sprintId = '';
+        void loadWorkView(workSource, false);
+        return;
+      }
+      const workSprint = el.getAttribute && el.getAttribute('data-work-sprint');
+      if (workSprint && state.workViews[workSprint]) {
+        state.workViews[workSprint].sprintId = el.value || '';
+        void loadWorkView(workSprint, false);
+        return;
+      }
+      const workMine = el.getAttribute && el.getAttribute('data-work-mine');
+      if (workMine && el.type === 'checkbox' && state.workViews[workMine]) {
+        state.workViews[workMine].assignedToMe = el.checked;
+        void loadWorkView(workMine, false);
+        return;
+      }
       const draftCheck = el.getAttribute && el.getAttribute('data-draft-check');
       if (draftCheck && state.draft) {
         state.draft[draftCheck] = el.checked;
@@ -3117,6 +3409,9 @@
           state.tab = normalizeTab(nextId);
           state.detailOpen = false;
           render();
+          if (state.tab === 'board' || state.tab === 'sprint' || state.tab === 'backlog') {
+            void loadWorkView(state.tab, false);
+          }
           const focused = $('tab-' + state.tab);
           if (focused) focused.focus({ preventScroll: true });
         }
@@ -3152,14 +3447,26 @@
         state.countdownRefetchedFor = null;
       }
     }
-    const focusedSearch = document.activeElement && document.activeElement.id === 'searchInput';
-    const selStart = focusedSearch ? document.activeElement.selectionStart : null;
-    render();
-    if (focusedSearch) {
-      const inp = $('searchInput');
-      if (inp) {
-        inp.focus();
-        if (selStart !== null) inp.setSelectionRange(selStart, selStart);
+    const isWorkTab = state.tab === 'board' || state.tab === 'sprint' || state.tab === 'backlog';
+    if (isWorkTab && !state.detailOpen) {
+      updateCountdown();
+      const badge = document.querySelector('#tab-activity .num');
+      const unread = activityEventsOf(snap).filter((e) => e.unread).length;
+      if (badge) badge.textContent = unread > 0 ? String(unread) : '';
+      else if (unread > 0) {
+        const actTab = $('tab-activity');
+        if (actTab) actTab.insertAdjacentHTML('beforeend', ' <span class="num" data-activity-unread="true">' + unread + '</span>');
+      }
+    } else {
+      const focusedSearch = document.activeElement && document.activeElement.id === 'searchInput';
+      const selStart = focusedSearch ? document.activeElement.selectionStart : null;
+      render();
+      if (focusedSearch) {
+        const inp = $('searchInput');
+        if (inp) {
+          inp.focus();
+          if (selStart !== null) inp.setSelectionRange(selStart, selStart);
+        }
       }
     }
     if (state.drawerKind === 'settings') {

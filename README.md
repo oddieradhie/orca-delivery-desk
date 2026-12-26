@@ -255,10 +255,14 @@ All sources are optional and off by default. Enable only the ones you need. The 
   - `Ambiguous`: more than one candidate. The plugin does not guess.
   - `Not linked`: not enough evidence yet.
 
-## Inbox, Tickets, Follow, and Related Chats
+## Views: Inbox, Board, Sprint, Backlog, and Activity
 
-- **Inbox**: the latest activity list, with search and the filters `All`, `Unread`, `Following`, `Kerjan`, `GitLab`, `Jenkins`, `Jira`, `Linear`, and `GitHub`. Activity stays unread until you open it.
-- **Tickets**: the ticket list with related activity and its history.
+- **Inbox**: open and recently done (last 7 days) tickets assigned to the token's user across **Kerjan**, **Jira Cloud**, **Linear**, and **GitHub Issues**. Each row shows the source icon and source name, key, title, status, `Assigned to` / `Created by` (omitted when unknown), updated time, and unread marker. Four filter buttons on top show counts for **In progress**, **Review**, **To do**, and **Done (7d)** computed from the same source-filtered list.
+- **Board**: read-only columns **To do**, **In progress**, **Review**, **Done**, plus any custom status keeping its real name. Includes a source selector, sprint/cycle selector where supported, and **Assigned to me** toggle (default on). Wide panels show side-by-side scrolling columns; narrow panels show a column switcher.
+- **Sprint**: picker for sprints and Linear **Cycles**, dates, goal, full-sprint `done / total` progress bar, and tickets grouped by status (defaults to the active sprint with the most of your open tickets, otherwise the newest active sprint).
+- **Backlog**: tickets in no sprint and not done (**Assigned to me** defaults off). GitHub Issues appear in **Inbox** and **Board** only; Sprint and Backlog note which sources support them.
+- **Activity**: the live event stream (comments, status changes, merge requests/PRs, notes, builds) with search, filters (`All`, `Unread`, `Following`, `Kerjan`, `GitLab`, `Jenkins`, `Jira`, `Linear`, `GitHub`), notifications, Unlinked items, **Mark all as read**, and the unread count badge. Plain repeating `ticket` events are excluded.
+- Board, Sprint, and Backlog load on demand (never on every poll), use a 60-second in-memory cache bound to URL, token, and scope, are never persisted to storage, and cap large results with an explicit `Showing N of M tickets.` notice. Jira and Linear field names follow the Jira Cloud REST API v3 (`/rest/api/3/field`, `com.pyxis.greenhopper.jira:gh-sprint`, `assignee = currentUser()`, `openSprints()`, `sprint IS EMPTY`) and Linear GraphQL API (`IssueFilter.assignee.isMe`, `cycles` with `startsAt`, `endsAt`, `completedAt`, `description`, `isActive`).
 - **Follow**: a button on a ticket to follow its changes. Activity from followed tickets is marked under the `Following` filter.
 - **Related chat**: chat or workspace links already connected to a ticket. A link is created only after Orca confirms the send, and it is shown with proof of the message ID. The **Select target** button here opens the send flow for the same ticket.
 

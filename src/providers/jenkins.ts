@@ -238,8 +238,8 @@ export async function fetchJenkins(options: JenkinsProviderOptions): Promise<Pro
     const guessedKey = hintKeys.length === 1 ? hintKeys[0] : null
 
     const bodyParts = [
-      commitMsgs ? `Perubahan: ${truncateText(redactSecrets(commitMsgs, extraSecrets), 450)}` : '',
-      meta.cause ? `Pemicu: ${truncateText(redactSecrets(meta.cause, extraSecrets), 220)}` : '',
+      commitMsgs ? `Changes: ${truncateText(redactSecrets(commitMsgs, extraSecrets), 450)}` : '',
+      meta.cause ? `Triggered by: ${truncateText(redactSecrets(meta.cause, extraSecrets), 220)}` : '',
       derived.branch ? `Branch: ${derived.branch}` : '',
       meta.sha ? `SHA: ${meta.sha.slice(0, 12)}` : ''
     ].filter(Boolean)

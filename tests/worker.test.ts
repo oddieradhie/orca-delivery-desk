@@ -4213,14 +4213,16 @@ describe('worker integration', () => {
       assert.equal(whoamiCalls, 3)
       assert.deepEqual(seenListArgs[seenListArgs.length - 1], { assignee_id: 88 })
 
-      // Token change with whoami returning 500 keeps unfiltered tickets with notice (never empty).
+      // Restart (clears in-memory whoami cache) with advertised whoami returning 500 errors with backoff and preserves previous tickets.
+      const beforeWhoami500 = await h.request<AppSnapshot>('delivery.getState')
+      assert.equal(beforeWhoami500.tickets.length, 4)
+      await restart()
       whoamiStatus = 500
-      await h.request('delivery.saveSecret', { provider: 'kerjan', token: 'kj-tok-500', targetUrl: 'https://kerjan-new.example.invalid/mcp' })
       await h.request('delivery.pollProvider', { provider: 'kerjan' })
       const after500 = await h.request<AppSnapshot>('delivery.getState')
-      assert.equal(after500.providers.kerjan.state, 'ok')
-      assert.ok(after500.tickets.length > 0)
-      assert.match(after500.providers.kerjan.notice ?? '', /not limited to you/i)
+      assert.equal(after500.providers.kerjan.state, 'backoff')
+      assert.match(after500.providers.kerjan.lastError ?? '', /whoami/i)
+      assert.equal(after500.tickets.length, 4, 'temporary whoami failure must preserve previous tickets')
 
       // Token change with whoami returning 401 stays auth error/backoff.
       whoamiStatus = 401
@@ -4389,5 +4391,78 @@ describe('worker integration', () => {
       await h.deactivate()
       globalThis.fetch = origFetch
     }
+  })
+
+  test('delivery.getWorkView serves demo Board/Sprint/Backlog, caches live views per URL/token/scope, isolates failures, and caps 600 tickets under Orca limits', async () => {
+    const h = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: { ...DEFAULT_SETTINGS, demoMode: true }
+    })
+    try {
+      const board = await h.request<import('../src/protocol').WorkViewResponse>('delivery.getWorkView', { view: 'board', assignedToMe: true })
+      assert.equal(board.view, 'board')
+      assert.ok(board.tickets.length > 0)
+      assert.ok(board.tickets.some((t) => t.provider === 'github'))
+
+      const sprint = await h.request<import('../src/protocol').WorkViewResponse>('delivery.getWorkView', { view: 'sprint', assignedToMe: false })
+      assert.equal(sprint.view, 'sprint')
+      assert.equal(sprint.selectedSprintId, 'kerjan:12', 'must default to active sprint with most of my open tickets')
+      assert.ok(sprint.sprintProgress && sprint.sprintProgress.total > 0)
+      assert.equal(sprint.sources.find((s) => s.provider === 'github')?.status, 'unsupported')
+
+      const backlog = await h.request<import('../src/protocol').WorkViewResponse>('delivery.getWorkView', { view: 'backlog' })
+      assert.equal(backlog.view, 'backlog')
+      assert.equal(backlog.assignedToMe, false)
+      assert.ok(backlog.tickets.every((t) => t.provider !== 'github' && !t.sprintId && t.statusBucket !== 'done'))
+
+      // Switching to live with disabled/unconfigured sources returns distinct statuses without failing.
+      await h.request('delivery.updateSettings', { demoMode: false, kerjanEnabled: true, kerjanUrl: 'https://kerjan.example.invalid/mcp', jiraEnabled: false })
+      const livePartial = await h.request<import('../src/protocol').WorkViewResponse>('delivery.getWorkView', { view: 'board' })
+      assert.equal(livePartial.sources.find((s) => s.provider === 'kerjan')?.status, 'unconfigured')
+      assert.equal(livePartial.sources.find((s) => s.provider === 'jira')?.status, 'disabled')
+    } finally {
+      await h.deactivate()
+    }
+
+    // 600-ticket cap test + full-sprint progress accuracy.
+    const { boundWorkViewResponse, WorkViewCache } = await import('../src/core/workViews')
+    const { measureJsonBytes, countJsonObjects, PANEL_RESULT_MAX_BYTES, PANEL_MAX_OBJECTS } = await import('../src/core/store')
+    const rows600 = Array.from({ length: 600 }, (_, i) => ({
+      key: `DEMO-${i + 1}`,
+      title: `Ticket ${i + 1}`,
+      state: i < 150 ? 'Done' : 'In progress',
+      statusBucket: (i < 150 ? 'done' : 'in_progress') as 'done' | 'in_progress',
+      provider: 'kerjan' as const,
+      tone: (i < 150 ? 'green' : 'blue') as 'green' | 'blue',
+      updatedAt: Date.now() - i * 1000
+    }))
+    const bounded = boundWorkViewResponse(
+      {
+        view: 'sprint',
+        source: 'all',
+        assignedToMe: false,
+        generatedAt: Date.now(),
+        sources: [],
+        sprints: [],
+        sprintProgress: { done: 150, total: 600 }
+      },
+      rows600
+    )
+    assert.equal(bounded.truncated, true)
+    assert.equal(bounded.totalCount, 600)
+    assert.equal(bounded.tickets.length, 400)
+    assert.equal(bounded.sprintProgress?.done, 150)
+    assert.equal(bounded.sprintProgress?.total, 600)
+    assert.match(bounded.truncationNotice ?? '', /Showing 400 of 600/)
+    assert.ok(measureJsonBytes(bounded) <= PANEL_RESULT_MAX_BYTES)
+    assert.ok(countJsonObjects(bounded) <= PANEL_MAX_OBJECTS)
+
+    const cache = new WorkViewCache(1000)
+    cache.set('kerjan', 'k1', { result: { provider: 'kerjan', status: 'ok', sprints: [], tickets: [], totalCount: 0, truncated: false }, allTickets: [] }, 100)
+    assert.ok(cache.get('kerjan', 'k1', 500))
+    assert.equal(cache.get('kerjan', 'k1', 1200), null)
+    cache.set('kerjan', 'k2', { result: { provider: 'kerjan', status: 'ok', sprints: [], tickets: [], totalCount: 0, truncated: false }, allTickets: [] }, 100)
+    cache.clearProvider('kerjan')
+    assert.equal(cache.get('kerjan', 'k2', 200), null)
   })
 })
