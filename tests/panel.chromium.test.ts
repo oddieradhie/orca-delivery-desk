@@ -3278,7 +3278,6 @@ window.orca.shell.openExternal = async function (url) {
     })
     const scenario = `
       let firstEdit = true;
-      window.confirm = () => true;
       window.__handlers['delivery.getTicketWriteMeta'] = async () => ({
         ok: true,
         binding: 'b1',
@@ -3328,10 +3327,11 @@ window.orca.shell.openExternal = async function (url) {
       await waitFor(page, 'Boolean(document.querySelector(\'[data-action="confirm-status-done"]\'))')
       await click(page, '[data-action="cancel-status-done"]')
 
-      // Type a comment draft, switch tab away and back, confirm draft survives.
+      // Type a comment draft, switch tab away and back, confirm Draft badge shows and draft survives.
       await page.evaluate(`const ta = document.querySelector('[data-write-field="comment"]'); ta.value = "Keep this draft"; ta.dispatchEvent(new Event("input", { bubbles: true }));`)
       await click(page, '#tab-activity')
       await click(page, '#tab-inbox')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-draft-badge="DEMO-1"]\'))')
       await click(page, '[data-action="choose-ticket"][data-key="DEMO-1"]')
       await waitFor(page, 'Boolean(document.querySelector(\'[data-write-field="comment"]\'))')
       assert.equal(await page.evaluate<string>('document.querySelector(\'[data-write-field="comment"]\').value'), 'Keep this draft')
@@ -3763,7 +3763,7 @@ window.orca.shell.openExternal = async function (url) {
     }
   })
 
-  test('switching tabs (click, active tab click, arrow keys) closes detail pane across all 5 tabs at 1000 and 340 px, keeps drafts, and honors unsaved-changes confirm', async () => {
+  test('switching tabs (click, active tab click, arrow keys) closes detail pane across all 5 tabs at 1000 and 340 px and keeps drafts with Draft badge', async () => {
     const snap = makeSnapshot({
       settings: { ...makeSnapshot().settings, allowTicketWrites: true },
       tickets: [
@@ -3771,9 +3771,6 @@ window.orca.shell.openExternal = async function (url) {
       ]
     })
     const scenario = `
-      window.__confirmAnswer = true;
-      window.__confirmCalls = 0;
-      window.confirm = function () { window.__confirmCalls += 1; return window.__confirmAnswer; };
       window.__handlers['delivery.getWorkView'] = async function (input) {
         return {
           ok: true,
@@ -3837,7 +3834,7 @@ window.orca.shell.openExternal = async function (url) {
         assert.equal(await page.evaluate<string>('getComputedStyle(document.querySelector(".detail")).display'), 'none', `width=${width} ArrowRight must close detail`)
       }
 
-      // Unsaved draft: confirm=false keeps ticket open; confirm=true closes and preserves draft on reopen.
+      // Unsaved draft: switching tabs never blocks, shows Draft badge on row and board card, and draft survives on reopen.
       await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1000, height: 800, deviceScaleFactor: 1, mobile: false })
       await click(page, '#tab-inbox')
       await click(page, '[data-action="choose-ticket"][data-key="DEMO-1"]')
@@ -3846,21 +3843,150 @@ window.orca.shell.openExternal = async function (url) {
         const ta = document.querySelector('[data-write-field="comment"][data-key="DEMO-1"]');
         ta.value = 'Keep me on tab switch';
         ta.dispatchEvent(new Event('input', { bubbles: true }));
-        window.__confirmAnswer = false;
       `)
       await click(page, '#tab-board')
-      assert.equal(await page.evaluate<number>('window.__confirmCalls'), 1)
-      assert.equal(await page.evaluate<string>('getComputedStyle(document.querySelector(".detail")).display'), 'flex')
-      await page.evaluate('window.__confirmAnswer = true;')
-      await click(page, '#tab-board')
-      assert.equal(await page.evaluate<number>('window.__confirmCalls'), 2)
-      assert.equal(await page.evaluate<string>('getComputedStyle(document.querySelector(".detail")).display'), 'none')
+      await waitFor(page, 'document.querySelector("#tab-board").getAttribute("aria-selected") === "true" && getComputedStyle(document.querySelector(".detail")).display === "none"')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-draft-badge="DEMO-1"]\'))')
       await click(page, '#tab-inbox')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-draft-badge="DEMO-1"]\'))')
       await click(page, '[data-action="choose-ticket"][data-key="DEMO-1"]')
       await waitFor(page, 'Boolean(document.querySelector(\'[data-write-field="comment"][data-key="DEMO-1"]\'))')
       assert.equal(await page.evaluate<string>('document.querySelector(\'[data-write-field="comment"][data-key="DEMO-1"]\').value'), 'Keep me on tab switch')
     } finally {
       await page.close()
+    }
+  })
+
+  test('unsent draft inside Orca-like <iframe sandbox="allow-scripts"> never locks tab or ticket switching, shows Draft badge, and preserves text', async () => {
+    const snap = makeSnapshot({
+      settings: { ...makeSnapshot().settings, allowTicketWrites: true },
+      tickets: [
+        { key: 'DEMO-1', title: 'Ticket One', state: 'in_progress', provider: 'kerjan', statusBucket: 'in_progress', tone: 'blue', repo: '', follow: false, assignee: 'Alex', correlation: { status: 'cocok', reason: 'r' }, updatedAt: Date.now() },
+        { key: 'DEMO-2', title: 'Ticket Two', state: 'todo', provider: 'kerjan', statusBucket: 'todo', tone: 'gray', repo: '', follow: false, assignee: 'Alex', correlation: { status: 'cocok', reason: 'r' }, updatedAt: Date.now() - 1000 }
+      ]
+    })
+    const htmlRaw = readFileSync(resolve(ROOT, 'src/panel/index.html'), 'utf8')
+    const cssRaw = readFileSync(resolve(ROOT, 'src/panel/styles.css'), 'utf8')
+    const jsRaw = readFileSync(resolve(ROOT, 'src/panel/app.js'), 'utf8')
+    const bridgeJs = `
+      window.addEventListener('message', function (ev) {
+        if (!ev.data || ev.data.type !== 'dd-test-eval') return;
+        let ok = true, result = null, error = null;
+        try { result = (0, eval)(ev.data.code); } catch (e) { ok = false; error = String(e); }
+        parent.postMessage({ type: 'dd-test-res', id: ev.data.id, ok, result, error }, '*');
+      });
+    `
+    const scenarioJs = `
+      window.__sent = [];
+      window.__handlers['delivery.getTicketWriteMeta'] = async function (input) {
+        return {
+          ok: true,
+          provider: 'kerjan',
+          key: input.ticketKey,
+          mode: 'live',
+          statusOptions: [],
+          canChangeStatus: false,
+          canComment: true,
+          canEdit: false,
+          ticket: { key: input.ticketKey, provider: 'kerjan', title: input.ticketKey, description: '', descriptionEditable: false, state: 'in_progress', estimate: null, estimateSupported: false, assigneeId: null, assigneeSupported: false, unassignAllowed: false, updatedAt: Date.now() },
+          assignees: [],
+          binding: { provider: 'kerjan', ticketKey: input.ticketKey, baseUrl: 'https://kerjan.example.invalid/mcp', tokenHash: 'h1' }
+        };
+      };
+      window.__handlers['delivery.addTicketComment'] = async function (input) {
+        window.__sent.push(input.body);
+        return { ok: true, message: 'Comment added.' };
+      };
+    `
+    const safeScript = (s: string) => s.replace(/<\/script/gi, '<\\/script')
+    const srcdoc = htmlRaw
+      .replace(/<link[^>]*styles\.css[^>]*>/i, () => `<style>${cssRaw}</style>`)
+      .replace(/<script[^>]*app\.js[^>]*><\/script>/i, () =>
+        `<script>${safeScript(makeInjection(snap, scenarioJs))}</script>` +
+        `<script>${safeScript(bridgeJs)}</script>` +
+        `<script>${safeScript(jsRaw)}</script>`
+      )
+    const hostHtml = `<!doctype html><html><body style="margin:0"><iframe id="f" sandbox="allow-scripts" style="width:1000px;height:800px;border:0"></iframe><script>
+      const f = document.getElementById('f');
+      window.__results = {};
+      window.__seq = 0;
+      window.addEventListener('message', (ev) => {
+        if (ev.data && ev.data.type === 'dd-test-res') window.__results[ev.data.id] = ev.data;
+      });
+      window.__sendEval = (code) => {
+        const id = ++window.__seq;
+        f.contentWindow.postMessage({ type: 'dd-test-eval', id, code }, '*');
+        return id;
+      };
+      f.srcdoc = ${safeScript(JSON.stringify(srcdoc))};
+    </script></body></html>`
+
+    const res = await fetch(`http://127.0.0.1:${debugPort}/json/new?about:blank`, { method: 'PUT' })
+    const info = (await res.json()) as { id: string; webSocketDebuggerUrl: string }
+    const cdp = new CdpClient(info.webSocketDebuggerUrl)
+    await cdp.connect()
+    await cdp.send('Page.enable')
+    await cdp.send('Runtime.enable')
+    await cdp.send('Page.navigate', { url: 'about:blank' })
+    const ft = (await cdp.send('Page.getFrameTree')) as { frameTree: { frame: { id: string } } }
+    await cdp.send('Page.setDocumentContent', { frameId: ft.frameTree.frame.id, html: hostHtml })
+
+    const evalInFrame = async <T = unknown>(code: string): Promise<T> => {
+      const id = await cdp.evaluate<number>(`window.__sendEval(${JSON.stringify(code)})`)
+      const deadline = Date.now() + 4000
+      while (Date.now() < deadline) {
+        const r = await cdp.evaluate<{ ok: boolean; result: T; error: string | null } | null>(`window.__results[${id}] || null`)
+        if (r) {
+          if (!r.ok) throw new Error(r.error || 'frame eval failed')
+          return r.result
+        }
+        await sleep(20)
+      }
+      throw new Error('frame eval timeout: ' + code.slice(0, 80))
+    }
+    const waitFrame = async (expr: string) => {
+      const deadline = Date.now() + 4000
+      while (Date.now() < deadline) {
+        if (await evalInFrame<boolean>(`Boolean(${expr})`)) return
+        await sleep(25)
+      }
+      throw new Error('frame waitFor timeout: ' + expr)
+    }
+
+    try {
+      await waitFrame('document.querySelector(\'[data-action="choose-ticket"][data-key="DEMO-1"]\')')
+      await evalInFrame('document.querySelector(\'[data-action="choose-ticket"][data-key="DEMO-1"]\').click()')
+      await waitFrame('document.querySelector(\'[data-write-field="comment"][data-key="DEMO-1"]\')')
+      await evalInFrame(`
+        const ta = document.querySelector('[data-write-field="comment"][data-key="DEMO-1"]');
+        ta.value = 'Keep in sandboxed iframe';
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+      `)
+
+      // Switch tab (no window.confirm stubbed — native confirm returns false inside sandbox="allow-scripts"!).
+      await evalInFrame('document.querySelector("#tab-activity").click()')
+      await waitFrame('document.querySelector("#tab-activity").getAttribute("aria-selected") === "true" && getComputedStyle(document.querySelector(".detail")).display === "none"')
+
+      // Back to Inbox -> Draft badge is shown on DEMO-1.
+      await evalInFrame('document.querySelector("#tab-inbox").click()')
+      await waitFrame('document.querySelector(\'[data-draft-badge="DEMO-1"]\')')
+
+      // Open DEMO-2 -> switches cleanly without getting stuck on DEMO-1.
+      await evalInFrame('document.querySelector(\'[data-action="choose-ticket"][data-key="DEMO-2"]\').click()')
+      await waitFrame('document.querySelector(".detail h2") && document.querySelector(".detail h2").textContent.includes("Ticket Two")')
+
+      // Come back to DEMO-1 -> unsent comment text is still there.
+      await evalInFrame('document.querySelector(\'[data-action="choose-ticket"][data-key="DEMO-1"]\').click()')
+      await waitFrame('document.querySelector(\'[data-write-field="comment"][data-key="DEMO-1"]\')')
+      const kept = await evalInFrame<string>('document.querySelector(\'[data-write-field="comment"][data-key="DEMO-1"]\').value')
+      assert.equal(kept, 'Keep in sandboxed iframe')
+
+      // Sending clears the Draft badge.
+      await evalInFrame('document.querySelector(\'[data-action="submit-write-comment"][data-key="DEMO-1"]\').click()')
+      await waitFrame('!document.querySelector(\'[data-draft-badge="DEMO-1"]\')')
+    } finally {
+      cdp.close()
+      await fetch(`http://127.0.0.1:${debugPort}/json/close/${info.id}`).catch(() => undefined)
     }
   })
 })

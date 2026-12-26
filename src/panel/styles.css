@@ -691,6 +691,7 @@ html.light #app .mark:not([class*="prov-"]) { background: #eeeaff; color: #563ab
 .red { color: var(--bad); background: #40272e; }
 .green { color: var(--good); background: #1c3834; }
 .amber { color: var(--warn); background: #3c3226; }
+.draft-badge { flex: none; font-size: 10px; padding: 1px 5px; }
 .gray { color: #bec2cd; background: #30323d; }
 .violet { color: #c9afff; background: #352e4b; }
 html.light #app .blue { color: #2f43a8; background: #e5e9fc; }

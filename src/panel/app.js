@@ -426,7 +426,6 @@
 
   function switchTab(nextId, opts) {
     const nextTab = normalizeTab(nextId);
-    if (state.detailOpen && !confirmLeaveDirtyTicket(null)) return false;
     const curList = $('items');
     if (curList) state.scrollByTab[state.tab] = curList.scrollTop;
     if (!state.detailOpen) saveWorkViewScroll();
@@ -650,7 +649,7 @@
       '<span class="src-label">' + esc(provName) + '</span><span class="mono work-card-key">' + esc(t.key) + '</span></span>' +
       '<span class="tiny work-card-time">' + esc(relTime(t.updatedAt)) + '</span></span>' +
       '<span class="cut" style="font-weight:550;font-size:12.5px">' + esc(t.title) + '</span>' +
-      '<span class="line">' + tag(t.state, t.tone) + (t.storyKey ? '<span class="tiny">Story <span class="mono">' + esc(t.storyKey) + '</span></span>' : '') + '</span>' +
+      '<span class="line">' + tag(t.state, t.tone) + draftBadge(t.key) + (t.storyKey ? '<span class="tiny">Story <span class="mono">' + esc(t.storyKey) + '</span></span>' : '') + '</span>' +
       (people.length ? '<span class="people-line">' + people.map((p) => '<span>' + p + '</span>').join('') + '</span>' : '') +
       '</button>' +
       (canQuick
@@ -887,7 +886,7 @@
           '<span class="spread"><span class="line"><span class="mono">' + esc(keyText) + '</span>' +
           (e.unread ? '<span class="unread" title="Unread"></span>' : '') +
           '</span><span class="tiny">' + esc(relTime(e.timestamp)) + '</span></span>' +
-          '<span class="cut title ' + (!e.unread && !focus ? 'read' : '') + '">' + esc(e.title) + '</span>' +
+          '<span class="cut title ' + (!e.unread && !focus ? 'read' : '') + '">' + esc(e.title) + (e.ticketKey ? draftBadge(e.ticketKey) : '') + '</span>' +
           '<span class="cut sub">' + esc(e.subtitle) + '</span>' +
           '</span></button>'
         );
@@ -938,7 +937,7 @@
         (hasUnread ? '<span class="unread" title="Has unread activity"></span>' : '') +
         '</span><span class="tiny">' + esc(relTime(t.updatedAt)) + '</span></span>' +
         '<span class="cut title">' + esc(t.title) + '</span>' +
-        '<span class="line">' + tag(t.state, t.tone) + (t.follow ? icon('bell', 13) : '') + '</span>' +
+        '<span class="line">' + tag(t.state, t.tone) + draftBadge(t.key) + (t.follow ? icon('bell', 13) : '') + '</span>' +
         (people.length > 0 ? '<span class="people-line">' + people.map((p) => '<span>' + p + '</span>').join('') + '</span>' : '') +
         '</span></button>' +
         (canQuick
@@ -1047,13 +1046,10 @@
     return false;
   }
 
-  function confirmLeaveDirtyTicket(targetKey) {
-    const cur = state.selectedTicketKey;
-    if (!cur || cur === targetKey) return true;
-    if (!isWriteDraftDirty(cur)) return true;
-    return typeof window.confirm === 'function'
-      ? window.confirm('You have unsaved ticket changes on ' + cur + '. Leave without discarding? Your draft stays available if you come back.')
-      : true;
+  function draftBadge(key) {
+    return key && isWriteDraftDirty(key)
+      ? ' <span class="tag amber draft-badge" data-draft-badge="' + esc(key) + '">Draft</span>'
+      : '';
   }
 
   async function loadTicketWriteMeta(key, provider) {
@@ -2999,7 +2995,6 @@
 
     if (action === 'choose-ticket') {
       const key = el.getAttribute('data-key');
-      if (!confirmLeaveDirtyTicket(key)) return;
       const curList = $('items');
       if (curList) state.scrollByTab[state.tab] = curList.scrollTop;
       saveWorkViewScroll();

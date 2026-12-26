@@ -48,10 +48,14 @@ describe('panel UI & manifest consistency', () => {
     assert.ok(css.includes('max-width: 350px'))
     assert.ok(css.includes('prefers-reduced-motion'))
 
-    // Safe UI code practices: no eval, no inline onclick handlers, opt-in log default false
+    // Safe UI code practices: no eval, no inline onclick handlers, no blocking modal dialogs (blocked by Orca iframe sandbox), opt-in log default false
     assert.ok(!/\beval\s*\(/.test(js))
     assert.ok(!/\bnew\s+Function\b/.test(js))
     assert.ok(!/\bonclick\s*=/.test(js))
+    for (const file of ['index.html', 'styles.css', 'app.js']) {
+      const text = readFileSync(resolve(root, 'src/panel', file), 'utf8')
+      assert.ok(!/\b(?:window\.)?(?:confirm|alert|prompt)\s*\(/.test(text), `src/panel/${file} must not call confirm(), alert(), or prompt()`)
+    }
     assert.ok(js.includes('includeLog: false'))
     assert.ok(js.includes('Copy prompt'))
     assert.ok(js.includes('Send to Orca'))
