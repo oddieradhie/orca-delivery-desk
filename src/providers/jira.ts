@@ -239,7 +239,7 @@ export async function fetchJira(options: JiraProviderOptions): Promise<ProviderF
   // Jira Cloud search/jql can respond HTTP 200 with empty issues on failed auth (JRACLOUD-82932).
   // Verify credentials against /rest/api/3/myself (and learn accountId so own comments stay silent).
   // Cache accountId per URL + token; never cache failures and use a shorter timeout when issues already loaded.
-  const cachedAccountId = options.accountCache?.get(urlCheck.url, token) ?? null
+  const cachedAccountId = rawIssues.length > 0 ? (options.accountCache?.get(urlCheck.url, token) ?? null) : null
   let myAccountId: string | null = cachedAccountId
   if (!myAccountId) {
     let meRes

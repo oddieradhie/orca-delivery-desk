@@ -6634,4 +6634,86 @@ describe('worker integration', () => {
       globalThis.fetch = origFetch
     }
   })
+
+  test('Jira empty search re-checks /myself even when accountId is cached (revoked token keeps ticket and errors), while non-empty search uses cache', async () => {
+    const origFetch = globalThis.fetch
+    let myselfCalls = 0
+    let revoked = false
+    const nowIso = new Date().toISOString()
+    globalThis.fetch = async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/rest/api/3/myself')) {
+        myselfCalls++
+        if (revoked) return new Response(JSON.stringify({ message: 'Client must be authenticated' }), { status: 401 })
+        return new Response(JSON.stringify({ accountId: 'me-jr', displayName: 'Me' }), { status: 200 })
+      }
+      if (url.includes('/rest/api/3/search/jql')) {
+        if (revoked) {
+          return new Response(JSON.stringify({ issues: [], isLast: true }), { status: 200 })
+        }
+        return new Response(
+          JSON.stringify({
+            issues: [
+              {
+                id: '101',
+                key: 'REV-1',
+                fields: {
+                  summary: 'Cached auth check ticket',
+                  status: { name: 'In Progress', statusCategory: { key: 'indeterminate' } },
+                  assignee: { accountId: 'me-jr', displayName: 'Me' },
+                  reporter: { accountId: 'peer-jr', displayName: 'Sari' },
+                  updated: nowIso,
+                  created: nowIso,
+                  comment: { comments: [] }
+                }
+              }
+            ],
+            isLast: true
+          }),
+          { status: 200 }
+        )
+      }
+      return new Response('{}', { status: 404 })
+    }
+
+    const h = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: {
+        ...DEFAULT_SETTINGS,
+        demoMode: false,
+        jiraEnabled: true,
+        jiraUrl: 'https://synth-rev.atlassian.net',
+        jiraEmail: 'user@example.invalid',
+        jiraProjects: 'REV'
+      },
+      secrets: { 'jira.token': 'jr-rev' }
+    })
+    try {
+      // Poll 1: non-empty search populates ticket and caches accountId via /myself.
+      await h.request('delivery.pollProvider', { provider: 'jira' })
+      const snap1 = await h.request<AppSnapshot>('delivery.getState')
+      assert.equal(snap1.providers.jira.state, 'ok')
+      assert.deepEqual(snap1.tickets.filter((t) => t.provider === 'jira').map((t) => t.key), ['JIRA:REV-1'])
+      assert.equal(myselfCalls, 1)
+
+      // Poll 2: non-empty search still uses cached accountId (no extra /myself call).
+      await h.request('delivery.pollProvider', { provider: 'jira' })
+      const snap2 = await h.request<AppSnapshot>('delivery.getState')
+      assert.equal(snap2.providers.jira.state, 'ok')
+      assert.deepEqual(snap2.tickets.filter((t) => t.provider === 'jira').map((t) => t.key), ['JIRA:REV-1'])
+      assert.equal(myselfCalls, 1)
+
+      // Poll 3: revoked token returns search 200 with empty issues and /myself 401 -> auth error and ticket kept.
+      revoked = true
+      await h.request('delivery.pollProvider', { provider: 'jira' })
+      const snap3 = await h.request<AppSnapshot>('delivery.getState')
+      assert.equal(myselfCalls, 2)
+      assert.notEqual(snap3.providers.jira.state, 'ok')
+      assert.match(snap3.providers.jira.lastError ?? '', /authentication/i)
+      assert.deepEqual(snap3.tickets.filter((t) => t.provider === 'jira').map((t) => t.key), ['JIRA:REV-1'])
+    } finally {
+      await h.deactivate()
+      globalThis.fetch = origFetch
+    }
+  })
 })
