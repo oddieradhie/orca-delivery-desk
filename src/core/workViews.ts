@@ -685,7 +685,10 @@ async function fetchKerjanWorkView(
     let chosen: WorkSprint | undefined
     if (kerjanSprintId && sprints.some((s) => s.id === kerjanSprintId)) {
       chosen = sprints.find((s) => s.id === kerjanSprintId)
-    } else if (view === 'sprint') {
+    } else {
+      if (view === 'board' && kerjanSprintId) {
+        noticeParts.push('Selected sprint is no longer available; showing the default sprint.')
+      }
       const forDefault = myId !== null ? allTasks.filter((t) => t.assignedToMe === true) : allTasks
       chosen = pickDefaultSprint(sprints, forDefault)
     }

@@ -6167,4 +6167,195 @@ describe('worker integration', () => {
       globalThis.fetch = origFetch
     }
   })
+
+  test('release polish: single comment event on Jira/Linear, reload failure after write still succeeds and records writtenEventIds, Board missing sprint falls back with notice, Jira /myself cached', async () => {
+    const origFetch = globalThis.fetch
+    let clock = Date.parse('2026-12-26T05:00:00.000Z')
+    const tick = () => {
+      clock += 10_000
+      return new Date(clock).toISOString()
+    }
+    let myselfCalls = 0
+    let failJiraReload = false
+    let kjHistory: Array<Record<string, unknown>> = []
+    const jiraIssue = {
+      id: 'j1',
+      key: 'REL-1',
+      fields: {
+        summary: 'Initial REL',
+        status: { name: 'To Do', statusCategory: { key: 'new' } },
+        project: { key: 'REL' },
+        created: new Date(clock - 86_400_000).toISOString(),
+        updated: new Date(clock).toISOString(),
+        creator: { accountId: 'peer-jr', displayName: 'Peer' },
+        assignee: { accountId: 'me-jr', displayName: 'Me' },
+        comment: { comments: [] as Array<Record<string, unknown>>, total: 0 }
+      }
+    }
+    const linIssue = {
+      id: 'lin-rel',
+      identifier: 'REL-2',
+      title: 'Initial Lin',
+      url: 'https://linear.app/x/issue/REL-2',
+      createdAt: new Date(clock - 86_400_000).toISOString(),
+      updatedAt: new Date(clock).toISOString(),
+      state: { id: 'st-todo', name: 'Todo', type: 'unstarted' },
+      team: { key: 'REL' },
+      creator: { id: 'peer-lin', name: 'Peer' },
+      assignee: { id: 'me-lin', name: 'Me' },
+      comments: { nodes: [] as Array<Record<string, unknown>> }
+    }
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const u = String(url)
+      const method = (init?.method ?? 'GET').toUpperCase()
+      const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      if (u.includes('/myself')) {
+        myselfCalls += 1
+        return json({ accountId: 'me-jr', displayName: 'Me' })
+      }
+      if (u.includes('search/jql')) return json({ issues: [jiraIssue], isLast: true })
+      if (u.includes('/editmeta')) return json({ fields: { summary: {} } })
+      if (u.includes('/transitions')) return json({ transitions: [] })
+      if (u.includes('/comment') && method === 'POST') {
+        const ts = tick()
+        jiraIssue.fields.comment.comments.push({ id: 'jc-own', author: { accountId: 'me-jr', displayName: 'Me' }, body: JSON.parse(String(init?.body ?? '{}')).body, created: ts, updated: ts })
+        jiraIssue.fields.updated = ts
+        failJiraReload = true
+        return json({ id: 'jc-own' })
+      }
+      if (u.includes('/rest/api/3/issue/REL-1') && method === 'GET') {
+        if (failJiraReload) return new Response('boom', { status: 500 })
+        return json(jiraIssue)
+      }
+      if (u.startsWith('https://api.linear.app/graphql')) {
+        return json({ data: { viewer: { id: 'me-lin' }, issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [linIssue] } } })
+      }
+      if (u.startsWith('https://kerjan.example.invalid/mcp')) {
+        const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string; params?: { name?: string } }
+        const rpc = (result: unknown) => json({ jsonrpc: '2.0', id: req.id, result })
+        if (req.method === 'initialize') return rpc({ protocolVersion: '2025-03-26' })
+        if (req.method === 'notifications/initialized') return new Response(null, { status: 202 })
+        if (req.method === 'tools/list') {
+          return rpc({
+            tools: [
+              { name: 'whoami', inputSchema: { type: 'object', properties: {} } },
+              { name: 'list_sprints', inputSchema: { type: 'object', properties: {} } },
+              { name: 'list_tickets', inputSchema: { type: 'object', properties: { kind: { type: 'string' } } } },
+              { name: 'get_ticket', inputSchema: { type: 'object', properties: { key: { type: 'string' } }, additionalProperties: false } }
+            ]
+          })
+        }
+        if (req.method === 'tools/call' && req.params?.name === 'whoami') return rpc({ structuredContent: { id: 35 } })
+        if (req.method === 'tools/call' && req.params?.name === 'list_sprints') {
+          return rpc({ structuredContent: [{ id: 10, name: 'Sprint 10', state: 'active' }] })
+        }
+        if (req.method === 'tools/call' && req.params?.name === 'list_tickets') {
+          return rpc({
+            structuredContent: [{ id: 1, key: 'KJ-10', kind: 'task', title: 'S10 task', status: 'in_progress', sprint_id: 10, assignee_id: 35, created_by: 10 }]
+          })
+        }
+        if (req.method === 'tools/call' && req.params?.name === 'get_ticket') {
+          return rpc({
+            structuredContent: {
+              ticket: { id: 1, key: 'KJ-10', kind: 'task', title: 'S10 task', status: 'in_progress', sprint_id: 10, assignee_id: 35, created_by: 10 },
+              comments: [],
+              history: kjHistory
+            }
+          })
+        }
+      }
+      return json({})
+    }) as typeof fetch
+
+    const h = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: {
+        ...DEFAULT_SETTINGS,
+        demoMode: false,
+        allowTicketWrites: true,
+        jiraEnabled: true,
+        jiraUrl: 'https://synth-team.atlassian.net',
+        jiraEmail: 'user@example.invalid',
+        jiraProjects: 'REL',
+        linearEnabled: true,
+        linearTeams: 'REL',
+        kerjanEnabled: true,
+        kerjanUrl: 'https://kerjan.example.invalid/mcp'
+      },
+      secrets: { 'jira.token': 'jr', 'linear.token': 'ln', 'kerjan.token': 'kj' }
+    })
+    try {
+      // Item 5: Jira /myself cached across polls for same URL + token.
+      await h.request('delivery.pollProvider', { provider: 'jira' })
+      await h.request('delivery.pollProvider', { provider: 'linear' })
+      await h.request('delivery.pollProvider', { provider: 'jira' })
+      assert.equal(myselfCalls, 1)
+
+      // Item 1: one peer comment on Jira and Linear produces exactly 1 unread event each (no spurious "Status ... by <assignee>").
+      const jTs = tick()
+      jiraIssue.fields.comment.comments.push({
+        id: 'jc-peer',
+        author: { accountId: 'peer-jr', displayName: 'Sari' },
+        body: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Peer Jira' }] }] },
+        created: jTs,
+        updated: jTs
+      })
+      jiraIssue.fields.updated = jTs
+
+      const lTs = tick()
+      linIssue.comments.nodes.push({ id: 'lc-peer', body: 'Peer Linear', createdAt: lTs, updatedAt: lTs, user: { id: 'peer-lin', name: 'Sari' } })
+      linIssue.updatedAt = lTs
+
+      await h.request('delivery.pollProvider', { provider: 'jira' })
+      await h.request('delivery.pollProvider', { provider: 'linear' })
+      const snap1 = await h.request<AppSnapshot>('delivery.getState')
+      const unread1 = snap1.events.filter((e) => e.unread).map((e) => e.id).sort()
+      assert.deepEqual(unread1, ['jira:comment:REL-1:jc-peer', 'linear:comment:lc-peer'])
+
+      // Non-comment, non-status change (title edit) emits "Ticket updated" without naming assignee as author.
+      const jEditTs = tick()
+      jiraIssue.fields.summary = 'Edited REL title'
+      jiraIssue.fields.updated = jEditTs
+      await h.request('delivery.pollProvider', { provider: 'jira' })
+      const snapEdit = await h.request<AppSnapshot>('delivery.getState')
+      const editEv = snapEdit.events.find((e) => e.id === `jira:status:REL-1:${Date.parse(jEditTs)}`)
+      assert.equal(editEv?.title, 'Ticket updated')
+      assert.equal(editEv?.author, 'Jira')
+
+      // Item 2: write succeeds while reload fails -> ok: true with "next check" message, and writtenEventIds still recorded!
+      const jm = await h.request<{ ok: boolean; binding: unknown }>('delivery.getTicketWriteMeta', { provider: 'jira', ticketKey: 'JIRA:REL-1' })
+      const cRes = await h.request<{ ok: boolean; message: string; ticket?: unknown; writtenEventIds?: string[] }>('delivery.addTicketComment', {
+        provider: 'jira',
+        ticketKey: 'JIRA:REL-1',
+        body: 'Reload will fail',
+        binding: jm.binding
+      })
+      assert.equal(cRes.ok, true)
+      assert.match(cRes.message, /next check/i)
+      assert.equal(cRes.ticket, undefined)
+      const storedSeen = (h.data().storage[LIVE_STORAGE_KEY] as { seenIds: Record<string, string[]> }).seenIds.jira
+      assert.ok(storedSeen.includes('jira:comment:REL-1:jc-own'))
+
+      // Item 3: Board with a sprintId that no longer exists falls back to default sprint with notice.
+      const bw = await h.request<{ tickets: Array<{ key: string }>; sources: Array<{ provider: string; selectedSprintId?: string; notice?: string; tickets: Array<{ key: string }> }> }>(
+        'delivery.getWorkView',
+        { view: 'board', source: 'kerjan', sprintId: 'kerjan:999', assignedToMe: true }
+      )
+      const kjSrc = bw.sources.find((s) => s.provider === 'kerjan')!
+      assert.equal(kjSrc.selectedSprintId, 'kerjan:10')
+      assert.equal(bw.tickets.length, 1)
+      assert.match(kjSrc.notice ?? '', /no longer available/i)
+
+      // Item 4: Kerjan history ignores user_id fallback for selfAuthored (only actor_id/actorId).
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      kjHistory = [{ id: 9, user_id: 35, field: 'status', old_value: 'todo', new_value: 'in_progress', created_at: new Date(clock).toISOString() }]
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      const snapKj = await h.request<AppSnapshot>('delivery.getState')
+      const hEv = snapKj.events.find((e) => e.id === 'kerjan:status:KJ-10:9')
+      assert.equal(hEv?.selfAuthored, undefined)
+    } finally {
+      await h.deactivate()
+      globalThis.fetch = origFetch
+    }
+  })
 })

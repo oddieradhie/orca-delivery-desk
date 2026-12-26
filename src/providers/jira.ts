@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { ActivityEvent, BadgeTone, DeliverySettings, ProviderFetchResult, TicketRecord } from '../protocol'
 import { jiraTicketKey } from '../core/keys'
 import { redactSecrets, sanitizePersonName, truncateText, validateExternalLink, validateServiceUrl } from '../core/security'
@@ -14,11 +15,39 @@ const COMMENTS_PER_ISSUE = 5
 const PROJECT_KEY_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
+export class JiraAccountCache {
+  private entry: { url: string; tokenHash: string; accountId: string } | null = null
+
+  public get(url: string, token: string): string | null {
+    if (!this.entry) return null
+    const tokenHash = createHash('sha256').update(token).digest('hex')
+    if (this.entry.url !== url || this.entry.tokenHash !== tokenHash) {
+      this.entry = null
+      return null
+    }
+    return this.entry.accountId
+  }
+
+  public set(url: string, token: string, accountId: string): void {
+    this.entry = {
+      url,
+      tokenHash: createHash('sha256').update(token).digest('hex'),
+      accountId
+    }
+  }
+
+  public clear(): void {
+    this.entry = null
+  }
+}
+
 export interface JiraProviderOptions {
   settings: DeliverySettings
   token: string | null
   fetchImpl?: typeof fetch
   timeoutMs?: number
+  accountCache?: JiraAccountCache
+  previousTickets?: ReadonlyMap<string, { state: string; updatedAt: number }>
 }
 
 interface JiraAdfNode {
@@ -208,15 +237,17 @@ export async function fetchJira(options: JiraProviderOptions): Promise<ProviderF
 
   // Jira Cloud search/jql can respond HTTP 200 with empty issues on failed auth (JRACLOUD-82932).
   // Verify credentials against /rest/api/3/myself (and learn accountId so own comments stay silent).
-  let myAccountId: string | null = null
-  {
+  // Cache accountId per URL + token; never cache failures and use a shorter timeout when issues already loaded.
+  const cachedAccountId = options.accountCache?.get(urlCheck.url, token) ?? null
+  let myAccountId: string | null = cachedAccountId
+  if (!myAccountId) {
     let meRes
     try {
       meRes = await safeFetchText(`${urlCheck.url}/rest/api/3/myself`, {
         method: 'GET',
         headers: { Accept: 'application/json', Authorization: auth },
         expectedOrigin: urlCheck.origin,
-        timeoutMs,
+        timeoutMs: rawIssues.length > 0 ? Math.min(timeoutMs, 4_000) : timeoutMs,
         extraSecrets,
         fetchImpl: options.fetchImpl
       })
@@ -246,6 +277,7 @@ export async function fetchJira(options: JiraProviderOptions): Promise<ProviderF
           (meParsed as { accountId: string }).accountId.trim()
         ) {
           myAccountId = (meParsed as { accountId: string }).accountId.trim()
+          options.accountCache?.set(urlCheck.url, token, myAccountId)
         } else if (rawIssues.length === 0) {
           throw new Error(JIRA_INVALID_RESPONSE_ERROR)
         }
@@ -256,7 +288,7 @@ export async function fetchJira(options: JiraProviderOptions): Promise<ProviderF
   }
 
   for (const issue of rawIssues) {
-    collectIssue(issue, urlCheck.url, extraSecrets, now, myAccountId, tickets, events)
+    collectIssue(issue, urlCheck.url, extraSecrets, now, myAccountId, options.previousTickets, tickets, events)
   }
 
   return { tickets, events }
@@ -268,6 +300,7 @@ function collectIssue(
   extraSecrets: readonly string[],
   now: number,
   myAccountId: string | null,
+  previousTickets: ReadonlyMap<string, { state: string; updatedAt: number }> | undefined,
   tickets: Omit<TicketRecord, 'follow' | 'correlation'>[],
   events: Omit<ActivityEvent, 'unread' | 'isBaseline' | 'correlation'>[]
 ): void {
@@ -323,29 +356,56 @@ function collectIssue(
       ...(ticketSelfAuthored ? { selfAuthored: true } : {})
     })
   }
-  if (createdAt === null || updatedAt !== createdAt) {
-    events.push({
-      id: `jira:status:${key}:${updatedAt}`,
-      provider: 'jira',
-      ticketKey,
-      kind: 'status',
-      title: `Status ${statusName}`,
-      author: assignee,
-      subtitle: `${key} · ${projectKey}`,
-      body: title,
-      url: issueUrl,
-      stateLabel: statusName,
-      stateTone: tone,
-      timestamp: updatedAt
-    })
-  }
-
   const rawComments = Array.isArray(fields.comment?.comments) ? fields.comment!.comments! : []
   const comments = rawComments
     .filter((c): c is JiraComment & { id: string } => Boolean(c && typeof c.id === 'string' && c.id))
     .slice()
     .sort((a, b) => pickTimestamp(b.created ?? b.updated, 0) - pickTimestamp(a.created ?? a.updated, 0))
     .slice(0, COMMENTS_PER_ISSUE)
+
+  const prevTicket = previousTickets?.get(ticketKey)
+  const statusChanged = Boolean(prevTicket && prevTicket.state !== statusName)
+  const commentAtUpdatedAt = comments.some((c) => {
+    const text = adfToText(c.body).trim()
+    if (!text) return false
+    const cTs = pickTimestamp(c.updated ?? c.created, 0)
+    return cTs > 0 && Math.abs(cTs - updatedAt) <= 1_000
+  })
+
+  if (createdAt === null || updatedAt !== createdAt) {
+    if (statusChanged) {
+      events.push({
+        id: `jira:status:${key}:${updatedAt}`,
+        provider: 'jira',
+        ticketKey,
+        kind: 'status',
+        title: `Status ${statusName}`,
+        author: assignee,
+        subtitle: `${key} · ${projectKey}`,
+        body: title,
+        url: issueUrl,
+        stateLabel: statusName,
+        stateTone: tone,
+        timestamp: updatedAt
+      })
+    } else if (!commentAtUpdatedAt) {
+      events.push({
+        id: `jira:status:${key}:${updatedAt}`,
+        provider: 'jira',
+        ticketKey,
+        kind: 'status',
+        title: 'Ticket updated',
+        author: 'Jira',
+        subtitle: `${key} · ${projectKey}`,
+        body: title,
+        url: issueUrl,
+        stateLabel: statusName,
+        stateTone: tone,
+        timestamp: updatedAt
+      })
+    }
+  }
+
   for (const comment of comments) {
     const author = redactSecrets(comment.author?.displayName ?? 'Jira user', extraSecrets)
     const text = truncateText(redactSecrets(adfToText(comment.body).trim(), extraSecrets), 900)

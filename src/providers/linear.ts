@@ -20,6 +20,7 @@ export interface LinearProviderOptions {
   token: string | null
   fetchImpl?: typeof fetch
   timeoutMs?: number
+  previousTickets?: ReadonlyMap<string, { state: string; updatedAt: number }>
 }
 
 const ISSUES_QUERY = `query DeliveryIssues($teams: [String!], $since: DateTimeOrDuration!, $first: Int!, $after: String) {
@@ -148,7 +149,7 @@ export async function fetchLinear(options: LinearProviderOptions): Promise<Provi
     }
     const viewerId = typeof parsed?.data?.viewer?.id === 'string' && parsed.data.viewer.id ? parsed.data.viewer.id : null
     for (const issue of connection.nodes) {
-      collectIssue(issue, extraSecrets, now, viewerId, tickets, events)
+      collectIssue(issue, extraSecrets, now, viewerId, options.previousTickets, tickets, events)
     }
     const pageInfo = connection?.pageInfo
     if (!pageInfo?.hasNextPage || !pageInfo.endCursor) break
@@ -190,6 +191,7 @@ function collectIssue(
   extraSecrets: readonly string[],
   now: number,
   viewerId: string | null,
+  previousTickets: ReadonlyMap<string, { state: string; updatedAt: number }> | undefined,
   tickets: Omit<TicketRecord, 'follow' | 'correlation'>[],
   events: Omit<ActivityEvent, 'unread' | 'isBaseline' | 'correlation'>[]
 ): void {
@@ -243,24 +245,50 @@ function collectIssue(
       ...(ticketSelfAuthored ? { selfAuthored: true } : {})
     })
   }
+  const comments = issue.comments?.nodes ?? []
+  const prevTicket = previousTickets?.get(ticketKey)
+  const statusChanged = Boolean(prevTicket && prevTicket.state !== statusName)
+  const commentAtUpdatedAt = comments.some((c) => {
+    if (!c || !c.id || !(c.body ?? '').trim()) return false
+    const cTs = pickTimestamp(c.updatedAt ?? c.createdAt, 0)
+    return cTs > 0 && Math.abs(cTs - updatedAt) <= 1_000
+  })
+
   if (createdAt === null || updatedAt !== createdAt) {
-    events.push({
-      id: `linear:status:${identifier}:${updatedAt}`,
-      provider: 'linear',
-      ticketKey,
-      kind: 'status',
-      title: `Status ${statusName}`,
-      author: assignee,
-      subtitle: `${identifier} · ${teamKey}`,
-      body: title,
-      url: issueUrl,
-      stateLabel: statusName,
-      stateTone: tone,
-      timestamp: updatedAt
-    })
+    if (statusChanged) {
+      events.push({
+        id: `linear:status:${identifier}:${updatedAt}`,
+        provider: 'linear',
+        ticketKey,
+        kind: 'status',
+        title: `Status ${statusName}`,
+        author: assignee,
+        subtitle: `${identifier} · ${teamKey}`,
+        body: title,
+        url: issueUrl,
+        stateLabel: statusName,
+        stateTone: tone,
+        timestamp: updatedAt
+      })
+    } else if (!commentAtUpdatedAt) {
+      events.push({
+        id: `linear:status:${identifier}:${updatedAt}`,
+        provider: 'linear',
+        ticketKey,
+        kind: 'status',
+        title: 'Ticket updated',
+        author: 'Linear',
+        subtitle: `${identifier} · ${teamKey}`,
+        body: title,
+        url: issueUrl,
+        stateLabel: statusName,
+        stateTone: tone,
+        timestamp: updatedAt
+      })
+    }
   }
 
-  for (const comment of issue.comments?.nodes ?? []) {
+  for (const comment of comments) {
     if (!comment || !comment.id) continue
     const author = redactSecrets(comment.user?.name ?? 'Linear user', extraSecrets)
     const text = truncateText(redactSecrets((comment.body ?? '').trim(), extraSecrets), 900)

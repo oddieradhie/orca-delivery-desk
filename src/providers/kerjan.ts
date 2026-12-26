@@ -1023,9 +1023,7 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
           ? h.actor_id
           : typeof h.actorId === 'number'
             ? h.actorId
-            : typeof h.user_id === 'number'
-              ? h.user_id
-              : null
+            : null
       const selfAuthored = firstDetailRead || (assigneeId !== null && hActorId !== null && hActorId === assigneeId)
       const note = pickString(h, ['note', 'reason', 'comment'])
 

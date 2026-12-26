@@ -957,7 +957,15 @@ export async function updateLiveTicketStatus(
         }
         return { ok: false, code: mapped.code, message: mapped.message }
       }
-      const updated = await c.getTicket(target.key)
+      let updated: TicketWriteSnapshot | undefined
+      try {
+        updated = await c.getTicket(target.key)
+      } catch {
+        return {
+          ok: true,
+          message: `Status updated to ${opt.label}. The updated details will be shown again on the next check.`
+        }
+      }
       const nextSt = buildKerjanStatusOptions(updated.kind, updated.state, updated.assigneeId, c.myId)
       return { ok: true, message: `Status updated to ${opt.label}.`, ticket: updated, statusOptions: nextSt.options }
     }
@@ -987,14 +995,21 @@ export async function updateLiveTicketStatus(
         }
         return { ok: false, code: mapped.code, message: mapped.message }
       }
-      const refreshed = await fetchJiraWriteState(ctx, cfg.url, cfg.origin, cfg.token, target.key)
-      const stEv = statusEventIdFor('jira', target.key, refreshed.ticket.updatedAt)
-      return {
-        ok: true,
-        message: `Status updated to ${opt.label}.`,
-        ticket: refreshed.ticket,
-        statusOptions: refreshed.statusOptions,
-        ...(stEv ? { writtenEventIds: [stEv] } : {})
+      try {
+        const refreshed = await fetchJiraWriteState(ctx, cfg.url, cfg.origin, cfg.token, target.key)
+        const stEv = statusEventIdFor('jira', target.key, refreshed.ticket.updatedAt)
+        return {
+          ok: true,
+          message: `Status updated to ${opt.label}.`,
+          ticket: refreshed.ticket,
+          statusOptions: refreshed.statusOptions,
+          ...(stEv ? { writtenEventIds: [stEv] } : {})
+        }
+      } catch {
+        return {
+          ok: true,
+          message: `Status updated to ${opt.label}. The updated details will be shown again on the next check.`
+        }
       }
     }
 
@@ -1028,14 +1043,21 @@ export async function updateLiveTicketStatus(
       }
       return { ok: false, code: mapped.code, message: mapped.message }
     }
-    const refreshed = await fetchLinearWriteState(ctx, cfg.token, target.key)
-    const stEv = statusEventIdFor('linear', target.key, refreshed.ticket.updatedAt)
-    return {
-      ok: true,
-      message: `Status updated to ${opt.label}.`,
-      ticket: refreshed.ticket,
-      statusOptions: refreshed.statusOptions,
-      ...(stEv ? { writtenEventIds: [stEv] } : {})
+    try {
+      const refreshed = await fetchLinearWriteState(ctx, cfg.token, target.key)
+      const stEv = statusEventIdFor('linear', target.key, refreshed.ticket.updatedAt)
+      return {
+        ok: true,
+        message: `Status updated to ${opt.label}.`,
+        ticket: refreshed.ticket,
+        statusOptions: refreshed.statusOptions,
+        ...(stEv ? { writtenEventIds: [stEv] } : {})
+      }
+    } catch {
+      return {
+        ok: true,
+        message: `Status updated to ${opt.label}. The updated details will be shown again on the next check.`
+      }
     }
   } catch (err) {
     const mapped = mapWriteHttpError(err, secrets)
@@ -1081,8 +1103,13 @@ export async function addLiveTicketComment(
         }
         return { ok: false, code: mapped.code, message: mapped.message }
       }
-      const updated = await c.getTicket(target.key)
-      return { ok: true, message: 'Comment added.', ticket: updated, ...(writtenEventIds.length ? { writtenEventIds } : {}) }
+      const updated = await c.getTicket(target.key).catch(() => undefined)
+      return {
+        ok: true,
+        message: updated ? 'Comment added.' : 'Comment added. It will be shown again on the next check.',
+        ...(updated ? { ticket: updated } : {}),
+        ...(writtenEventIds.length ? { writtenEventIds } : {})
+      }
     }
 
     if (target.provider === 'jira') {
@@ -1115,10 +1142,17 @@ export async function addLiveTicketComment(
         }
         return { ok: false, code: mapped.code, message: mapped.message }
       }
-      const refreshed = await fetchJiraWriteState(ctx, cfg.url, cfg.origin, cfg.token, target.key)
-      const stEv = statusEventIdFor('jira', target.key, refreshed.ticket.updatedAt)
-      if (stEv) writtenEventIds.push(stEv)
-      return { ok: true, message: 'Comment added.', ticket: refreshed.ticket, ...(writtenEventIds.length ? { writtenEventIds } : {}) }
+      const refreshed = await fetchJiraWriteState(ctx, cfg.url, cfg.origin, cfg.token, target.key).catch(() => null)
+      if (refreshed) {
+        const stEv = statusEventIdFor('jira', target.key, refreshed.ticket.updatedAt)
+        if (stEv) writtenEventIds.push(stEv)
+      }
+      return {
+        ok: true,
+        message: refreshed ? 'Comment added.' : 'Comment added. It will be shown again on the next check.',
+        ...(refreshed ? { ticket: refreshed.ticket } : {}),
+        ...(writtenEventIds.length ? { writtenEventIds } : {})
+      }
     }
 
     const data = await fetchLinearWriteState(ctx, cfg.token, target.key)
@@ -1152,10 +1186,17 @@ export async function addLiveTicketComment(
       }
       return { ok: false, code: mapped.code, message: mapped.message }
     }
-    const refreshed = await fetchLinearWriteState(ctx, cfg.token, target.key)
-    const stEv = statusEventIdFor('linear', target.key, refreshed.ticket.updatedAt)
-    if (stEv) writtenEventIds.push(stEv)
-    return { ok: true, message: 'Comment added.', ticket: refreshed.ticket, ...(writtenEventIds.length ? { writtenEventIds } : {}) }
+    const refreshed = await fetchLinearWriteState(ctx, cfg.token, target.key).catch(() => null)
+    if (refreshed) {
+      const stEv = statusEventIdFor('linear', target.key, refreshed.ticket.updatedAt)
+      if (stEv) writtenEventIds.push(stEv)
+    }
+    return {
+      ok: true,
+      message: refreshed ? 'Comment added.' : 'Comment added. It will be shown again on the next check.',
+      ...(refreshed ? { ticket: refreshed.ticket } : {}),
+      ...(writtenEventIds.length ? { writtenEventIds } : {})
+    }
   } catch (err) {
     const mapped = mapWriteHttpError(err, secrets)
     return { ok: false, code: mapped.code, message: mapped.message }
@@ -1365,13 +1406,14 @@ export async function editLiveTicket(
         }
         return { ok: false, code: mapped.code, message: mapped.message }
       }
-      const refreshed = await fetchJiraWriteState(ctx, cfg.url, cfg.origin, cfg.token, target.key)
-      const stEv = statusEventIdFor('jira', target.key, refreshed.ticket.updatedAt)
+      const refreshed = await fetchJiraWriteState(ctx, cfg.url, cfg.origin, cfg.token, target.key).catch(() => null)
+      const stEv = refreshed ? statusEventIdFor('jira', target.key, refreshed.ticket.updatedAt) : null
+      const baseMsg = `Saved ${changed.map((f) => EDIT_FIELD_LABELS[f]).join(', ')}.`
       return {
         ok: true,
-        message: `Saved ${changed.map((f) => EDIT_FIELD_LABELS[f]).join(', ')}.`,
+        message: refreshed ? baseMsg : `${baseMsg} The updated details will be shown again on the next check.`,
         savedFields: changed,
-        ticket: refreshed.ticket,
+        ...(refreshed ? { ticket: refreshed.ticket } : {}),
         ...(stEv ? { writtenEventIds: [stEv] } : {})
       }
     }
@@ -1424,13 +1466,14 @@ export async function editLiveTicket(
       }
       return { ok: false, code: mapped.code, message: mapped.message }
     }
-    const refreshed = await fetchLinearWriteState(ctx, cfg.token, target.key)
-    const stEv = statusEventIdFor('linear', target.key, refreshed.ticket.updatedAt)
+    const refreshed = await fetchLinearWriteState(ctx, cfg.token, target.key).catch(() => null)
+    const stEv = refreshed ? statusEventIdFor('linear', target.key, refreshed.ticket.updatedAt) : null
+    const baseMsg = `Saved ${changed.map((f) => EDIT_FIELD_LABELS[f]).join(', ')}.`
     return {
       ok: true,
-      message: `Saved ${changed.map((f) => EDIT_FIELD_LABELS[f]).join(', ')}.`,
+      message: refreshed ? baseMsg : `${baseMsg} The updated details will be shown again on the next check.`,
       savedFields: changed,
-      ticket: refreshed.ticket,
+      ...(refreshed ? { ticket: refreshed.ticket } : {}),
       ...(stEv ? { writtenEventIds: [stEv] } : {})
     }
   } catch (err) {

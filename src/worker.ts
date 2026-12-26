@@ -54,7 +54,7 @@ import {
 } from './core/store'
 import { GitHubRepoCache, discoverGitHubRepos, fetchGitHub, invalidGitHubRepos, parseGitHubRepos, testGitHubConnection, validateGitHubConfig } from './providers/github'
 import { GitLabProjectCache, discoverGitLabProjects, fetchGitLab, parseGitLabScope, testGitLabConnection, validateGitLabConfig } from './providers/gitlab'
-import { JIRA_CLOUD_URL_ERROR, fetchJira, isAtlassianCloudUrl, validateJiraConfig } from './providers/jira'
+import { JIRA_CLOUD_URL_ERROR, JiraAccountCache, fetchJira, isAtlassianCloudUrl, validateJiraConfig } from './providers/jira'
 import { fetchLinear, validateLinearConfig } from './providers/linear'
 import { fetchJenkins, validateJenkinsConfig } from './providers/jenkins'
 import { KerjanAssigneeCache, fetchKerjanMcp, validateKerjanConfig } from './providers/kerjan'
@@ -196,6 +196,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   const gitlabCache = new GitLabProjectCache()
   const githubCache = new GitHubRepoCache()
   const kerjanAssigneeCache = new KerjanAssigneeCache()
+  const jiraAccountCache = new JiraAccountCache()
   const workViewCache = new WorkViewCache()
   const demoWriteStore = new DemoTicketWriteStore()
   const inFlightTicketWrites = new Set<string>()
@@ -601,13 +602,29 @@ export default function activate(orca: OrcaWorkerApi): void {
         id: 'jira',
         isEnabled: (s) => s.jiraEnabled,
         isConfigured: guardConfigured('jira', validateJiraConfig),
-        fetch: guardFetch('jira', () => fetchJira({ settings, token: secretCache.jira }))
+        fetch: guardFetch('jira', () => {
+          const previousTickets = new Map<string, { state: string; updatedAt: number }>()
+          for (const t of liveState.tickets) {
+            if (providerOfTicketKey(t.key) === 'jira') {
+              previousTickets.set(t.key, { state: t.state, updatedAt: t.updatedAt })
+            }
+          }
+          return fetchJira({ settings, token: secretCache.jira, accountCache: jiraAccountCache, previousTickets })
+        })
       },
       linear: {
         id: 'linear',
         isEnabled: (s) => s.linearEnabled,
         isConfigured: (s, hasSecret) => validateLinearConfig(s, hasSecret),
-        fetch: () => fetchLinear({ settings, token: secretCache.linear })
+        fetch: () => {
+          const previousTickets = new Map<string, { state: string; updatedAt: number }>()
+          for (const t of liveState.tickets) {
+            if (providerOfTicketKey(t.key) === 'linear') {
+              previousTickets.set(t.key, { state: t.state, updatedAt: t.updatedAt })
+            }
+          }
+          return fetchLinear({ settings, token: secretCache.linear, previousTickets })
+        }
       },
       github: {
         id: 'github',
@@ -826,6 +843,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         poller.resetProvider(p)
         if (p === 'gitlab') gitlabCache.clear()
         if (p === 'kerjan') kerjanAssigneeCache.clear()
+        if (p === 'jira') jiraAccountCache.clear()
       }
       markProviderNeedsCheck(p)
     }
@@ -837,6 +855,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (p === 'gitlab') gitlabCache.clear()
     if (p === 'github') githubCache.clear()
     if (p === 'kerjan') kerjanAssigneeCache.clear()
+    if (p === 'jira') jiraAccountCache.clear()
     liveState.events = liveState.events.filter((e) => e.provider !== p)
     liveState.tickets = liveState.tickets.filter((t) => providerOfTicketKey(t.key) !== p)
     liveState.unreadIds = liveState.events.filter((e) => e.unread).map((e) => e.id)
@@ -1976,6 +1995,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   const runTicketWrite = async (
     ticketKeyRaw: unknown,
+    providerRaw: unknown,
     fn: () => Promise<TicketWriteResult>
   ): Promise<TicketWriteResult> => {
     await ensureReady()
@@ -1989,14 +2009,19 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (lockKey) inFlightTicketWrites.add(lockKey)
     try {
       const res = await fn()
-      if (res.writtenEventIds && res.writtenEventIds.length > 0 && res.ticket) {
+      const targetProv = res.ticket?.provider ?? (isWritableProvider(providerRaw) ? providerRaw : null)
+      let dirtySeen = false
+      if (res.writtenEventIds && res.writtenEventIds.length > 0 && targetProv) {
         const state = currentModeState()
-        const seen = new Set(state.seenIds[res.ticket.provider])
+        const seen = new Set(state.seenIds[targetProv])
         for (const eid of res.writtenEventIds) seen.add(eid)
-        state.seenIds[res.ticket.provider] = Array.from(seen)
+        state.seenIds[targetProv] = Array.from(seen)
+        dirtySeen = true
       }
       if (res.ticket) {
         await applyWrittenTicketToState(res.ticket)
+      } else if (dirtySeen) {
+        await persistModeState(settings.demoMode ? 'demo' : 'live')
       }
       return res
     } finally {
@@ -2005,7 +2030,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   handlePanel('delivery.updateTicketStatus', async (input: TicketStatusInput): Promise<TicketWriteResult> => {
-    return runTicketWrite(input?.ticketKey, async () => {
+    return runTicketWrite(input?.ticketKey, input?.provider, async () => {
       if (!isWritableProvider(input?.provider)) {
         return { ok: false, code: 'unsupported_provider', message: 'Only Kerjan, Jira, and Linear tickets can be updated.' }
       }
@@ -2020,7 +2045,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   handlePanel('delivery.addTicketComment', async (input: TicketCommentInput): Promise<TicketWriteResult> => {
-    return runTicketWrite(input?.ticketKey, async () => {
+    return runTicketWrite(input?.ticketKey, input?.provider, async () => {
       if (!isWritableProvider(input?.provider)) {
         return { ok: false, code: 'unsupported_provider', message: 'Only Kerjan, Jira, and Linear tickets can be updated.' }
       }
@@ -2035,7 +2060,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   handlePanel('delivery.editTicket', async (input: TicketEditInput): Promise<TicketWriteResult> => {
-    return runTicketWrite(input?.ticketKey, async () => {
+    return runTicketWrite(input?.ticketKey, input?.provider, async () => {
       if (!isWritableProvider(input?.provider)) {
         return { ok: false, code: 'unsupported_provider', message: 'Only Kerjan, Jira, and Linear tickets can be updated.' }
       }
