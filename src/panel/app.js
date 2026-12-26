@@ -1182,10 +1182,19 @@
             (t.estimateAllowClear === false ? '<span class="tiny">Enter a number (cannot be cleared in Kerjan).</span>' : '') + '</label>'
           : '') +
         (t.assigneeSupported
-          ? '<label class="field"><span>Assignee</span><select data-write-field="assigneeId" data-key="' + esc(key) + '">' +
-            (t.unassignAllowed ? '<option value=""' + (!d.assigneeId ? ' selected' : '') + '>Unassigned</option>' : '') +
-            meta.assignees.map((a) => '<option value="' + esc(a.id) + '"' + (d.assigneeId === a.id ? ' selected' : '') + '>' + esc(a.name) + '</option>').join('') +
-            '</select></label>'
+          ? (() => {
+            const assigneeOptions = Array.isArray(meta.assignees) ? meta.assignees.slice() : [];
+            if (d.assigneeId && !assigneeOptions.some((a) => a.id === d.assigneeId)) {
+              const curName = (t.assigneeId === d.assigneeId && t.assigneeName) ? t.assigneeName : ('User ' + d.assigneeId);
+              assigneeOptions.unshift({ id: d.assigneeId, name: curName });
+            }
+            return (
+              '<label class="field"><span>Assignee</span><select data-write-field="assigneeId" data-key="' + esc(key) + '">' +
+              (t.unassignAllowed ? '<option value=""' + (!d.assigneeId ? ' selected' : '') + '>Unassigned</option>' : '') +
+              assigneeOptions.map((a) => '<option value="' + esc(a.id) + '"' + (d.assigneeId === a.id ? ' selected' : '') + '>' + esc(a.name) + '</option>').join('') +
+              '</select></label>'
+            );
+          })()
           : '') +
         conflictHtml +
         '<button type="button" class="btn btn-sm primary" data-action="submit-write-edit" data-key="' + esc(key) + '" data-provider="' + esc(provider) + '"' + (busy ? ' disabled' : '') + '>' + (busy ? 'Saving…' : 'Save changes') + '</button></div>'
@@ -4073,9 +4082,14 @@
         state.countdownRefetchedFor = null;
       }
     }
-    const isWorkTab = state.tab === 'board' || state.tab === 'sprint' || state.tab === 'backlog';
-    if (isWorkTab && !state.detailOpen) {
-      updateCountdown();
+    const active = document.activeElement;
+    const inWriteForm = Boolean(
+      active &&
+      active.closest &&
+      active.closest('[data-write-panel]') &&
+      (active.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/i.test(String(active.tagName || '')))
+    );
+    const updateActivityBadge = () => {
       const badge = document.querySelector('#tab-activity .num');
       const unread = activityEventsOf(snap).filter((e) => e.unread).length;
       if (badge) badge.textContent = unread > 0 ? String(unread) : '';
@@ -4083,9 +4097,24 @@
         const actTab = $('tab-activity');
         if (actTab) actTab.insertAdjacentHTML('beforeend', ' <span class="num" data-activity-unread="true">' + unread + '</span>');
       }
+    };
+    const isWorkTab = state.tab === 'board' || state.tab === 'sprint' || state.tab === 'backlog';
+    if (isWorkTab && !state.detailOpen) {
+      updateCountdown();
+      updateActivityBadge();
+    } else if (inWriteForm) {
+      // Preserve focus, caret, selection, text composition, and open selects inside the ticket write form.
+      updateCountdown();
+      updateActivityBadge();
+      const listEl = $('items');
+      if (listEl) {
+        const savedScroll = listEl.scrollTop;
+        renderItems();
+        listEl.scrollTop = savedScroll;
+      }
     } else {
-      const focusedSearch = document.activeElement && document.activeElement.id === 'searchInput';
-      const selStart = focusedSearch ? document.activeElement.selectionStart : null;
+      const focusedSearch = active && active.id === 'searchInput';
+      const selStart = focusedSearch ? active.selectionStart : null;
       render();
       if (focusedSearch) {
         const inp = $('searchInput');

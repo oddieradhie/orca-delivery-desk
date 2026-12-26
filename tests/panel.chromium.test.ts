@@ -3602,4 +3602,162 @@ window.orca.shell.openExternal = async function (url) {
       await page.close()
     }
   })
+
+  test('write form preserves focus/caret/select across poll, shows unlisted current assignee, and supports keyboard open/type/tab/save/cancel', async () => {
+    const snap = makeSnapshot({
+      settings: { ...makeSnapshot().settings, allowTicketWrites: true },
+      tickets: [
+        { key: 'DEMO-1', title: 'Task one', state: 'in_progress', provider: 'kerjan', statusBucket: 'in_progress', tone: 'blue', repo: '', follow: false, assignee: 'Ghost Person', correlation: { status: 'cocok', reason: 'r' }, updatedAt: Date.now() }
+      ]
+    })
+    const scenario = `
+      window.__saved = [];
+      window.__handlers['delivery.getTicketWriteMeta'] = async function (input) {
+        return {
+          ok: true,
+          provider: 'kerjan',
+          key: input.ticketKey,
+          mode: 'live',
+          statusOptions: [
+            { id: 'in_progress', label: 'In progress', category: 'in_progress' },
+            { id: 'done', label: 'Done', category: 'done', confirmFinal: true }
+          ],
+          canChangeStatus: true,
+          canComment: true,
+          canEdit: true,
+          ticket: {
+            key: input.ticketKey,
+            provider: 'kerjan',
+            title: 'Task one',
+            description: 'Desc',
+            descriptionEditable: true,
+            state: 'in_progress',
+            estimate: 2,
+            estimateSupported: true,
+            estimateLabel: 'Estimate (hours)',
+            assigneeId: '777',
+            assigneeName: 'Ghost Person',
+            assigneeSupported: true,
+            unassignAllowed: true,
+            updatedAt: Date.now()
+          },
+          assignees: [{ id: '35', name: 'Alex' }],
+          binding: { provider: 'kerjan', ticketKey: input.ticketKey, baseUrl: 'https://kerjan.example.invalid/mcp', tokenHash: 'h1' }
+        };
+      };
+      window.__handlers['delivery.addTicketComment'] = async function (input) {
+        window.__saved.push({ kind: 'comment', body: input.body });
+        return { ok: true, message: 'Comment added.' };
+      };
+      window.__handlers['delivery.editTicket'] = async function (input) {
+        window.__saved.push({ kind: 'edit', changes: input.changes });
+        return { ok: true, message: 'Saved Title.' };
+      };
+    `
+    const page = await openPage(snap, scenario)
+    try {
+      await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1000, height: 800, deviceScaleFactor: 1, mobile: false })
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-ticket"][data-key="DEMO-1"]\'))')
+      // Open via keyboard (focus row + Enter).
+      await page.evaluate('document.querySelector(\'[data-action="choose-ticket"][data-key="DEMO-1"]\').focus();')
+      await page.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', text: '\r', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 })
+      await page.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 })
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-write-field="comment"][data-key="DEMO-1"]\'))')
+
+      // Item 4: current assignee missing from list is shown instead of Unassigned.
+      const assigneeVal = await page.evaluate<{ value: string; label: string }>(`
+        (() => {
+          const sel = document.querySelector('[data-write-field="assigneeId"][data-key="DEMO-1"]');
+          return { value: sel.value, label: sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].text : '' };
+        })()
+      `)
+      assert.equal(assigneeVal.value, '777')
+      assert.equal(assigneeVal.label, 'Ghost Person')
+
+      // Item 2: poll preserves focus, caret in middle of text, and text composition while unread badge updates.
+      await page.evaluate(`
+        window.__taRef = document.querySelector('[data-write-field="comment"][data-key="DEMO-1"]');
+        window.__taRef.focus();
+        window.__taRef.value = 'Hello world';
+        window.__taRef.setSelectionRange(5, 5);
+        window.__taRef.dispatchEvent(new Event('input', { bubbles: true }));
+      `)
+      const updatedSnap = makeSnapshot({
+        ...snap,
+        revision: 2,
+        unreadCount: 1,
+        events: [{
+          id: 'ev-new-unread',
+          provider: 'kerjan',
+          ticketKey: 'DEMO-1',
+          kind: 'comment',
+          title: 'Peer reply',
+          author: 'Sari',
+          subtitle: 'Sari · DEMO-1',
+          body: 'New incoming comment',
+          timestamp: Date.now(),
+          unread: true,
+          isBaseline: false,
+          correlation: { status: 'cocok', reason: 'r' }
+        }]
+      })
+      await emitSnapshot(page, updatedSnap)
+      const afterTaPoll = await page.evaluate<{ sameNode: boolean; focused: boolean; start: number; end: number; value: string; badge: string }>(`
+        (() => {
+          const ta = document.querySelector('[data-write-field="comment"][data-key="DEMO-1"]');
+          const b = document.querySelector('#tab-activity .num');
+          return {
+            sameNode: ta === window.__taRef,
+            focused: document.activeElement === ta,
+            start: ta.selectionStart,
+            end: ta.selectionEnd,
+            value: ta.value,
+            badge: b ? b.textContent : ''
+          };
+        })()
+      `)
+      assert.equal(afterTaPoll.sameNode, true)
+      assert.equal(afterTaPoll.focused, true)
+      assert.equal(afterTaPoll.start, 5)
+      assert.equal(afterTaPoll.end, 5)
+      assert.equal(afterTaPoll.value, 'Hello world')
+      assert.equal(afterTaPoll.badge, '1')
+
+      // Item 2: poll keeps exact status <select> node focused (does not close open select).
+      await page.evaluate(`
+        window.__selRef = document.querySelector('#writeStatusSel');
+        window.__selRef.focus();
+      `)
+      await emitSnapshot(page, { ...updatedSnap, revision: 3 })
+      const afterSelPoll = await page.evaluate<{ sameNode: boolean; focused: boolean }>(`
+        (() => ({
+          sameNode: document.querySelector('#writeStatusSel') === window.__selRef,
+          focused: document.activeElement === window.__selRef
+        }))()
+      `)
+      assert.equal(afterSelPoll.sameNode, true)
+      assert.equal(afterSelPoll.focused, true)
+
+      // Item 6: keyboard navigation & save & cancel (Tab between fields, Enter to save comment, cancel Done confirm).
+      await page.evaluate('document.querySelector(\'[data-write-field="comment"][data-key="DEMO-1"]\').focus();')
+      await page.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, nativeVirtualKeyCode: 9 })
+      await page.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, nativeVirtualKeyCode: 9 })
+      assert.equal(await page.evaluate<string>('document.activeElement.getAttribute("data-action")'), 'submit-write-comment')
+      await page.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', text: '\r', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 })
+      await page.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 })
+      await waitFor(page, 'window.__saved.length === 1')
+      assert.equal(await page.evaluate<string>('window.__saved[0].body'), 'Hello world')
+
+      // Cancel Done confirmation via keyboard.
+      await selectValue(page, 'writeStatusSel', 'done')
+      await click(page, '[data-action="submit-write-status"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="cancel-status-done"]\'))')
+      await page.evaluate('document.querySelector(\'[data-action="cancel-status-done"]\').focus();')
+      await page.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', text: '\r', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 })
+      await page.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 })
+      await waitFor(page, '!document.querySelector(\'[data-action="cancel-status-done"]\')')
+    } finally {
+      await page.close()
+    }
+  })
 })

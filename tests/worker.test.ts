@@ -5929,4 +5929,242 @@ describe('worker integration', () => {
       globalThis.fetch = origFetch
     }
   })
+
+  test('Jira and Linear own status/comment/edit writes stay silent across poll and restart while peer updates notify; Kerjan rejects bad assigneeId; Linear rejects decimal estimate', async () => {
+    const origFetch = globalThis.fetch
+    let clock = Date.parse('2026-12-26T04:00:00.000Z')
+    const tick = () => {
+      clock += 1000
+      return new Date(clock).toISOString()
+    }
+    const jiraIssue = {
+      id: 'j1',
+      key: 'SYN-1',
+      fields: {
+        summary: 'Initial Jira',
+        description: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'd' }] }] },
+        status: { name: 'To Do', statusCategory: { key: 'new' } },
+        project: { key: 'SYN' },
+        created: new Date(clock - 86_400_000).toISOString(),
+        updated: new Date(clock).toISOString(),
+        creator: { accountId: 'peer-jr', displayName: 'Peer' },
+        assignee: { accountId: 'me-jr', displayName: 'Me' },
+        comment: { comments: [] as Array<Record<string, unknown>>, total: 0 }
+      }
+    }
+    const linIssue = {
+      id: 'lin-1',
+      identifier: 'ENG-1',
+      title: 'Initial Linear',
+      description: 'd',
+      estimate: 2,
+      url: 'https://linear.app/x/issue/ENG-1',
+      createdAt: new Date(clock - 86_400_000).toISOString(),
+      updatedAt: new Date(clock).toISOString(),
+      state: { id: 'st-todo', name: 'Todo', type: 'unstarted' },
+      team: {
+        key: 'ENG',
+        issueEstimationType: 'fibonacci',
+        states: {
+          nodes: [
+            { id: 'st-todo', name: 'Todo', type: 'unstarted', position: 0 },
+            { id: 'st-prog', name: 'In Progress', type: 'started', position: 1 }
+          ]
+        }
+      },
+      creator: { id: 'peer-lin', name: 'Peer' },
+      assignee: { id: 'me-lin', name: 'Me' },
+      comments: { nodes: [] as Array<Record<string, unknown>> }
+    }
+    let jcSeq = 1
+    let lcSeq = 1
+    const kerjanSetAssigneeCalls: unknown[] = []
+    const linearEditCalls: unknown[] = []
+
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const u = String(url)
+      const method = (init?.method ?? 'GET').toUpperCase()
+      const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
+
+      // Jira
+      if (u.includes('/myself')) return json({ accountId: 'me-jr', displayName: 'Me' })
+      if (u.includes('search/jql')) return json({ issues: [jiraIssue], isLast: true })
+      if (u.includes('/editmeta')) return json({ fields: { summary: {}, description: {}, assignee: {} } })
+      if (u.includes('/users/assignable')) return json([{ accountId: 'me-jr', displayName: 'Me' }])
+      if (u.includes('/transitions') && method === 'GET') {
+        return json({ transitions: [{ id: 'tr-prog', name: 'In Progress', to: { name: 'In Progress', statusCategory: { key: 'indeterminate' } }, fields: {} }] })
+      }
+      if (u.includes('/transitions') && method === 'POST') {
+        jiraIssue.fields.status = { name: 'In Progress', statusCategory: { key: 'indeterminate' } }
+        jiraIssue.fields.updated = tick()
+        return new Response(null, { status: 204 })
+      }
+      if (u.includes('/comment') && method === 'POST') {
+        const cid = `jc-${jcSeq++}`
+        const ts = tick()
+        const b = JSON.parse(String(init?.body ?? '{}'))
+        jiraIssue.fields.comment.comments.push({ id: cid, author: { accountId: 'me-jr', displayName: 'Me' }, body: b.body, created: ts, updated: ts })
+        jiraIssue.fields.comment.total = jiraIssue.fields.comment.comments.length
+        jiraIssue.fields.updated = ts
+        return json({ id: cid })
+      }
+      if (u.includes('/rest/api/3/issue/SYN-1') && method === 'GET') return json(jiraIssue)
+      if (u.includes('/rest/api/3/issue/SYN-1') && method === 'PUT') {
+        const b = JSON.parse(String(init?.body ?? '{}')) as { fields?: { summary?: string } }
+        if (b.fields?.summary) jiraIssue.fields.summary = b.fields.summary
+        jiraIssue.fields.updated = tick()
+        return new Response(null, { status: 204 })
+      }
+
+      // Linear
+      if (u.startsWith('https://api.linear.app/graphql')) {
+        const b = JSON.parse(String(init?.body ?? '{}')) as { query?: string; variables?: Record<string, unknown> }
+        const q = b.query ?? ''
+        if (q.includes('commentCreate')) {
+          const cid = `lc-${lcSeq++}`
+          const ts = tick()
+          linIssue.comments.nodes.push({ id: cid, body: String(b.variables?.body ?? ''), createdAt: ts, updatedAt: ts, user: { id: 'me-lin', name: 'Me' } })
+          linIssue.updatedAt = ts
+          return json({ data: { commentCreate: { success: true, comment: { id: cid } } } })
+        }
+        if (q.includes('DeliveryUpdateState')) {
+          linIssue.state = { id: 'st-prog', name: 'In Progress', type: 'started' }
+          linIssue.updatedAt = tick()
+          return json({ data: { issueUpdate: { success: true, issue: { id: linIssue.id } } } })
+        }
+        if (q.includes('DeliveryUpdateIssue')) {
+          linearEditCalls.push(b.variables)
+          const inp = (b.variables?.input ?? {}) as { title?: string; estimate?: number }
+          if (inp.title) linIssue.title = inp.title
+          if (typeof inp.estimate === 'number') linIssue.estimate = inp.estimate
+          linIssue.updatedAt = tick()
+          return json({ data: { issueUpdate: { success: true, issue: { id: linIssue.id } } } })
+        }
+        if (q.includes('DeliveryIssueForWrite') || q.includes('issue(id:')) {
+          return json({ data: { viewer: { id: 'me-lin' }, issue: linIssue, users: { nodes: [{ id: 'me-lin', name: 'Me' }] } } })
+        }
+        return json({ data: { viewer: { id: 'me-lin' }, issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [linIssue] } } })
+      }
+
+      // Kerjan
+      if (u.startsWith('https://kerjan.example.invalid/mcp')) {
+        const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string; params?: { name?: string; arguments?: Record<string, unknown> } }
+        const rpc = (result: unknown) => json({ jsonrpc: '2.0', id: req.id, result })
+        if (req.method === 'initialize') return rpc({ protocolVersion: '2025-03-26' })
+        if (req.method === 'notifications/initialized') return new Response('', { status: 202 })
+        if (req.method === 'tools/list') {
+          return rpc({
+            tools: [
+              { name: 'whoami', inputSchema: { type: 'object', properties: {} } },
+              { name: 'list_members', inputSchema: { type: 'object', properties: {} } },
+              { name: 'get_ticket', inputSchema: { type: 'object', properties: { key: { type: 'string' } }, additionalProperties: false } },
+              { name: 'set_assignee', inputSchema: { type: 'object', properties: { key: { type: 'string' }, assignee_id: { type: ['integer', 'null'] } }, additionalProperties: false } }
+            ]
+          })
+        }
+        if (req.method === 'tools/call' && req.params?.name === 'whoami') return rpc({ structuredContent: { id: 35 } })
+        if (req.method === 'tools/call' && req.params?.name === 'list_members') return rpc({ structuredContent: [{ id: 35, name: 'Me' }, { id: 10, name: 'Sari' }] })
+        if (req.method === 'tools/call' && req.params?.name === 'get_ticket') {
+          return rpc({ structuredContent: { ticket: { id: 1, key: 'KJ-1', kind: 'task', title: 'K1', status: 'todo', assignee_id: 35 }, comments: [], history: [] } })
+        }
+        if (req.method === 'tools/call' && req.params?.name === 'set_assignee') {
+          kerjanSetAssigneeCalls.push(req.params.arguments)
+          return rpc({ structuredContent: { ok: true } })
+        }
+      }
+      return json({})
+    }) as typeof fetch
+
+    let h = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: {
+        ...DEFAULT_SETTINGS,
+        demoMode: false,
+        allowTicketWrites: true,
+        jiraEnabled: true,
+        jiraUrl: 'https://synth-team.atlassian.net',
+        jiraEmail: 'user@example.invalid',
+        jiraProjects: 'SYN',
+        linearEnabled: true,
+        linearTeams: 'ENG',
+        kerjanEnabled: true,
+        kerjanUrl: 'https://kerjan.example.invalid/mcp'
+      },
+      secrets: { 'jira.token': 'jr', 'linear.token': 'ln', 'kerjan.token': 'kj' }
+    })
+    try {
+      // Baseline Jira and Linear.
+      await h.request('delivery.pollProvider', { provider: 'jira' })
+      await h.request('delivery.pollProvider', { provider: 'linear' })
+      assert.equal((await h.request<AppSnapshot>('delivery.getState')).unreadCount, 0)
+
+      // Fetch write meta for bindings.
+      const jm = await h.request<{ ok: boolean; binding: unknown; ticket: { title: string; updatedAt: number } }>('delivery.getTicketWriteMeta', { provider: 'jira', ticketKey: 'JIRA:SYN-1' })
+      const lm = await h.request<{ ok: boolean; binding: unknown; ticket: { title: string; estimate: number; updatedAt: number } }>('delivery.getTicketWriteMeta', { provider: 'linear', ticketKey: 'LINEAR:ENG-1' })
+      const km = await h.request<{ ok: boolean; binding: unknown }>('delivery.getTicketWriteMeta', { provider: 'kerjan', ticketKey: 'KJ-1' })
+      assert.equal(jm.ok, true)
+      assert.equal(lm.ok, true)
+      assert.equal(km.ok, true)
+
+      // Own Jira comment, status, edit.
+      assert.equal((await h.request<{ ok: boolean }>('delivery.addTicketComment', { provider: 'jira', ticketKey: 'JIRA:SYN-1', body: 'My Jira note', binding: jm.binding })).ok, true)
+      assert.equal((await h.request<{ ok: boolean }>('delivery.updateTicketStatus', { provider: 'jira', ticketKey: 'JIRA:SYN-1', statusId: 'tr-prog', binding: jm.binding })).ok, true)
+      assert.equal((await h.request<{ ok: boolean }>('delivery.editTicket', { provider: 'jira', ticketKey: 'JIRA:SYN-1', expected: { title: 'Initial Jira' }, changes: { title: 'Updated Jira' }, binding: jm.binding })).ok, true)
+
+      // Own Linear comment, status, edit.
+      assert.equal((await h.request<{ ok: boolean }>('delivery.addTicketComment', { provider: 'linear', ticketKey: 'LINEAR:ENG-1', body: 'My Linear note', binding: lm.binding })).ok, true)
+      assert.equal((await h.request<{ ok: boolean }>('delivery.updateTicketStatus', { provider: 'linear', ticketKey: 'LINEAR:ENG-1', statusId: 'st-prog', binding: lm.binding })).ok, true)
+      assert.equal((await h.request<{ ok: boolean }>('delivery.editTicket', { provider: 'linear', ticketKey: 'LINEAR:ENG-1', expected: { title: 'Initial Linear' }, changes: { title: 'Updated Linear' }, binding: lm.binding })).ok, true)
+
+      // Poll -> 0 unread, 0 notifications.
+      await h.request('delivery.pollProvider', { provider: 'jira' })
+      await h.request('delivery.pollProvider', { provider: 'linear' })
+      assert.equal((await h.request<AppSnapshot>('delivery.getState')).unreadCount, 0)
+      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 0)
+
+      // Restart + poll -> still 0 unread, 0 notifications.
+      const saved = JSON.parse(JSON.stringify(h.data()))
+      await h.deactivate()
+      h = await mountTestWorker(workerModule, saved)
+      await h.request('delivery.pollProvider', { provider: 'jira' })
+      await h.request('delivery.pollProvider', { provider: 'linear' })
+      assert.equal((await h.request<AppSnapshot>('delivery.getState')).unreadCount, 0)
+      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 0)
+
+      // Peer change 1 second later -> 1 unread, 1 notification each.
+      jiraIssue.fields.updated = tick()
+      jiraIssue.fields.status = { name: 'In Review', statusCategory: { key: 'indeterminate' } }
+      await h.request('delivery.pollProvider', { provider: 'jira' })
+      assert.equal((await h.request<AppSnapshot>('delivery.getState')).unreadCount, 1)
+      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 1)
+
+      linIssue.updatedAt = tick()
+      linIssue.state = { id: 'st-todo', name: 'Todo', type: 'unstarted' }
+      await h.request('delivery.pollProvider', { provider: 'linear' })
+      assert.equal((await h.request<AppSnapshot>('delivery.getState')).unreadCount, 2)
+      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 2)
+
+      // Item 3: Kerjan rejects non-numeric and unknown assigneeId without calling set_assignee.
+      const bad1 = await h.request<{ ok: boolean; code: string }>('delivery.editTicket', { provider: 'kerjan', ticketKey: 'KJ-1', expected: { assigneeId: '35' }, changes: { assigneeId: 'abc' }, binding: km.binding })
+      const bad2 = await h.request<{ ok: boolean; code: string }>('delivery.editTicket', { provider: 'kerjan', ticketKey: 'KJ-1', expected: { assigneeId: '35' }, changes: { assigneeId: '-1' }, binding: km.binding })
+      const bad3 = await h.request<{ ok: boolean; code: string }>('delivery.editTicket', { provider: 'kerjan', ticketKey: 'KJ-1', expected: { assigneeId: '35' }, changes: { assigneeId: '999999' }, binding: km.binding })
+      assert.equal(bad1.ok, false)
+      assert.equal(bad1.code, 'invalid_input')
+      assert.equal(bad2.ok, false)
+      assert.equal(bad2.code, 'invalid_input')
+      assert.equal(bad3.ok, false)
+      assert.equal(bad3.code, 'invalid_input')
+      assert.equal(kerjanSetAssigneeCalls.length, 0)
+
+      // Item 5: Linear rejects decimal estimates before sending.
+      const linEditCountBefore = linearEditCalls.length
+      const decRes = await h.request<{ ok: boolean; code: string }>('delivery.editTicket', { provider: 'linear', ticketKey: 'LINEAR:ENG-1', expected: { estimate: 2 }, changes: { estimate: 1.5 }, binding: lm.binding })
+      assert.equal(decRes.ok, false)
+      assert.equal(decRes.code, 'invalid_input')
+      assert.equal(linearEditCalls.length, linEditCountBefore)
+    } finally {
+      await h.deactivate()
+      globalThis.fetch = origFetch
+    }
+  })
 })

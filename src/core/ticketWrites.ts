@@ -157,7 +157,17 @@ function validateEstimateValue(provider: WritableProviderId, val: unknown): { ok
   if (!Number.isFinite(num) || num < 0 || num > 10_000) {
     return { ok: false, error: 'Estimate must be a non-negative number up to 10000.' }
   }
+  if (provider === 'linear' && !Number.isInteger(num)) {
+    return { ok: false, error: 'Linear estimate must be a whole number.' }
+  }
   return { ok: true, value: num }
+}
+
+function statusEventIdFor(provider: WritableProviderId, ticketKey: string, updatedAt: number | undefined): string | null {
+  if (typeof updatedAt !== 'number' || !Number.isFinite(updatedAt) || updatedAt <= 0) return null
+  if (provider === 'jira') return `jira:status:${rawJiraKey(ticketKey)}:${updatedAt}`
+  if (provider === 'linear') return `linear:status:${ticketKey.replace(/^LINEAR:/i, '')}:${updatedAt}`
+  return null
 }
 
 function computeChangedFields(expected: TicketEditFields, changes: TicketEditFields): Array<keyof TicketEditFields> {
@@ -978,7 +988,14 @@ export async function updateLiveTicketStatus(
         return { ok: false, code: mapped.code, message: mapped.message }
       }
       const refreshed = await fetchJiraWriteState(ctx, cfg.url, cfg.origin, cfg.token, target.key)
-      return { ok: true, message: `Status updated to ${opt.label}.`, ticket: refreshed.ticket, statusOptions: refreshed.statusOptions }
+      const stEv = statusEventIdFor('jira', target.key, refreshed.ticket.updatedAt)
+      return {
+        ok: true,
+        message: `Status updated to ${opt.label}.`,
+        ticket: refreshed.ticket,
+        statusOptions: refreshed.statusOptions,
+        ...(stEv ? { writtenEventIds: [stEv] } : {})
+      }
     }
 
     const data = await fetchLinearWriteState(ctx, cfg.token, target.key)
@@ -1012,7 +1029,14 @@ export async function updateLiveTicketStatus(
       return { ok: false, code: mapped.code, message: mapped.message }
     }
     const refreshed = await fetchLinearWriteState(ctx, cfg.token, target.key)
-    return { ok: true, message: `Status updated to ${opt.label}.`, ticket: refreshed.ticket, statusOptions: refreshed.statusOptions }
+    const stEv = statusEventIdFor('linear', target.key, refreshed.ticket.updatedAt)
+    return {
+      ok: true,
+      message: `Status updated to ${opt.label}.`,
+      ticket: refreshed.ticket,
+      statusOptions: refreshed.statusOptions,
+      ...(stEv ? { writtenEventIds: [stEv] } : {})
+    }
   } catch (err) {
     const mapped = mapWriteHttpError(err, secrets)
     return { ok: false, code: mapped.code, message: mapped.message }
@@ -1092,6 +1116,8 @@ export async function addLiveTicketComment(
         return { ok: false, code: mapped.code, message: mapped.message }
       }
       const refreshed = await fetchJiraWriteState(ctx, cfg.url, cfg.origin, cfg.token, target.key)
+      const stEv = statusEventIdFor('jira', target.key, refreshed.ticket.updatedAt)
+      if (stEv) writtenEventIds.push(stEv)
       return { ok: true, message: 'Comment added.', ticket: refreshed.ticket, ...(writtenEventIds.length ? { writtenEventIds } : {}) }
     }
 
@@ -1127,6 +1153,8 @@ export async function addLiveTicketComment(
       return { ok: false, code: mapped.code, message: mapped.message }
     }
     const refreshed = await fetchLinearWriteState(ctx, cfg.token, target.key)
+    const stEv = statusEventIdFor('linear', target.key, refreshed.ticket.updatedAt)
+    if (stEv) writtenEventIds.push(stEv)
     return { ok: true, message: 'Comment added.', ticket: refreshed.ticket, ...(writtenEventIds.length ? { writtenEventIds } : {}) }
   } catch (err) {
     const mapped = mapWriteHttpError(err, secrets)
@@ -1165,6 +1193,16 @@ export async function editLiveTicket(
     if (!ev.ok) return { ok: false, code: 'invalid_input', message: ev.error ?? 'Invalid estimate.' }
     normalizedEstimate = ev.value
   }
+  if (target.provider === 'kerjan' && changed.includes('assigneeId')) {
+    const raw = changes.assigneeId
+    if (raw !== null && raw !== undefined && raw !== '') {
+      const str = String(raw).trim()
+      const num = Number(str)
+      if (!/^\d+$/.test(str) || !Number.isSafeInteger(num) || num <= 0) {
+        return { ok: false, code: 'invalid_input', message: 'Assignee must be a valid member ID.' }
+      }
+    }
+  }
 
   const cfg = checkProviderConfigAndBinding(ctx, target.provider, target.key, input?.binding)
   if (!cfg.ok) return cfg
@@ -1188,6 +1226,14 @@ export async function editLiveTicket(
       }
       if (changed.includes('assigneeId') && (changes.assigneeId === null || changes.assigneeId === '') && current.state.toLowerCase() !== 'todo') {
         return { ok: false, code: 'validation', message: 'Unassigning a Kerjan task is only allowed while it is in To do.' }
+      }
+      let kerjanAssigneeArg: number | null = null
+      if (changed.includes('assigneeId') && changes.assigneeId !== null && changes.assigneeId !== undefined && changes.assigneeId !== '') {
+        const num = Number(String(changes.assigneeId).trim())
+        if (c.assignees.length > 0 && !c.assignees.some((a) => a.id === String(num))) {
+          return { ok: false, code: 'invalid_input', message: 'Selected assignee is not in the member list.' }
+        }
+        kerjanAssigneeArg = num
       }
 
       const savedFields: Array<keyof TicketEditFields> = []
@@ -1237,10 +1283,8 @@ export async function editLiveTicket(
         if (!c.toolMap.has('set_assignee')) {
           failedFields.push({ field: 'assigneeId', message: 'Server does not advertise set_assignee.' })
         } else {
-          const rawA = changes.assigneeId ? Number(changes.assigneeId) : null
-          const assigneeArg = rawA !== null && Number.isSafeInteger(rawA) ? rawA : null
           try {
-            c.unwrap(await c.sendRpc('tools/call', { name: 'set_assignee', arguments: { [c.pickKeyArg('set_assignee')]: target.key, assignee_id: assigneeArg } }, true))
+            c.unwrap(await c.sendRpc('tools/call', { name: 'set_assignee', arguments: { [c.pickKeyArg('set_assignee')]: target.key, assignee_id: kerjanAssigneeArg } }, true))
             savedFields.push('assigneeId')
           } catch (err) {
             const mapped = mapWriteHttpError(err, secrets)
@@ -1322,7 +1366,14 @@ export async function editLiveTicket(
         return { ok: false, code: mapped.code, message: mapped.message }
       }
       const refreshed = await fetchJiraWriteState(ctx, cfg.url, cfg.origin, cfg.token, target.key)
-      return { ok: true, message: `Saved ${changed.map((f) => EDIT_FIELD_LABELS[f]).join(', ')}.`, savedFields: changed, ticket: refreshed.ticket }
+      const stEv = statusEventIdFor('jira', target.key, refreshed.ticket.updatedAt)
+      return {
+        ok: true,
+        message: `Saved ${changed.map((f) => EDIT_FIELD_LABELS[f]).join(', ')}.`,
+        savedFields: changed,
+        ticket: refreshed.ticket,
+        ...(stEv ? { writtenEventIds: [stEv] } : {})
+      }
     }
 
     const data = await fetchLinearWriteState(ctx, cfg.token, target.key)
@@ -1374,7 +1425,14 @@ export async function editLiveTicket(
       return { ok: false, code: mapped.code, message: mapped.message }
     }
     const refreshed = await fetchLinearWriteState(ctx, cfg.token, target.key)
-    return { ok: true, message: `Saved ${changed.map((f) => EDIT_FIELD_LABELS[f]).join(', ')}.`, savedFields: changed, ticket: refreshed.ticket }
+    const stEv = statusEventIdFor('linear', target.key, refreshed.ticket.updatedAt)
+    return {
+      ok: true,
+      message: `Saved ${changed.map((f) => EDIT_FIELD_LABELS[f]).join(', ')}.`,
+      savedFields: changed,
+      ticket: refreshed.ticket,
+      ...(stEv ? { writtenEventIds: [stEv] } : {})
+    }
   } catch (err) {
     const mapped = mapWriteHttpError(err, secrets)
     return { ok: false, code: mapped.code, message: mapped.message }
