@@ -4498,4 +4498,338 @@ window.orca.shell.openExternal = async function (url) {
       await page.close()
     }
   })
+
+  test('comment controls lifecycle in sandboxed iframe: turn updates on in Settings, replace token while loading, change URL while loading, failed controls Retry without loop, plain broadcasts add no requests', async () => {
+    const htmlRaw = readFileSync(resolve(ROOT, 'src/panel/index.html'), 'utf8')
+    const cssRaw = readFileSync(resolve(ROOT, 'src/panel/styles.css'), 'utf8')
+    const jsRaw = readFileSync(resolve(ROOT, 'src/panel/app.js'), 'utf8')
+    const bridgeJs = `
+      window.addEventListener('message', function (ev) {
+        if (!ev.data || ev.data.type !== 'dd-test-eval') return;
+        let ok = true, result = null, error = null;
+        try { result = (0, eval)(ev.data.code); } catch (e) { ok = false; error = String(e); }
+        parent.postMessage({ type: 'dd-test-res', id: ev.data.id, ok, result, error }, '*');
+      });
+    `
+    const now = Date.now()
+    const makeFrameSnap = (allowTicketWrites: boolean, kerjanUrl: string) => makeSnapshot({
+      mode: 'live',
+      settings: {
+        ...makeSnapshot().settings,
+        demoMode: false,
+        allowTicketWrites,
+        kerjanEnabled: true,
+        kerjanUrl
+      },
+      secretStatus: {
+        protection: 'os-keyring',
+        configured: { kerjan: true, gitlab: false, jenkins: false, jira: false, linear: false, github: false }
+      },
+      tickets: [
+        { key: 'TK-1', title: 'Kerjan One', state: 'In progress', provider: 'kerjan', statusBucket: 'in_progress', tone: 'blue', repo: 'svc', follow: false, assignee: 'Alex', correlation: { status: 'cocok', reason: 'r' }, updatedAt: now }
+      ]
+    })
+    const openSandboxed = async (initialSnap: ReturnType<typeof makeSnapshot>) => {
+      const scenarioJs = `
+        window.__detailCalls = [];
+        window.__metaCalls = [];
+        window.__sentComments = [];
+        window.__holdDetail = false;
+        window.__holdMeta = false;
+        window.__failMeta = false;
+        window.__detailResolvers = [];
+        window.__metaResolvers = [];
+        window.__tokenVer = 'v1';
+        window.__handlers['delivery.getState'] = async function () {
+          return JSON.parse(JSON.stringify(window.__snapshot));
+        };
+        window.__handlers['delivery.getTicketDetail'] = function (input) {
+          const url = window.__snapshot.settings.kerjanUrl;
+          window.__detailCalls.push({ key: input.ticketKey, url, ver: window.__tokenVer });
+          if (window.__holdDetail) {
+            return new Promise((resolve) => { window.__detailResolvers.push({ resolve, url, ver: window.__tokenVer }); });
+          }
+          return Promise.resolve({ ok: true, mode: 'live', ticketKey: input.ticketKey, provider: 'kerjan', description: 'DESC_' + url + '_' + window.__tokenVer, comments: [], totalComments: 0, updatedAt: ${now} });
+        };
+        window.__handlers['delivery.getTicketWriteMeta'] = function (input) {
+          const url = window.__snapshot.settings.kerjanUrl;
+          const ver = window.__tokenVer;
+          window.__metaCalls.push({ key: input.ticketKey, url, ver });
+          if (window.__holdMeta) {
+            return new Promise((resolve) => { window.__metaResolvers.push({ resolve, url, ver }); });
+          }
+          if (window.__failMeta) {
+            return Promise.resolve({ ok: false, code: 'failed', message: 'Controls temporarily unavailable.', canChangeStatus: false, statusOptions: [], canComment: false, canEdit: false, assignees: [], mode: 'live' });
+          }
+          return Promise.resolve({
+            ok: true, binding: 'b-' + url + '-' + ver, mode: 'live',
+            canChangeStatus: false, statusOptions: [], canComment: true, canEdit: true, assignees: [],
+            ticket: { key: input.ticketKey, provider: 'kerjan', title: input.ticketKey, description: 'd', descriptionEditable: true, state: 'in_progress', estimate: null, estimateSupported: false, assigneeId: null, assigneeSupported: false, unassignAllowed: false, updatedAt: ${now} }
+          });
+        };
+        window.__handlers['delivery.addTicketComment'] = async function (input) {
+          window.__sentComments.push(input);
+          return { ok: true, message: 'Comment added.' };
+        };
+        window.__handlers['delivery.saveSecret'] = async function () {
+          window.__tokenVer = 'v2';
+          return { ok: true, message: 'Token saved.', secretStatus: window.__snapshot.secretStatus };
+        };
+        window.__handlers['delivery.updateSettings'] = async function (patch) {
+          window.__snapshot = Object.assign({}, window.__snapshot, {
+            settings: Object.assign({}, window.__snapshot.settings, patch)
+          });
+          return { ok: true, message: 'Settings saved.', snapshot: JSON.parse(JSON.stringify(window.__snapshot)) };
+        };
+      `
+      const safeScript = (s: string) => s.replace(/<\/script/gi, '<\\/script')
+      const srcdoc = htmlRaw
+        .replace(/<link[^>]*styles\.css[^>]*>/i, () => `<style>${cssRaw}</style>`)
+        .replace(/<script[^>]*app\.js[^>]*><\/script>/i, () =>
+          `<script>${safeScript(makeInjection(initialSnap, scenarioJs))}</script>` +
+          `<script>${safeScript(bridgeJs)}</script>` +
+          `<script>${safeScript(jsRaw)}</script>`
+        )
+      const hostHtml = `<!doctype html><html><body style="margin:0"><iframe id="f" sandbox="allow-scripts" style="width:1000px;height:800px;border:0"></iframe><script>
+        const f = document.getElementById('f');
+        window.__results = {};
+        window.__seq = 0;
+        window.addEventListener('message', (ev) => {
+          if (ev.data && ev.data.type === 'dd-test-res') window.__results[ev.data.id] = ev.data;
+        });
+        window.__sendEval = (code) => {
+          const id = ++window.__seq;
+          f.contentWindow.postMessage({ type: 'dd-test-eval', id, code }, '*');
+          return id;
+        };
+        f.srcdoc = ${safeScript(JSON.stringify(srcdoc))};
+      </script></body></html>`
+      const res = await fetch(`http://127.0.0.1:${debugPort}/json/new?about:blank`, { method: 'PUT' })
+      const info = (await res.json()) as { id: string; webSocketDebuggerUrl: string }
+      const cdp = new CdpClient(info.webSocketDebuggerUrl)
+      await cdp.connect()
+      await cdp.send('Page.enable')
+      await cdp.send('Runtime.enable')
+      await cdp.send('Page.navigate', { url: 'about:blank' })
+      const ft = (await cdp.send('Page.getFrameTree')) as { frameTree: { frame: { id: string } } }
+      await cdp.send('Page.setDocumentContent', { frameId: ft.frameTree.frame.id, html: hostHtml })
+      const evalInFrame = async <T = unknown>(code: string): Promise<T> => {
+        const id = await cdp.evaluate<number>(`window.__sendEval(${JSON.stringify(code)})`)
+        const deadline = Date.now() + 4000
+        while (Date.now() < deadline) {
+          const r = await cdp.evaluate<{ ok: boolean; result: T; error: string | null } | null>(`window.__results[${id}] || null`)
+          if (r) {
+            if (!r.ok) throw new Error(r.error || 'frame eval failed')
+            return r.result
+          }
+          await sleep(20)
+        }
+        throw new Error('frame eval timeout: ' + code.slice(0, 80))
+      }
+      const waitFrame = async (expr: string) => {
+        const deadline = Date.now() + 4000
+        while (Date.now() < deadline) {
+          if (await evalInFrame<boolean>(`Boolean(${expr})`)) return
+          await sleep(25)
+        }
+        throw new Error('frame waitFor timeout: ' + expr)
+      }
+      const close = async () => {
+        cdp.close()
+        await fetch(`http://127.0.0.1:${debugPort}/json/close/${info.id}`).catch(() => undefined)
+      }
+      return { evalInFrame, waitFrame, close }
+    }
+    const sendComment = async (
+      f: { evalInFrame: <T = unknown>(c: string) => Promise<T>; waitFrame: (e: string) => Promise<void> },
+      text: string,
+      expectedCount: number
+    ) => {
+      await f.waitFrame('document.querySelector(\'[data-action="submit-write-comment"][data-key="TK-1"]\') && !document.querySelector(\'[data-action="submit-write-comment"][data-key="TK-1"]\').disabled')
+      await f.evalInFrame(`(() => {
+        const ta = document.querySelector('[data-write-field="comment"][data-key="TK-1"]');
+        ta.value = ${JSON.stringify(text)};
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+        document.querySelector('[data-action="submit-write-comment"][data-key="TK-1"]').click();
+      })()`)
+      await f.waitFrame(`window.__sentComments.length === ${expectedCount}`)
+    }
+
+    // 1. Ticket open with updates off -> turn on in Settings -> save -> return without reopening -> send comment;
+    //    also verify turning updates off clears controls and shows hint while keeping typed draft.
+    {
+      const f = await openSandboxed(makeFrameSnap(false, 'https://kj1.example.invalid/mcp'))
+      try {
+        await f.waitFrame('document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\')')
+        await f.evalInFrame('document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\').click()')
+        await f.waitFrame('document.querySelector(\'[data-comment-disabled="true"]\')')
+        await f.evalInFrame('document.querySelector(\'.detail [data-action="open-settings"]\').click()')
+        await f.waitFrame('document.querySelector(\'[data-setting="allowTicketWrites"]\')')
+        await f.evalInFrame(`(() => {
+          const cb = document.querySelector('[data-setting="allowTicketWrites"]');
+          cb.checked = true;
+          cb.dispatchEvent(new Event('change', { bubbles: true }));
+          document.querySelector('[data-action="save-settings"]').click();
+        })()`)
+        await f.waitFrame('!document.querySelector(".drawer")')
+        await sendComment(f, 'Hello after turning updates on', 1)
+        const sent = await f.evalInFrame<Array<{ body: string; binding: string }>>('window.__sentComments')
+        assert.equal(sent[0].body, 'Hello after turning updates on')
+        assert.equal(sent[0].binding, 'b-https://kj1.example.invalid/mcp-v1')
+
+        // Keep draft when updates turn off and back on.
+        await f.evalInFrame(`(() => {
+          const ta = document.querySelector('[data-write-field="comment"][data-key="TK-1"]');
+          ta.value = 'Draft kept across toggle';
+          ta.dispatchEvent(new Event('input', { bubbles: true }));
+          window.__snapshot = Object.assign({}, window.__snapshot, {
+            settings: Object.assign({}, window.__snapshot.settings, { allowTicketWrites: false })
+          });
+          window.__emitPlugin('delivery.state', JSON.parse(JSON.stringify(window.__snapshot)));
+        })()`)
+        await f.waitFrame('document.querySelector(\'[data-comment-disabled="true"]\')')
+        await f.evalInFrame(`(() => {
+          window.__snapshot = Object.assign({}, window.__snapshot, {
+            settings: Object.assign({}, window.__snapshot.settings, { allowTicketWrites: true })
+          });
+          window.__emitPlugin('delivery.state', JSON.parse(JSON.stringify(window.__snapshot)));
+        })()`)
+        await f.waitFrame('document.querySelector(\'[data-write-field="comment"][data-key="TK-1"]\') && !document.querySelector(\'[data-action="submit-write-comment"][data-key="TK-1"]\').disabled')
+        assert.equal(await f.evalInFrame<string>('document.querySelector(\'[data-write-field="comment"][data-key="TK-1"]\').value'), 'Draft kept across toggle')
+      } finally {
+        await f.close()
+      }
+    }
+
+    // 2. Token replaced while write controls are loading.
+    {
+      const f = await openSandboxed(makeFrameSnap(true, 'https://kj2.example.invalid/mcp'))
+      try {
+        await f.waitFrame('document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\')')
+        await f.evalInFrame('window.__holdMeta = true; document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\').click()')
+        await f.waitFrame('window.__metaResolvers.length === 1')
+        const loadingState = await f.evalInFrame<{ disabled: boolean; checking: boolean }>(`(() => ({
+          disabled: document.querySelector('[data-action="submit-write-comment"][data-key="TK-1"]').disabled,
+          checking: document.querySelector('[data-comment-box="TK-1"]').textContent.includes('Checking permissions…')
+        }))()`)
+        assert.equal(loadingState.disabled, true)
+        assert.equal(loadingState.checking, true)
+
+        await f.evalInFrame('document.querySelector(\'[data-action="open-settings"]\').click()')
+        await f.waitFrame('document.querySelector("#settings-head-kerjan")')
+        await f.evalInFrame('document.querySelector("#settings-head-kerjan").click()')
+        await f.waitFrame('document.querySelector(\'[data-secret-input="kerjan"]\')')
+        await f.evalInFrame(`(() => {
+          const inp = document.querySelector('[data-secret-input="kerjan"]');
+          inp.value = 'tok-v2';
+          inp.dispatchEvent(new Event('input', { bubbles: true }));
+          document.querySelector('[data-action="save-secret"][data-provider="kerjan"]').click();
+        })()`)
+        await f.waitFrame('window.__metaResolvers.length === 2')
+        // Drop old in-flight answer, apply new one.
+        await f.evalInFrame(`(() => {
+          window.__metaResolvers[0].resolve({ ok: true, binding: 'b-old-dropped', mode: 'live', canChangeStatus: false, statusOptions: [], canComment: false, commentBlockedReason: 'OLD_BLOCKED', canEdit: false, assignees: [] });
+          window.__metaResolvers[1].resolve({
+            ok: true, binding: 'b-v2', mode: 'live',
+            canChangeStatus: false, statusOptions: [], canComment: true, canEdit: true, assignees: [],
+            ticket: { key: 'TK-1', provider: 'kerjan', title: 'TK-1', description: 'd', descriptionEditable: true, state: 'in_progress', estimate: null, estimateSupported: false, assigneeId: null, assigneeSupported: false, unassignAllowed: false, updatedAt: ${now} }
+          });
+          document.querySelector('[data-action="close-layer"]').click();
+        })()`)
+        await f.waitFrame('!document.querySelector(".drawer")')
+        await sendComment(f, 'Sent with new token', 1)
+        const sent = await f.evalInFrame<Array<{ body: string; binding: string }>>('window.__sentComments')
+        assert.equal(sent[0].binding, 'b-v2')
+        assert.equal(await f.evalInFrame<boolean>('document.querySelector(".detail").textContent.includes("OLD_BLOCKED")'), false)
+      } finally {
+        await f.close()
+      }
+    }
+
+    // 3. Source URL changed while BOTH detail and controls are loading.
+    {
+      const f = await openSandboxed(makeFrameSnap(true, 'https://kj-old.example.invalid/mcp'))
+      try {
+        await f.waitFrame('document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\')')
+        await f.evalInFrame('window.__holdDetail = true; window.__holdMeta = true; document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\').click()')
+        await f.waitFrame('window.__detailResolvers.length === 1 && window.__metaResolvers.length === 1')
+        await f.evalInFrame('document.querySelector(\'[data-action="open-settings"]\').click()')
+        await f.waitFrame('document.querySelector("#settings-head-kerjan")')
+        await f.evalInFrame('document.querySelector("#settings-head-kerjan").click()')
+        await f.waitFrame('document.querySelector(\'[data-setting="kerjanUrl"]\')')
+        await f.evalInFrame(`(() => {
+          const inp = document.querySelector('[data-setting="kerjanUrl"]');
+          inp.value = 'https://kj-new.example.invalid/mcp';
+          inp.dispatchEvent(new Event('input', { bubbles: true }));
+          document.querySelector('[data-action="save-settings"]').click();
+        })()`)
+        await f.waitFrame('!document.querySelector(".drawer") && window.__detailResolvers.length === 2 && window.__metaResolvers.length === 2')
+        await f.evalInFrame(`(() => {
+          window.__detailResolvers[0].resolve({ ok: true, mode: 'live', ticketKey: 'TK-1', provider: 'kerjan', description: 'OLD_URL_DETAIL', comments: [], totalComments: 0 });
+          window.__metaResolvers[0].resolve({ ok: true, binding: 'b-old-url', mode: 'live', canChangeStatus: false, statusOptions: [], canComment: false, commentBlockedReason: 'OLD_URL_BLOCKED', canEdit: false, assignees: [] });
+          window.__detailResolvers[1].resolve({ ok: true, mode: 'live', ticketKey: 'TK-1', provider: 'kerjan', description: 'NEW_URL_DETAIL', comments: [], totalComments: 0, updatedAt: ${now} });
+          window.__metaResolvers[1].resolve({
+            ok: true, binding: 'b-new-url', mode: 'live',
+            canChangeStatus: false, statusOptions: [], canComment: true, canEdit: true, assignees: [],
+            ticket: { key: 'TK-1', provider: 'kerjan', title: 'TK-1', description: 'd', descriptionEditable: true, state: 'in_progress', estimate: null, estimateSupported: false, assigneeId: null, assigneeSupported: false, unassignAllowed: false, updatedAt: ${now} }
+          });
+        })()`)
+        await f.waitFrame('document.querySelector(".detail").textContent.includes("NEW_URL_DETAIL")')
+        assert.equal(await f.evalInFrame<boolean>('document.querySelector(".detail").textContent.includes("OLD_URL_DETAIL")'), false)
+        assert.equal(await f.evalInFrame<boolean>('document.querySelector(".detail").textContent.includes("OLD_URL_BLOCKED")'), false)
+        await sendComment(f, 'Sent after URL change', 1)
+        const sent = await f.evalInFrame<Array<{ body: string; binding: string }>>('window.__sentComments')
+        assert.equal(sent[0].binding, 'b-new-url')
+      } finally {
+        await f.close()
+      }
+    }
+
+    // 4. Controls request fails: Retry shown, only one request over several broadcasts, Retry works.
+    {
+      const f = await openSandboxed(makeFrameSnap(true, 'https://kj4.example.invalid/mcp'))
+      try {
+        await f.waitFrame('document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\')')
+        await f.evalInFrame('window.__failMeta = true; document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\').click()')
+        await f.waitFrame('document.querySelector(\'[data-action="retry-write-meta"][data-key="TK-1"]\')')
+        assert.equal(await f.evalInFrame<boolean>('Boolean(document.querySelector(\'[data-action="submit-write-comment"][data-key="TK-1"]\'))'), false)
+        assert.equal(await f.evalInFrame<number>('window.__metaCalls.length'), 1)
+        await f.evalInFrame(`(() => {
+          for (let i = 1; i <= 3; i++) {
+            window.__emitPlugin('delivery.state', Object.assign({}, JSON.parse(JSON.stringify(window.__snapshot)), { revision: 100 + i }));
+          }
+        })()`)
+        await sleep(60)
+        assert.equal(await f.evalInFrame<number>('window.__metaCalls.length'), 1)
+        await f.evalInFrame('window.__failMeta = false; document.querySelector(\'[data-action="retry-write-meta"][data-key="TK-1"]\').click()')
+        await sendComment(f, 'Sent after Retry', 1)
+        assert.equal(await f.evalInFrame<number>('window.__metaCalls.length'), 2)
+      } finally {
+        await f.close()
+      }
+    }
+
+    // 5. Plain broadcasts with everything loaded: no extra detail or controls requests.
+    {
+      const f = await openSandboxed(makeFrameSnap(true, 'https://kj5.example.invalid/mcp'))
+      try {
+        await f.waitFrame('document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\')')
+        await f.evalInFrame('document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\').click()')
+        await f.waitFrame('document.querySelector(".detail").textContent.includes("DESC_https://kj5.example.invalid/mcp_v1") && document.querySelector(\'[data-action="submit-write-comment"][data-key="TK-1"]\') && !document.querySelector(\'[data-action="submit-write-comment"][data-key="TK-1"]\').disabled')
+        assert.equal(await f.evalInFrame<number>('window.__detailCalls.length'), 1)
+        assert.equal(await f.evalInFrame<number>('window.__metaCalls.length'), 1)
+        await f.evalInFrame(`(() => {
+          for (let i = 1; i <= 3; i++) {
+            window.__emitPlugin('delivery.state', Object.assign({}, JSON.parse(JSON.stringify(window.__snapshot)), { revision: 200 + i }));
+          }
+        })()`)
+        await sleep(60)
+        assert.equal(await f.evalInFrame<number>('window.__detailCalls.length'), 1)
+        assert.equal(await f.evalInFrame<number>('window.__metaCalls.length'), 1)
+        await sendComment(f, 'Sent after plain broadcasts', 1)
+      } finally {
+        await f.close()
+      }
+    }
+  })
 })

@@ -201,6 +201,7 @@
     workViewReqId: 0,
     workTicketsByKey: {},
     ticketWrite: {
+      epoch: 0,
       metaByKey: {},
       loadingByKey: {},
       draftByKey: {},
@@ -1126,6 +1127,41 @@
     }
   }
 
+  function ensureOpenTicketLoaded(opts) {
+    if (!state.detailOpen || !state.snapshot) return;
+    const ticket = currentTicket();
+    if (!ticket || !ticket.key) return;
+    const key = ticket.key;
+    const prov = ticket.provider || trackerOfKey(key);
+    const td = state.ticketDetail;
+    const tw = state.ticketWrite;
+    const snap = state.snapshot;
+    const forceDetail = Boolean(opts && opts.forceDetail);
+
+    if (isDetailSourceId(prov)) {
+      const loaded = td.dataByKey[key];
+      const isLoadingDetail = Boolean(td.loadingByKey[key]);
+      const hasDetailErr = Boolean(td.errorByKey[key]);
+      const staleDetail = Boolean(
+        loaded &&
+        typeof ticket.updatedAt === 'number' &&
+        ticket.updatedAt > (loaded.fetchedForUpdatedAt || 0)
+      );
+      if ((!loaded && !isLoadingDetail && !hasDetailErr) || (staleDetail && !isLoadingDetail)) {
+        void loadTicketDetail(key, prov, (staleDetail || forceDetail) ? { force: true } : undefined);
+      }
+    }
+
+    const writesOn = Boolean(snap.settings && snap.settings.allowTicketWrites);
+    if (writesOn && isWritableProviderId(prov)) {
+      const hasMeta = Boolean(tw.metaByKey[key]);
+      const isLoadingMeta = Boolean(tw.loadingByKey[key]);
+      if (!hasMeta && !isLoadingMeta) {
+        void loadTicketWriteMeta(key, prov);
+      }
+    }
+  }
+
   function invalidateProviderDetail(provider, reloadOpen) {
     if (!provider) return;
     const td = state.ticketDetail;
@@ -1133,7 +1169,6 @@
     td.epochByProvider[provider] = (td.epochByProvider[provider] || 0) + 1;
     const openKey = state.detailOpen ? state.selectedTicketKey : null;
     const openBelongs = Boolean(openKey && trackerOfKey(openKey) === provider);
-    const hadOpenWriteMeta = Boolean(openKey && openBelongs && tw.metaByKey[openKey]);
     for (const k of Object.keys(td.dataByKey)) {
       if (trackerOfKey(k) === provider) delete td.dataByKey[k];
     }
@@ -1153,13 +1188,7 @@
     if (openBelongs && openKey) {
       rerenderDetailPreservingTyping(openKey);
       if (reloadOpen) {
-        if (isDetailSourceId(provider)) {
-          void loadTicketDetail(openKey, provider, { force: true });
-        }
-        const writesOn = Boolean(state.snapshot && state.snapshot.settings && state.snapshot.settings.allowTicketWrites);
-        if (writesOn && isWritableProviderId(provider) && (hadOpenWriteMeta || td.editOpenByKey[openKey])) {
-          void loadTicketWriteMeta(openKey, provider);
-        }
+        ensureOpenTicketLoaded({ forceDetail: true });
       }
     }
   }
@@ -1263,10 +1292,14 @@
     if (tw.loadingByKey[key]) return;
     const epoch = td.epoch;
     const provEpoch = td.epochByProvider[provider] || 0;
+    const writeEpoch = tw.epoch;
     tw.loadingByKey[key] = true;
+    if (state.detailOpen && state.selectedTicketKey === key && !tw.metaByKey[key]) {
+      rerenderDetailPreservingTyping(key);
+    }
     try {
       const res = await req('delivery.getTicketWriteMeta', { ticketKey: key, provider });
-      if (td.epoch !== epoch || (td.epochByProvider[provider] || 0) !== provEpoch) return;
+      if (td.epoch !== epoch || (td.epochByProvider[provider] || 0) !== provEpoch || tw.epoch !== writeEpoch) return;
       tw.metaByKey[key] = res;
       if (res && res.ok && res.ticket) {
         const prev = tw.draftByKey[key];
@@ -1287,10 +1320,10 @@
         }
       }
     } catch (err) {
-      if (td.epoch !== epoch || (td.epochByProvider[provider] || 0) !== provEpoch) return;
+      if (td.epoch !== epoch || (td.epochByProvider[provider] || 0) !== provEpoch || tw.epoch !== writeEpoch) return;
       tw.metaByKey[key] = { ok: false, code: 'error', message: safeErrText(err), canChangeStatus: false, statusOptions: [], canComment: false, canEdit: false, assignees: [], mode: state.snapshot.mode };
     } finally {
-      if (td.epoch === epoch && (td.epochByProvider[provider] || 0) === provEpoch) {
+      if (td.epoch === epoch && (td.epochByProvider[provider] || 0) === provEpoch && tw.epoch === writeEpoch) {
         tw.loadingByKey[key] = false;
         if (tw.quickMenuKey === key) {
           render();
@@ -1555,6 +1588,14 @@
       return (
         '<div class="hint-box warn detail-comment-hint" role="alert" data-comment-blocked="true">' +
         esc(meta.message || 'Could not load comment controls.') +
+        ' <button type="button" class="textbtn" data-action="retry-write-meta" data-key="' + esc(key) + '" data-provider="' + esc(provider) + '">Retry</button>' +
+        '</div>'
+      );
+    }
+    if (!meta && !tw.loadingByKey[key]) {
+      return (
+        '<div class="hint-box warn detail-comment-hint" role="alert" data-comment-blocked="true">' +
+        'Comment controls are not loaded.' +
         ' <button type="button" class="textbtn" data-action="retry-write-meta" data-key="' + esc(key) + '" data-provider="' + esc(provider) + '">Retry</button>' +
         '</div>'
       );
@@ -3464,7 +3505,10 @@
     }
 
     if (action === 'retry-write-meta') {
-      await loadTicketWriteMeta(el.getAttribute('data-key'), el.getAttribute('data-provider'));
+      const key = el.getAttribute('data-key');
+      const prov = el.getAttribute('data-provider');
+      delete state.ticketWrite.metaByKey[key];
+      await loadTicketWriteMeta(key, prov);
       return;
     }
 
@@ -3819,8 +3863,8 @@
         toast(state.settingsError, 6000);
         return;
       }
-      if (res && res.snapshot) state.snapshot = res.snapshot;
       if (!res || !res.ok) {
+        if (res && res.snapshot) state.snapshot = res.snapshot;
         state.settingsError = (res && res.message) || 'Settings are not valid.';
         const errs = state.snapshot ? detectErrorSections(state.settingsError, state.settingsDraft, state.snapshot.settings) : [];
         for (const sId of errs) setSectionExpanded(sId, true);
@@ -3831,10 +3875,20 @@
       }
       state.settingsError = '';
       state.secretFeedback = {};
-      state.selectedEventId = null;
-      state.selectedTicketKey = null;
+      const prevMode = state.snapshot && state.snapshot.mode;
+      const nextMode = res.snapshot && res.snapshot.mode;
+      if (prevMode && nextMode && prevMode !== nextMode) {
+        state.selectedEventId = null;
+        state.selectedTicketKey = null;
+        state.detailOpen = false;
+      }
       closeLayer();
-      render();
+      if (res.snapshot) {
+        applyIncomingSnapshot(res.snapshot);
+      } else {
+        render();
+        ensureOpenTicketLoaded();
+      }
       toast(res.message || 'Settings saved.', /HTTPS/i.test(res.message || '') ? 6000 : 3000);
       return;
     }
@@ -4537,15 +4591,24 @@
     const prevNextPoll = state.snapshot && state.snapshot.nextPollAt;
     const nextProt = snap.secretStatus && snap.secretStatus.protection;
     const protChanged = Boolean(nextProt && prevProt && prevProt !== nextProt);
-    const prevSig = state.ticketDetail.sourceSig;
+    const prevSig = state.ticketDetail.sourceSig || (state.snapshot ? detailSourceSig(state.snapshot) : '');
     const nextSig = detailSourceSig(snap);
+    const prevWritesOn = Boolean(state.snapshot && state.snapshot.settings && state.snapshot.settings.allowTicketWrites);
+    const nextWritesOn = Boolean(snap.settings && snap.settings.allowTicketWrites);
+    const sigChanged = Boolean(prevSig && nextSig && prevSig !== nextSig);
     state.snapshot = snap;
-    if (prevSig && nextSig && prevSig !== nextSig) {
+    if (sigChanged) {
       state.ticketDetail.epoch += 1;
       state.ticketDetail.dataByKey = {};
       state.ticketDetail.loadingByKey = {};
       state.ticketDetail.errorByKey = {};
+      state.ticketWrite.epoch += 1;
       state.ticketWrite.metaByKey = {};
+      state.ticketWrite.loadingByKey = {};
+    } else if (prevWritesOn && !nextWritesOn) {
+      state.ticketWrite.epoch += 1;
+      state.ticketWrite.metaByKey = {};
+      state.ticketWrite.loadingByKey = {};
     }
     state.ticketDetail.sourceSig = nextSig;
     if (snap.nextPollAt !== prevNextPoll) {
@@ -4574,7 +4637,7 @@
     if (isWorkTab && !state.detailOpen) {
       updateCountdown();
       updateActivityBadge();
-    } else if (inWriteForm) {
+    } else if (inWriteForm && prevWritesOn === nextWritesOn && !sigChanged) {
       // Preserve focus, caret, selection, text composition, and open selects inside the comment/edit forms.
       updateCountdown();
       updateActivityBadge();
@@ -4596,16 +4659,7 @@
         }
       }
     }
-    // Reload open ticket detail ONLY when polling brings a newer updatedAt.
-    if (state.detailOpen && state.selectedTicketKey) {
-      const openKey = state.selectedTicketKey;
-      const openTicket = snap.tickets.find((t) => t.key === openKey);
-      const loaded = state.ticketDetail.dataByKey[openKey];
-      if (openTicket && loaded && typeof openTicket.updatedAt === 'number' && openTicket.updatedAt > (loaded.fetchedForUpdatedAt || 0) && !state.ticketDetail.loadingByKey[openKey]) {
-        const prov = openTicket.provider || trackerOfKey(openKey);
-        if (isDetailSourceId(prov)) void loadTicketDetail(openKey, prov, { force: true });
-      }
-    }
+    ensureOpenTicketLoaded();
     if (state.drawerKind === 'settings') {
       if (protChanged) {
         showSettingsDrawer();
