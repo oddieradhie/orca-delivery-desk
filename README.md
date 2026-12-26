@@ -1,11 +1,11 @@
-# Delivery Desk v0.2.3
+# Delivery Desk v0.2.4
 
 An Orca plugin that monitors activity from **Jira Cloud**, **Linear**, **GitHub**, **Kerjan (MCP)**, **GitLab** (GitLab.com and self-managed), and **Jenkins** (including multibranch jobs) in one Inbox. Every source is read **read-only**. The plugin correlates activity across sources, then prepares **manual** sending to an Orca Bot or Agent. Nothing is sent automatically.
 
 - Repository: https://github.com/oddieradhie/orca-delivery-desk
-- Version: **0.2.3** (`orca-plugin.json`, `CHANGELOG.md`)
+- Version: **0.2.4** (`orca-plugin.json`, `CHANGELOG.md`)
 - License: [MIT](./LICENSE)
-- Status: initial release. Not yet published to the Orca catalog.
+- Status: published to the Orca catalog at <https://orca.dev/plugins/oddieradhie/orca-delivery-desk>.
 
 ![Delivery Desk plugin cover showing the Demo mode inbox and correlated ticket detail](assets/screenshots/cover.png)
 
@@ -344,7 +344,7 @@ git diff --check                      # whitespace and line endings
 
 ## Repository Layout
 
-- `orca-plugin.json`: manifest v2 (`id: delivery-desk`, `version: 0.2.3`).
+- `orca-plugin.json`: manifest v2 (`id: delivery-desk`, `version: 0.2.4`).
 - `src/protocol.ts`: data contract, version, and request/event types.
 - `src/worker.ts`: worker entry, panel handlers, polling, and status bar.
 - `src/core/`: redaction and security, correlation, polling coordinator, separate storage, demo dataset, and the Orca bridge.

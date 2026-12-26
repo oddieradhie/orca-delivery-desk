@@ -630,7 +630,7 @@ async function resolveProjects(options: {
     const existing = knownByLower.get(entryRef.toLowerCase()) ?? entryRef
     failedRepos.push(existing)
     retainedRepos.push(existing)
-    if (errStatus === 404 && !/^\d+$/.test(entryRef)) {
+    if ((errStatus === 403 || errStatus === 404) && !/^\d+$/.test(entryRef)) {
       retainKnownMembers(entryRef)
     }
   }

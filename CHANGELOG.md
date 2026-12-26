@@ -3,6 +3,15 @@
 All notable changes to **Delivery Desk** are recorded in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.2.4] - 2026-12-26
+
+### Fixed
+- **GitLab implicit group retention on 403**: when an unprefixed group path (for example `parent/subgroup`) returns HTTP 403 on its project lookup after a restart, known member projects' events, unread state, and baselines are now retained just like on HTTP 404 (without issuing a group lookup on 403, excluding numeric IDs, and not matching sibling paths sharing only a name prefix such as `parent/subgroup-other`).
+
+### Changed
+- Updated `README.md` to state that Delivery Desk is published to the Orca catalog (<https://orca.dev/plugins/oddieradhie/orca-delivery-desk>).
+- Bumped version to **0.2.4** in `orca-plugin.json`, `package.json`, `src/protocol.ts`, `src/panel/index.html`, `src/panel/app.js`, and `README.md`.
+
 ## [0.2.3] - 2026-12-25
 
 ### Fixed

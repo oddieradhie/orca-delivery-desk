@@ -70,12 +70,12 @@ describe('worker integration', () => {
     await second.deactivate()
   })
 
-  test('enforces version v0.2.3, live/demo isolation, and statusBar updates', async () => {
+  test('enforces version v0.2.4, live/demo isolation, and statusBar updates', async () => {
     const worker = await mountTestWorker(workerModule, { secretProtection: 'os-keyring' })
 
     const liveSnap = await worker.request<AppSnapshot>('delivery.getState')
-    assert.equal(liveSnap.version, '0.2.3')
-    assert.equal(liveSnap.versionLabel, 'v0.2.3')
+    assert.equal(liveSnap.version, '0.2.4')
+    assert.equal(liveSnap.versionLabel, 'v0.2.4')
     assert.equal(liveSnap.mode, 'live')
     assert.equal(liveSnap.events.length, 0)
 
@@ -149,7 +149,7 @@ describe('worker integration', () => {
     assert.ok(toggleOut.includes('paused'))
 
     const statusOut = await worker.command<string>('delivery-desk.status')
-    assert.ok(statusOut.includes('v0.2.3'))
+    assert.ok(statusOut.includes('v0.2.4'))
 
     assert.deepEqual(worker.refusals, [])
     await worker.deactivate()
@@ -3958,22 +3958,31 @@ describe('worker integration', () => {
     }
   })
 
-  test('implicit GitLab group answering 404 for both project and group after restart retains member events and unread count until scope removal', async () => {
+  test('implicit GitLab group answering 404 or project 403 after restart retains member events and unread count until scope removal', async () => {
     const origFetch = globalThis.fetch
     let bad = 0
+    let projBad = 0
+    let groupCalls = 0
     let extra = false
+    let extra2 = false
     const T = new Date(Date.now() - 36e5).toISOString()
 
     globalThis.fetch = (async (url) => {
       const p = decodeURIComponent(new URL(String(url)).pathname.replace('/api/v4', ''))
       const J = (o: unknown, s = 200) => new Response(JSON.stringify(o), { status: s, headers: { 'content-type': 'application/json' } })
-      if (p === '/groups/it/grp/projects') return bad ? J({}, bad) : J([{ id: 7, path_with_namespace: 'it/grp/a', name: 'a' }])
-      if (/^\/projects\/it\/grp$/.test(p)) return J({}, 404)
+      if (p === '/groups/it/grp/projects') {
+        groupCalls += 1
+        return bad ? J({}, bad) : J([{ id: 7, path_with_namespace: 'it/grp/a', name: 'a' }])
+      }
+      if (/^\/projects\/it\/grp$/.test(p)) return J({}, projBad || 404)
+      if (p === '/groups/it/grp-other/projects') return J([{ id: 9, path_with_namespace: 'it/grp-other/svc', name: 'svc' }])
+      if (/^\/projects\/it\/grp-other$/.test(p)) return J({}, 404)
       if (p === '/projects/it/ok') return J({ id: 8, path_with_namespace: 'it/ok' })
       if (/merge_requests$/.test(p)) {
-        if (bad && /(\/7|grp\/a)\//.test(p)) return J({}, bad)
+        if ((bad || projBad) && /(\/7|grp\/a)\//.test(p)) return J({}, bad || projBad)
         const m = [{ iid: 1, title: 'ABC-1 x', state: 'opened', updated_at: T, author: { name: 'd' } }]
         if (extra) m.push({ iid: 2, title: 'ABC-2 y', state: 'opened', updated_at: new Date().toISOString(), author: { name: 'd' } })
+        if (extra2 && /(\/7|grp\/a)\//.test(p)) m.push({ iid: 3, title: 'ABC-3 z', state: 'opened', updated_at: new Date().toISOString(), author: { name: 'd' } })
         return J(m)
       }
       return J([])
@@ -3981,7 +3990,7 @@ describe('worker integration', () => {
 
     let h = await mountTestWorker(workerModule, {
       secretProtection: 'os-keyring',
-      settings: { demoMode: false, gitlabEnabled: true, gitlabUrl: 'https://g.example.invalid', gitlabProjects: 'it/grp, it/ok' },
+      settings: { demoMode: false, gitlabEnabled: true, gitlabUrl: 'https://g.example.invalid', gitlabProjects: 'it/grp, it/grp-other, it/ok' },
       secrets: { 'gitlab.token': 't' }
     })
     const restart = async () => {
@@ -3994,19 +4003,51 @@ describe('worker integration', () => {
       extra = true
       await h.request('delivery.pollProvider', { provider: 'gitlab' })
       const before = await h.request<AppSnapshot>('delivery.getState')
-      assert.equal(before.unreadCount, 2)
+      assert.equal(before.unreadCount, 3)
 
-      // Restart with implicit group it/grp returning 404 for both project and group.
+      // Restart with implicit group it/grp returning 404 for both project and group (it/grp-other kept).
       await restart()
       bad = 404
       await h.request('delivery.pollProvider', { provider: 'gitlab' })
       const during404 = await h.request<AppSnapshot>('delivery.getState')
-      assert.equal(during404.unreadCount, 2, 'implicit group 404 after restart must keep member unread count')
+      assert.equal(during404.unreadCount, 3, 'implicit group 404 after restart must keep member unread count')
       assert.equal(during404.events.some((e) => e.repo === 'it/grp/a' && e.unread), true)
       assert.match(during404.providers.gitlab.notice ?? '', /No GitLab project or group "it\/grp"/)
 
-      // Removing it/grp from scope drops its member events cleanly.
+      // Restart with project lookup for it/grp returning 403 and sibling it/grp-other removed from scope:
+      // - it/grp/a events, unread state and baseline MUST be kept
+      // - zero group lookups issued on project 403
+      // - sibling it/grp-other/svc sharing name prefix MUST NOT be retained
       bad = 0
+      await h.request('delivery.updateSettings', { gitlabProjects: 'it/grp, it/ok' })
+      await restart()
+      projBad = 403
+      groupCalls = 0
+      await h.request('delivery.pollProvider', { provider: 'gitlab' })
+      assert.equal(groupCalls, 0, 'project lookup 403 must not issue a group lookup')
+      const during403 = await h.request<AppSnapshot>('delivery.getState')
+      assert.equal(during403.events.some((e) => e.repo === 'it/grp/a' && e.unread), true, 'implicit group project 403 after restart must keep member events and unread state')
+      assert.equal(during403.events.some((e) => e.repo === 'it/grp-other/svc'), false, 'sibling path sharing prefix must not be retained')
+      assert.equal(during403.unreadCount, 2)
+      assert.match(during403.providers.gitlab.notice ?? '', /Access denied to GitLab project "it\/grp" \(HTTP 403\)/)
+
+      // Recovery with no new MR: 0 false notifications.
+      const notifBeforeRec = h.posts.filter((p) => p.event === 'delivery.notify').length
+      projBad = 0
+      await h.request('delivery.pollProvider', { provider: 'gitlab' })
+      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, notifBeforeRec, 'recovery must not trigger false notifications')
+      const afterRec = await h.request<AppSnapshot>('delivery.getState')
+      assert.equal(afterRec.unreadCount, 2)
+      assert.equal(afterRec.events.some((e) => e.repo === 'it/grp/a' && e.mrIid === 1 && e.unread), false)
+
+      // Genuinely new MR #3 on it/grp/a still notifies.
+      extra2 = true
+      await h.request('delivery.pollProvider', { provider: 'gitlab' })
+      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, notifBeforeRec + 1, 'new MR after recovery must notify')
+      const afterNew = await h.request<AppSnapshot>('delivery.getState')
+      assert.equal(afterNew.events.some((e) => e.repo === 'it/grp/a' && e.mrIid === 3 && e.unread), true)
+
+      // Removing it/grp from scope drops its member events cleanly.
       await h.request('delivery.updateSettings', { gitlabProjects: 'it/ok' })
       await h.request('delivery.pollProvider', { provider: 'gitlab' })
       const afterRemove = await h.request<AppSnapshot>('delivery.getState')
