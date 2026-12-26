@@ -252,7 +252,16 @@ export class PollingCoordinator {
             this.lastRawTickets[p] = [...result.tickets, ...keptTickets]
           } else {
             this.lastRawTickets[p] = result.tickets
-            this.lastRawEvents[p] = result.events
+            if (Array.isArray(result.retainedTicketKeys) && result.retainedTicketKeys.length > 0) {
+              const retained = new Set(result.retainedTicketKeys.map((k) => k.toUpperCase()))
+              const freshIds = new Set(result.events.map((e) => e.id))
+              const kept = this.lastRawEvents[p].filter(
+                (e) => e.ticketKey && retained.has(e.ticketKey.toUpperCase()) && !freshIds.has(e.id)
+              )
+              this.lastRawEvents[p] = [...result.events, ...kept]
+            } else {
+              this.lastRawEvents[p] = result.events
+            }
           }
 
           if (Array.isArray(result.completedScopes)) {
@@ -353,7 +362,7 @@ export class PollingCoordinator {
             scopeKey !== null
               ? baselineScopesBefore.has(scopeKey)
               : !unscopedRebaseline.has(p) && baselineBefore.has(p)
-          if (baselined && !ev.selfAuthored) {
+          if (baselined && !ev.selfAuthored && ev.kind !== 'ticket') {
             newlyDiscovered.push(ev)
           }
         }

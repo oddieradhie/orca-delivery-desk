@@ -3378,4 +3378,68 @@ window.orca.shell.openExternal = async function (url) {
       await page.close()
     }
   })
+
+  test('Sprint shows per-source progress when multiple sources report progress, and Back restores Board/Sprint/Backlog scroll positions', async () => {
+    const now = Date.now()
+    const snap = makeSnapshot()
+    const scenario = `
+      const manyCards = Array.from({ length: 24 }, (_, i) => ({
+        key: 'DEMO-' + (i + 1),
+        title: 'Scroll card ' + (i + 1),
+        state: 'To do',
+        statusBucket: 'todo',
+        provider: 'kerjan',
+        tone: 'gray',
+        sprintId: 'kerjan:1',
+        updatedAt: ${now},
+        assignedToMe: true
+      }));
+      window.__handlers['delivery.getWorkView'] = async function (input) {
+        return {
+          view: input.view,
+          source: input.source || 'all',
+          assignedToMe: Boolean(input.assignedToMe),
+          generatedAt: ${now},
+          sources: [
+            { provider: 'kerjan', status: 'ok', sprints: [], tickets: [], totalCount: 24, truncated: false, ...(input.view === 'sprint' ? { sprintProgress: { done: 1, total: 3 } } : {}) },
+            { provider: 'jira', status: 'ok', sprints: [], tickets: [], totalCount: 0, truncated: false, ...(input.view === 'sprint' ? { sprintProgress: { done: 2, total: 8, partial: true } } : {}) }
+          ],
+          sprints: [{ id: 'kerjan:1', name: 'Sprint 1', state: 'active' }],
+          selectedSprintId: 'kerjan:1',
+          tickets: manyCards,
+          totalCount: 24,
+          truncated: false
+        };
+      };
+    `
+    const page = await openPage(snap, scenario)
+    try {
+      await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: 412, height: 600, deviceScaleFactor: 1, mobile: false })
+      await click(page, '#tab-sprint')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-sprint-progress-multi="true"]\'))')
+      const mp = await page.evaluate<string>('document.querySelector(\'[data-sprint-progress-multi="true"]\').innerText')
+      assert.match(mp, /Kerjan: 1 \/ 3 done/)
+      assert.match(mp, /Jira: 2 \/ 8 done \(partial\)/)
+
+      // Scroll Sprint, open a ticket, click Back -> scrollTop restored.
+      await page.evaluate('document.querySelector(".work-scroll").scrollTop = 220;')
+      await click(page, '[data-action="choose-ticket"][data-key="DEMO-15"]')
+      await waitFor(page, 'Boolean(document.querySelector(".back"))')
+      await click(page, '.back')
+      await waitFor(page, 'Boolean(document.querySelector(".work-scroll"))')
+      assert.ok((await page.evaluate<number>('document.querySelector(".work-scroll").scrollTop')) > 100)
+
+      // Scroll Board column, open a ticket, click Back -> column scrollTop restored.
+      await click(page, '#tab-board')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-board-col="todo"] .board-col-body\'))')
+      await page.evaluate('document.querySelector(\'[data-board-col="todo"] .board-col-body\').scrollTop = 200;')
+      await click(page, '[data-action="choose-ticket"][data-key="DEMO-15"]')
+      await waitFor(page, 'Boolean(document.querySelector(".back"))')
+      await click(page, '.back')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-board-col="todo"] .board-col-body\'))')
+      assert.ok((await page.evaluate<number>('document.querySelector(\'[data-board-col="todo"] .board-col-body\').scrollTop')) > 100)
+    } finally {
+      await page.close()
+    }
+  })
 })

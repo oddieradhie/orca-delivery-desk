@@ -227,13 +227,21 @@ export function boundWorkViewResponse(
       }
     })
     const truncated = totalCount > tickets.length
+    const anySourceTruncated = sources.some((s) => s.truncated)
+    const truncationNotice = truncated
+      ? anySourceTruncated
+        ? `Showing ${tickets.length} tickets (open tickets first). Some sources reached their fetch limit; more may exist.`
+        : `Showing ${tickets.length} of ${totalCount} tickets (open tickets first).`
+      : anySourceTruncated
+        ? 'Some sources reached their fetch limit; more tickets may exist.'
+        : undefined
     return {
       ...base,
       sources,
       tickets,
       totalCount,
-      truncated,
-      ...(truncated ? { truncationNotice: `Showing ${tickets.length} of ${totalCount} tickets (open tickets first).` } : {})
+      truncated: truncated || anySourceTruncated,
+      ...(truncationNotice ? { truncationNotice } : {})
     }
   }
 
@@ -525,14 +533,12 @@ async function fetchKerjanWorkView(
 
   let myId: number | null = opts.kerjanAssigneeCache?.get(urlCheck.url, token) ?? null
   if (myId === null && toolMap.has('whoami')) {
-    try {
-      const me = unwrap(await sendRpc('tools/call', { name: 'whoami', arguments: {} })) as { id?: unknown }
-      if (typeof me?.id === 'number' && Number.isSafeInteger(me.id) && me.id > 0) {
-        myId = me.id
-        opts.kerjanAssigneeCache?.set(urlCheck.url, token, myId)
-      }
-    } catch (err) {
-      if (err instanceof ProviderHttpError && err.status === 401) throw err
+    const me = unwrap(await sendRpc('tools/call', { name: 'whoami', arguments: {} })) as { id?: unknown }
+    if (typeof me?.id === 'number' && Number.isSafeInteger(me.id) && me.id > 0) {
+      myId = me.id
+      opts.kerjanAssigneeCache?.set(urlCheck.url, token, myId)
+    } else {
+      throw new Error('Kerjan whoami returned no valid numeric id.')
     }
   }
 
@@ -673,11 +679,12 @@ async function fetchKerjanWorkView(
     }
   }
 
-  if (view === 'sprint' || (view === 'board' && sprintId)) {
+  const kerjanSprintId = sprintId?.startsWith('kerjan:') ? sprintId : undefined
+  if (view === 'sprint' || (view === 'board' && kerjanSprintId)) {
     const allTasks = await loadAllTasks()
     let chosen: WorkSprint | undefined
-    if (sprintId && sprints.some((s) => s.id === sprintId)) {
-      chosen = sprints.find((s) => s.id === sprintId)
+    if (kerjanSprintId && sprints.some((s) => s.id === kerjanSprintId)) {
+      chosen = sprints.find((s) => s.id === kerjanSprintId)
     } else if (view === 'sprint') {
       const forDefault = myId !== null ? allTasks.filter((t) => t.assignedToMe === true) : allTasks
       chosen = pickDefaultSprint(sprints, forDefault)
@@ -728,14 +735,14 @@ async function fetchKerjanWorkView(
   // Board view (all sprints)
   if (assignedToMe && myId !== null && 'assignee_id' in listProps) {
     const raw = unwrap(await sendRpc('tools/call', { name: 'list_tickets', arguments: { assignee_id: myId } }))
-    const tickets = dedupeWorkRows(normalizeRaw(raw)).filter((t) => t.assignedToMe !== false)
+    const tickets = dedupeWorkRows(normalizeRaw(raw)).filter((t) => t.assignedToMe === true)
     return {
       result: { provider: 'kerjan', status: 'ok', sprints, tickets, totalCount: tickets.length, truncated: false },
       allTickets: tickets
     }
   }
   const allTasks = await loadAllTasks()
-  const tickets = assignedToMe && myId !== null ? allTasks.filter((t) => t.assignedToMe !== false) : allTasks
+  const tickets = assignedToMe && myId !== null ? allTasks.filter((t) => t.assignedToMe === true) : allTasks
   if (assignedToMe && myId === null) noticeParts.push('Could not determine your Kerjan user ID; showing all board tickets.')
   return {
     result: {
@@ -786,24 +793,30 @@ async function fetchJiraWorkView(
     }
   }
 
+  const jiraSprintId = sprintId?.startsWith('jira:') ? sprintId : undefined
   const parts = [`project in (${projects.map((p) => `"${p}"`).join(', ')})`]
   if (view === 'backlog') {
     parts.push('sprint IS EMPTY', 'statusCategory != Done')
+    if (assignedToMe) parts.push('assignee = currentUser()')
   } else if (view === 'sprint') {
-    const rawSprint = sprintId?.startsWith('jira:') ? sprintId.slice(5) : ''
+    const rawSprint = jiraSprintId ? jiraSprintId.slice(5) : ''
     if (rawSprint && /^\d+$/.test(rawSprint)) parts.push(`sprint = ${rawSprint}`)
     else parts.push('sprint in openSprints()')
-  } else if (sprintId?.startsWith('jira:')) {
-    const rawSprint = sprintId.slice(5)
-    if (/^\d+$/.test(rawSprint)) parts.push(`sprint = ${rawSprint}`)
+    // Never filter sprint query by assignee so picker and full-sprint progress include all sprint issues.
+  } else {
+    if (jiraSprintId) {
+      const rawSprint = jiraSprintId.slice(5)
+      if (/^\d+$/.test(rawSprint)) parts.push(`sprint = ${rawSprint}`)
+    }
+    if (assignedToMe) parts.push('assignee = currentUser()')
   }
-  if (assignedToMe) parts.push('assignee = currentUser()')
   const jql = `${parts.join(' AND ')} ORDER BY updated DESC`
   const reqFields = ['summary', 'status', 'updated', 'assignee', 'creator', 'reporter', ...(sprintFieldId ? [sprintFieldId] : [])]
 
   const sprintsMap = new Map<string, WorkSprint>()
   const tickets: WorkTicketRow[] = []
   let nextPageToken: string | undefined
+  let hitPageCap = false
   const now = opts.now ?? Date.now()
   for (let page = 0; page < 4; page++) {
     const body: Record<string, unknown> = { jql, maxResults: 50, fields: reqFields }
@@ -861,21 +874,27 @@ async function fetchJiraWorkView(
         ...(creator ? { creator } : {}),
         ...(rowSprintId ? { sprintId: rowSprintId } : {}),
         updatedAt: parseTs(f.updated, now),
-        ...(assignedToMe ? { assignedToMe: true } : {})
+        ...(view !== 'sprint' && assignedToMe ? { assignedToMe: true } : {})
       })
     }
     if (parsed.isLast || !parsed.nextPageToken) break
+    if (page === 3) {
+      hitPageCap = true
+      break
+    }
     nextPageToken = parsed.nextPageToken
   }
 
   const sprints = Array.from(sprintsMap.values())
   let myIssueKeys: Set<string> | null = null
-  if (view === 'sprint' && !sprintId && !assignedToMe) {
+  if (view === 'sprint') {
+    const rawSprint = jiraSprintId ? jiraSprintId.slice(5) : ''
+    const sprintClause = rawSprint && /^\d+$/.test(rawSprint) ? `sprint = ${rawSprint}` : 'sprint in openSprints()'
     const myRes = await safeFetchText(`${urlCheck.url}/rest/api/3/search/jql`, {
       method: 'POST',
       headers,
       body: JSON.stringify({
-        jql: `project in (${projects.map((p) => `"${p}"`).join(', ')}) AND sprint in openSprints() AND assignee = currentUser()`,
+        jql: `project in (${projects.map((p) => `"${p}"`).join(', ')}) AND ${sprintClause} AND assignee = currentUser()`,
         maxResults: 100,
         fields: ['status', ...(sprintFieldId ? [sprintFieldId] : [])]
       }),
@@ -887,27 +906,33 @@ async function fetchJiraWorkView(
     const myParsed = JSON.parse(myRes.text) as { issues?: Array<{ key?: string }> }
     myIssueKeys = new Set((Array.isArray(myParsed.issues) ? myParsed.issues : []).map((i) => i.key ? jiraTicketKey(i.key) : '').filter(Boolean))
   }
-  const ticketsForDefault = myIssueKeys
+  const ticketsMarked = myIssueKeys
     ? tickets.map((t) => (myIssueKeys!.has(t.key) ? { ...t, assignedToMe: true } : t))
     : tickets
-  const chosenSprint = view === 'sprint' ? (sprintId && sprintsMap.has(sprintId) ? sprintsMap.get(sprintId) : pickDefaultSprint(sprints, ticketsForDefault)) : undefined
+  const chosenSprint = view === 'sprint' ? (jiraSprintId && sprintsMap.has(jiraSprintId) ? sprintsMap.get(jiraSprintId) : pickDefaultSprint(sprints, ticketsMarked)) : undefined
+  const fullSprintRows = chosenSprint ? ticketsMarked.filter((t) => t.sprintId === chosenSprint.id) : []
   const progress = chosenSprint
     ? {
-        done: tickets.filter((t) => t.sprintId === chosenSprint.id && t.statusBucket === 'done').length,
-        total: tickets.filter((t) => t.sprintId === chosenSprint.id).length
+        done: fullSprintRows.filter((t) => t.statusBucket === 'done').length,
+        total: fullSprintRows.length,
+        ...(hitPageCap ? { partial: true } : {})
       }
     : undefined
-  const visibleTickets = view === 'sprint' && chosenSprint ? ticketsForDefault.filter((t) => t.sprintId === chosenSprint.id) : ticketsForDefault
+  const visibleTickets = view === 'sprint' && chosenSprint
+    ? (assignedToMe ? fullSprintRows.filter((t) => t.assignedToMe === true) : fullSprintRows)
+    : ticketsMarked
+  const notice = hitPageCap ? 'Jira reached the 200-issue limit; more issues may exist.' : undefined
   return {
     result: {
       provider: 'jira',
       status: 'ok',
+      ...(notice ? { notice } : {}),
       sprints,
       ...(chosenSprint ? { selectedSprintId: chosenSprint.id } : {}),
       ...(progress ? { sprintProgress: progress } : {}),
       tickets: visibleTickets,
       totalCount: visibleTickets.length,
-      truncated: false
+      truncated: hitPageCap
     },
     allTickets: visibleTickets
   }
@@ -925,12 +950,17 @@ async function fetchLinearWorkView(
   const extraSecrets = [token]
   const now = opts.now ?? Date.now()
 
+  const linearSprintId = sprintId?.startsWith('linear:') ? sprintId : undefined
+  // Query both active cycles and recent cycles in one request so active cycles are never missed past first:25.
   const cyclesRes = await safeFetchText(LINEAR_ENDPOINT, {
     method: 'POST',
     headers,
     body: JSON.stringify({
       query: `query DeliveryCycles($teams: [String!]) {
-        cycles(first: 25, filter: { team: { key: { in: $teams } } }) {
+        activeCycles: cycles(first: 25, filter: { team: { key: { in: $teams } }, isActive: { eq: true } }) {
+          nodes { id name description startsAt endsAt completedAt isActive team { id key name } }
+        }
+        cycles(first: 25, orderBy: updatedAt, filter: { team: { key: { in: $teams } } }) {
           nodes { id name description startsAt endsAt completedAt isActive team { id key name } }
         }
       }`,
@@ -941,28 +971,38 @@ async function fetchLinearWorkView(
     extraSecrets,
     fetchImpl: opts.fetchImpl
   })
-  const cyclesJson = JSON.parse(cyclesRes.text) as { data?: { cycles?: { nodes?: Array<Record<string, unknown>> } } }
-  const sprints: WorkSprint[] = (cyclesJson.data?.cycles?.nodes ?? [])
-    .filter((c): c is Record<string, unknown> => Boolean(c && typeof c.id === 'string'))
-    .map((c) => ({
-      id: `linear:${String(c.id)}`,
+  const cyclesJson = JSON.parse(cyclesRes.text) as {
+    data?: {
+      activeCycles?: { nodes?: Array<Record<string, unknown>> }
+      cycles?: { nodes?: Array<Record<string, unknown>> }
+    }
+  }
+  const sprintsMap = new Map<string, WorkSprint>()
+  for (const c of [...(cyclesJson.data?.activeCycles?.nodes ?? []), ...(cyclesJson.data?.cycles?.nodes ?? [])]) {
+    if (!c || typeof c.id !== 'string') continue
+    const sid = `linear:${c.id}`
+    if (sprintsMap.has(sid)) continue
+    sprintsMap.set(sid, {
+      id: sid,
       name: String(c.name ?? 'Cycle'),
       state: c.isActive ? 'active' : c.completedAt ? 'closed' : 'future',
       ...(typeof c.startsAt === 'string' && c.startsAt ? { startDate: c.startsAt.slice(0, 10) } : {}),
       ...(typeof c.endsAt === 'string' && c.endsAt ? { endDate: c.endsAt.slice(0, 10) } : {}),
       ...(typeof c.description === 'string' && c.description ? { goal: truncateText(redactSecrets(c.description, extraSecrets), 240) } : {}),
       ...(c.team && typeof c.team === 'object' && typeof (c.team as { key?: string }).key === 'string' ? { team: (c.team as { key: string }).key } : {})
-    }))
+    })
+  }
+  const sprints: WorkSprint[] = Array.from(sprintsMap.values())
 
   const filter: Record<string, unknown> = { team: { key: { in: teams } } }
-  if (assignedToMe) filter.assignee = { isMe: { eq: true } }
+  if (view !== 'sprint' && assignedToMe) filter.assignee = { isMe: { eq: true } }
   let chosenSprintId: string | undefined
   if (view === 'backlog') {
     filter.or = [{ state: { type: { eq: 'backlog' } } }, { cycle: { null: true } }]
     filter.state = { type: { nin: ['completed', 'canceled'] } }
   } else if (view === 'sprint') {
-    if (sprintId && sprints.some((s) => s.id === sprintId)) {
-      chosenSprintId = sprintId
+    if (linearSprintId && sprints.some((s) => s.id === linearSprintId)) {
+      chosenSprintId = linearSprintId
     } else {
       // Pick the default active cycle from the user's own issues first.
       const myRes = await safeFetchText(LINEAR_ENDPOINT, {
@@ -1005,64 +1045,94 @@ async function fetchLinearWorkView(
       chosenSprintId = pickDefaultSprint(sprints, myRows)?.id
     }
     if (chosenSprintId) filter.cycle = { id: { eq: chosenSprintId.slice('linear:'.length) } }
-  } else if (sprintId?.startsWith('linear:')) {
-    filter.cycle = { id: { eq: sprintId.slice('linear:'.length) } }
+  } else if (linearSprintId) {
+    filter.cycle = { id: { eq: linearSprintId.slice('linear:'.length) } }
   }
 
-  const res = await safeFetchText(LINEAR_ENDPOINT, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      query: `query DeliveryWorkIssues($filter: IssueFilter, $first: Int!) {
-        issues(first: $first, orderBy: updatedAt, filter: $filter) {
-          nodes { id identifier title url updatedAt state { name type } assignee { name } creator { name } cycle { id } }
-        }
-      }`,
-      variables: { filter, first: 100 }
-    }),
-    expectedOrigin: 'https://api.linear.app',
-    timeoutMs: 12_000,
-    extraSecrets,
-    fetchImpl: opts.fetchImpl
-  })
-  const parsed = JSON.parse(res.text) as { data?: { issues?: { nodes?: Array<Record<string, unknown>> } } }
-  const tickets: WorkTicketRow[] = (parsed.data?.issues?.nodes ?? []).map((n) => {
-    const st = (n.state ?? {}) as { name?: string; type?: string }
-    const stateName = String(st.name ?? 'Open')
-    const bucket = mapTicketBucket({ provider: 'linear', state: stateName, statusCategory: st.type })
-    const assignee = sanitizePersonName((n.assignee as { name?: string } | undefined)?.name, extraSecrets)
-    const creator = sanitizePersonName((n.creator as { name?: string } | undefined)?.name, extraSecrets)
-    const cyc = (n.cycle as { id?: string } | null | undefined)?.id
-    return {
-      key: linearTicketKey(String(n.identifier ?? n.id ?? '')),
-      title: truncateText(redactSecrets(String(n.title ?? n.identifier ?? ''), extraSecrets), 180),
-      state: stateName,
-      statusBucket: bucket,
-      provider: 'linear',
-      tone: bucketTone(bucket),
-      url: validateExternalLink(typeof n.url === 'string' ? n.url : undefined),
-      ...(assignee ? { assignee } : {}),
-      ...(creator ? { creator } : {}),
-      ...(cyc ? { sprintId: `linear:${cyc}` } : {}),
-      updatedAt: parseTs(n.updatedAt, now),
-      ...(assignedToMe ? { assignedToMe: true } : {})
+  let after: string | undefined
+  let hitCap = false
+  let viewerId: string | null = null
+  const allRows: WorkTicketRow[] = []
+  for (let page = 0; page < 2; page++) {
+    const res = await safeFetchText(LINEAR_ENDPOINT, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        query: `query DeliveryWorkIssues($filter: IssueFilter, $first: Int!, $after: String) {
+          viewer { id }
+          issues(first: $first, after: $after, orderBy: updatedAt, filter: $filter) {
+            pageInfo { hasNextPage endCursor }
+            nodes { id identifier title url updatedAt state { name type } assignee { id name } creator { name } cycle { id } }
+          }
+        }`,
+        variables: { filter, first: 100, ...(after ? { after } : {}) }
+      }),
+      expectedOrigin: 'https://api.linear.app',
+      timeoutMs: 12_000,
+      extraSecrets,
+      fetchImpl: opts.fetchImpl
+    })
+    const parsed = JSON.parse(res.text) as {
+      data?: {
+        viewer?: { id?: string } | null
+        issues?: { pageInfo?: { hasNextPage?: boolean; endCursor?: string | null }; nodes?: Array<Record<string, unknown>> }
+      }
     }
-  })
+    if (!viewerId && typeof parsed.data?.viewer?.id === 'string') viewerId = parsed.data.viewer.id
+    for (const n of parsed.data?.issues?.nodes ?? []) {
+      const st = (n.state ?? {}) as { name?: string; type?: string }
+      const stateName = String(st.name ?? 'Open')
+      const bucket = mapTicketBucket({ provider: 'linear', state: stateName, statusCategory: st.type })
+      const aObj = n.assignee as { id?: string; name?: string } | undefined
+      const assignee = sanitizePersonName(aObj?.name, extraSecrets)
+      const creator = sanitizePersonName((n.creator as { name?: string } | undefined)?.name, extraSecrets)
+      const cyc = (n.cycle as { id?: string } | null | undefined)?.id
+      const isMine = viewerId && aObj?.id ? aObj.id === viewerId : (view !== 'sprint' && assignedToMe ? true : undefined)
+      allRows.push({
+        key: linearTicketKey(String(n.identifier ?? n.id ?? '')),
+        title: truncateText(redactSecrets(String(n.title ?? n.identifier ?? ''), extraSecrets), 180),
+        state: stateName,
+        statusBucket: bucket,
+        provider: 'linear',
+        tone: bucketTone(bucket),
+        url: validateExternalLink(typeof n.url === 'string' ? n.url : undefined),
+        ...(assignee ? { assignee } : {}),
+        ...(creator ? { creator } : {}),
+        ...(cyc ? { sprintId: `linear:${cyc}` } : {}),
+        updatedAt: parseTs(n.updatedAt, now),
+        ...(isMine !== undefined ? { assignedToMe: isMine } : {})
+      })
+    }
+    const pi = parsed.data?.issues?.pageInfo
+    if (!pi?.hasNextPage || !pi.endCursor) break
+    if (page === 1) {
+      hitCap = true
+      break
+    }
+    after = pi.endCursor
+  }
 
   const progress = chosenSprintId
-    ? { done: tickets.filter((t) => t.statusBucket === 'done').length, total: tickets.length }
+    ? {
+        done: allRows.filter((t) => t.statusBucket === 'done').length,
+        total: allRows.length,
+        ...(hitCap ? { partial: true } : {})
+      }
     : undefined
+  const tickets = view === 'sprint' && assignedToMe ? allRows.filter((t) => t.assignedToMe === true) : allRows
+  const notice = hitCap ? 'Linear reached the fetched issue limit; more issues may exist.' : undefined
 
   return {
     result: {
       provider: 'linear',
       status: 'ok',
+      ...(notice ? { notice } : {}),
       sprints,
       ...(chosenSprintId ? { selectedSprintId: chosenSprintId } : {}),
       ...(progress ? { sprintProgress: progress } : {}),
       tickets,
       totalCount: tickets.length,
-      truncated: false
+      truncated: hitCap
     },
     allTickets: tickets
   }
@@ -1079,9 +1149,14 @@ async function fetchGitHubBoardView(
     Authorization: `Bearer ${token}`
   }
   const extraSecrets = [token]
-  const repos = parseGitHubRepos(opts.settings.githubRepos).slice(0, 10)
+  const allConfiguredRepos = parseGitHubRepos(opts.settings.githubRepos)
+  const repos = allConfiguredRepos.slice(0, 10)
+  const notices: string[] = []
+  let truncated = allConfiguredRepos.length > 10
+  if (allConfiguredRepos.length > 10) {
+    notices.push(`GitHub checked the first 10 of ${allConfiguredRepos.length} configured repositories.`)
+  }
   let login: string | null = null
-  let notice: string | undefined
   if (assignedToMe) {
     try {
       const uRes = await safeFetchText(`${GITHUB_API}/user`, {
@@ -1096,17 +1171,23 @@ async function fetchGitHubBoardView(
     } catch (err) {
       if (err instanceof ProviderHttpError && err.status === 401) throw err
       if (isRateLimitedError(err)) throw err
-      notice = 'Could not determine your GitHub username; showing repository issues not limited to you.'
+      notices.push('Could not determine your GitHub username; showing repository issues not limited to you.')
     }
   }
   const tickets: WorkTicketRow[] = []
   const now = opts.now ?? Date.now()
+  let hitIssueCap = false
   for (const repo of repos) {
     const q = login ? `&assignee=${encodeURIComponent(login)}` : ''
     const url = `${GITHUB_API}/repos/${repo.split('/').map(encodeURIComponent).join('/')}/issues?state=all&sort=updated&direction=desc&per_page=50${q}`
     const res = await safeFetchText(url, { headers, expectedOrigin: GITHUB_API, timeoutMs: 12_000, extraSecrets, fetchImpl: opts.fetchImpl })
     const items = JSON.parse(res.text) as Array<Record<string, unknown>>
     if (!Array.isArray(items)) continue
+    const linkHeader = res.headers.get('link') ?? ''
+    if (items.length >= 50 || /rel="next"/i.test(linkHeader)) {
+      hitIssueCap = true
+      truncated = true
+    }
     for (const item of items) {
       if (!item || typeof item.number !== 'number' || item.pull_request) continue
       const closed = item.state === 'closed'
@@ -1131,15 +1212,18 @@ async function fetchGitHubBoardView(
       })
     }
   }
+  if (hitIssueCap) {
+    notices.push('GitHub reached the 50-issue page limit for one or more repositories; more issues may exist.')
+  }
   return {
     result: {
       provider: 'github',
       status: 'ok',
-      ...(notice ? { notice } : {}),
+      ...(notices.length ? { notice: notices.join(' ') } : {}),
       sprints: [],
       tickets,
       totalCount: tickets.length,
-      truncated: false
+      truncated
     },
     allTickets: tickets
   }
@@ -1214,18 +1298,11 @@ export async function fetchLiveWorkView(opts: LiveWorkViewOptions): Promise<Work
   const sprints = sources.flatMap((s) => s.sprints)
   const allTickets = sources.flatMap((s) => s.tickets)
   const selectedSprintId = sources.find((s) => s.selectedSprintId)?.selectedSprintId
+  // Never add up sprintProgress across different sprints from different sources.
+  const progressSources = sources.filter((s) => Boolean(s.sprintProgress))
   const sprintProgress =
-    view === 'sprint' || (view === 'board' && opts.request.sprintId)
-      ? sources.reduce(
-          (acc, s) => {
-            if (s.sprintProgress) {
-              acc.done += s.sprintProgress.done
-              acc.total += s.sprintProgress.total
-            }
-            return acc
-          },
-          { done: 0, total: 0 }
-        )
+    (view === 'sprint' || (view === 'board' && opts.request.sprintId)) && progressSources.length === 1
+      ? progressSources[0].sprintProgress
       : undefined
 
   return boundWorkViewResponse(

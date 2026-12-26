@@ -814,6 +814,7 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
 
     let detail: RawRecord = item
     let envelope: RawRecord = item
+    let detailsFetched = false
     if (getTicketKeyArg && !unchangedDone) {
       try {
         // L2: get_ticket accepts exactly one ticket key argument (never add extra arguments).
@@ -822,12 +823,13 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
           const dp = detailPayload as RawRecord
           envelope = dp
           detail = dp.ticket && typeof dp.ticket === 'object' ? (dp.ticket as RawRecord) : dp
+          detailsFetched = true
         }
       } catch {
-        // Keep list summary when detail call fails for one ticket
+        // Keep previous events when detail call fails for one ticket.
       }
     }
-    return { item, baseKey, detail, envelope, prev }
+    return { item, baseKey, detail, envelope, prev, detailsFetched }
   })
 
   const resolveMemberById = (rec: RawRecord, idKeys: readonly string[]): string | undefined => {
@@ -845,9 +847,10 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
     return undefined
   }
 
+  const retainedTicketKeys: string[] = []
   for (const entry of fetched) {
     if (!entry) continue
-    const { item, baseKey, detail, envelope, prev } = entry
+    const { item, baseKey, detail, envelope, prev, detailsFetched } = entry
 
     const title = truncateText(
       redactSecrets(
@@ -1052,6 +1055,11 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
       }
     }
 
+    if (!detailsFetched) {
+      retainedTicketKeys.push(baseKey)
+      continue
+    }
+
     if (comments.length === 0 && history.length === 0) {
       const desc = truncateText(redactSecrets(pickString(detail, ['description', 'summary']) || title, extraSecrets), 800)
       events.push({
@@ -1072,10 +1080,14 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
     }
   }
 
+  const completedScopes = ['kerjan:v030:real-shapes']
+  if (assigneeId !== null) completedScopes.push(`kerjan:assignee:${assigneeId}`)
+
   return {
     tickets,
     events,
     notice: notices.length > 0 ? notices.join(' ') : null,
-    ...(assigneeId !== null ? { completedScopes: [`kerjan:assignee:${assigneeId}`] } : {})
+    completedScopes,
+    ...(retainedTicketKeys.length > 0 ? { retainedTicketKeys } : {})
   }
 }

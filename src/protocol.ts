@@ -245,6 +245,7 @@ export interface ProviderFetchResult {
   activeRepos?: string[]
   failedFeatures?: Array<{ repo: string; kinds: ActivityEvent['kind'][] }>
   completedScopes?: string[]
+  retainedTicketKeys?: string[]
   baselineComplete?: boolean
   notice?: string | null
 }
@@ -468,7 +469,7 @@ export interface WorkSourceResult {
   notice?: string
   sprints: WorkSprint[]
   selectedSprintId?: string
-  sprintProgress?: { done: number; total: number }
+  sprintProgress?: { done: number; total: number; partial?: boolean }
   tickets: WorkTicketRow[]
   totalCount: number
   truncated: boolean
@@ -490,7 +491,7 @@ export interface WorkViewResponse {
   sources: WorkSourceResult[]
   sprints: WorkSprint[]
   selectedSprintId?: string
-  sprintProgress?: { done: number; total: number }
+  sprintProgress?: { done: number; total: number; partial?: boolean }
   tickets: WorkTicketRow[]
   totalCount: number
   truncated: boolean

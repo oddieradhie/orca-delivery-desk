@@ -188,6 +188,11 @@
     tab: 'inbox',
     inboxStatusFilter: 'all',
     scrollByTab: {},
+    workScroll: {
+      board: { left: 0, cols: {} },
+      sprint: 0,
+      backlog: 0
+    },
     workViews: {
       board: { source: 'all', sprintId: '', assignedToMe: true, loading: false, error: '', data: null, activeCol: 'todo' },
       sprint: { source: 'all', sprintId: '', assignedToMe: true, loading: false, error: '', data: null },
@@ -727,19 +732,30 @@
         ).join('') +
         '</div>';
       slot.innerHTML = noteLine + controls + banners + (tickets.length === 0 && !anyOk ? '<div class="empty">No configured sources returned board data.</div>' : switcher + colsHtml);
+      restoreWorkViewScroll('board');
       return;
     }
 
     if (view === 'sprint') {
       const spObj = sprints.find((s) => s.id === curSprint);
-      const prog = (data && data.sprintProgress) || { done: 0, total: 0 };
-      const pct = prog.total > 0 ? Math.round((prog.done / prog.total) * 100) : 0;
+      const progSources = (data && Array.isArray(data.sources) ? data.sources : []).filter((s) => s.sprintProgress);
+      const singleProg = data && data.sprintProgress ? data.sprintProgress : (progSources.length === 1 ? progSources[0].sprintProgress : null);
+      const fmtProg = (p) => p.done + ' / ' + p.total + ' done' + (p.partial ? ' (partial)' : '');
+      const pct = singleProg && singleProg.total > 0 ? Math.round((singleProg.done / singleProg.total) * 100) : 0;
+      const multiProgHtml = progSources.length > 1
+        ? '<div class="line" style="flex-wrap:wrap;gap:10px;margin-top:4px" data-sprint-progress-multi="true">' +
+          progSources.map((s) => '<span class="tiny"><b>' + esc(PROVIDER_NAMES[s.provider] || s.provider) + ':</b> ' + esc(fmtProg(s.sprintProgress)) + '</span>').join('') +
+          '</div>'
+        : '';
       const card = spObj
         ? '<div class="sprint-card" data-sprint-summary="true">' +
-          '<div class="spread"><b>' + esc(formatSprintOptionLabel(spObj)) + '</b><span class="tiny" data-sprint-progress="true">' + prog.done + ' / ' + prog.total + ' done</span></div>' +
+          '<div class="spread"><b>' + esc(formatSprintOptionLabel(spObj)) + '</b>' +
+          (singleProg ? '<span class="tiny" data-sprint-progress="true">' + esc(fmtProg(singleProg)) + '</span>' : '') +
+          '</div>' +
+          multiProgHtml +
           ((spObj.startDate || spObj.endDate) ? '<div class="tiny" style="margin-top:2px">' + esc([spObj.startDate, spObj.endDate].filter(Boolean).join(' – ')) + '</div>' : '') +
           (spObj.goal ? '<div class="s" style="margin-top:4px">' + esc(spObj.goal) + '</div>' : '') +
-          '<div class="progress-track" aria-hidden="true"><div class="progress-fill" style="width:' + pct + '%"></div></div>' +
+          (singleProg ? '<div class="progress-track" aria-hidden="true"><div class="progress-fill" style="width:' + pct + '%"></div></div>' : '') +
           '</div>'
         : '';
       const groups = [
@@ -754,7 +770,7 @@
         : (anyOk ? '<div class="empty">No tickets in this sprint match the filter.</div>' : '<div class="empty">No configured sprint sources returned data.</div>');
       slot.innerHTML = noteLine + controls + banners + card + '<div class="work-scroll">' + body + '</div>';
       const sc = slot.querySelector('.work-scroll');
-      if (sc) sc.scrollTop = prevScroll;
+      if (sc) sc.scrollTop = state.workScroll.sprint || prevScroll;
       return;
     }
 
@@ -763,8 +779,44 @@
       ? '<div style="display:flex;flex-direction:column;gap:6px">' + tickets.map(renderWorkCard).join('') + '</div>'
       : (anyOk ? '<div class="empty">Backlog is empty.</div>' : '<div class="empty">No configured backlog sources returned data.</div>');
     slot.innerHTML = noteLine + controls + banners + '<div class="work-scroll">' + body + '</div>';
-    const sc = slot.querySelector('.work-scroll');
-    if (sc) sc.scrollTop = prevScroll;
+    const blSc = slot.querySelector('.work-scroll');
+    if (blSc) blSc.scrollTop = state.workScroll.backlog || prevScroll;
+  }
+
+  function saveWorkViewScroll() {
+    const slot = $('workViewSlot');
+    if (!slot) return;
+    if (state.tab === 'board') {
+      const boardCols = slot.querySelector('.board-cols');
+      const cols = {};
+      for (const col of slot.querySelectorAll('[data-board-col]')) {
+        const cid = col.getAttribute('data-board-col');
+        const body = col.querySelector('.board-col-body');
+        if (cid && body) cols[cid] = body.scrollTop;
+      }
+      state.workScroll.board = { left: boardCols ? boardCols.scrollLeft : 0, cols };
+    } else if (state.tab === 'sprint' || state.tab === 'backlog') {
+      const sc = slot.querySelector('.work-scroll');
+      if (sc) state.workScroll[state.tab] = sc.scrollTop;
+    }
+  }
+
+  function restoreWorkViewScroll(view) {
+    const slot = $('workViewSlot');
+    if (!slot) return;
+    if (view === 'board') {
+      const saved = state.workScroll.board || { left: 0, cols: {} };
+      const boardCols = slot.querySelector('.board-cols');
+      if (boardCols && saved.left) boardCols.scrollLeft = saved.left;
+      for (const col of slot.querySelectorAll('[data-board-col]')) {
+        const cid = col.getAttribute('data-board-col');
+        const body = col.querySelector('.board-col-body');
+        if (cid && body && saved.cols && saved.cols[cid]) body.scrollTop = saved.cols[cid];
+      }
+    } else if (view === 'sprint' || view === 'backlog') {
+      const sc = slot.querySelector('.work-scroll');
+      if (sc && state.workScroll[view]) sc.scrollTop = state.workScroll[view];
+    }
   }
 
   function renderItems() {
@@ -1320,11 +1372,15 @@
       '<span class="line"><span class="hide">' + (snap.paused ? 'Polling paused' : 'Next check') + '</span><span id="nextTick"></span></span>' +
       '</footer>';
 
-    renderItems();
-    const listEl = $('items');
-    if (listEl) {
-      const saved = state.scrollByTab[state.tab];
-      listEl.scrollTop = typeof saved === 'number' ? saved : oldScroll;
+    if (state.tab === 'board' || state.tab === 'sprint' || state.tab === 'backlog') {
+      renderWorkView();
+    } else {
+      renderItems();
+      const listEl = $('items');
+      if (listEl) {
+        const saved = state.scrollByTab[state.tab];
+        listEl.scrollTop = typeof saved === 'number' ? saved : oldScroll;
+      }
     }
     updateCountdown();
   }
@@ -2734,6 +2790,7 @@
     if (action === 'tab') {
       const curList = $('items');
       if (curList) state.scrollByTab[state.tab] = curList.scrollTop;
+      saveWorkViewScroll();
       const nextTab = normalizeTab(el.getAttribute('data-tab'));
       state.tab = nextTab;
       state.detailOpen = false;
@@ -2878,6 +2935,7 @@
       if (!confirmLeaveDirtyTicket(key)) return;
       const curList = $('items');
       if (curList) state.scrollByTab[state.tab] = curList.scrollTop;
+      saveWorkViewScroll();
       state.selectedTicketKey = key;
       const ev = state.snapshot && state.snapshot.events.find((e) => e.ticketKey === key);
       if (ev) state.selectedEventId = ev.id;

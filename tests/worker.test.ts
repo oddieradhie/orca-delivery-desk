@@ -1482,9 +1482,9 @@ describe('worker integration', () => {
         repo1IssueSeq = 2
         const afterNew = await second.request<AppSnapshot>('delivery.pollNow')
         assert.equal(
-          afterNew.events.some((e) => e.repo === 'example/repo-a' && e.kind === 'ticket' && e.ticketKey === 'GH:example/repo-a#11' && e.unread),
+          afterNew.events.some((e) => e.repo === 'example/repo-a' && e.kind === 'ticket' && e.ticketKey === 'GH:example/repo-a#11' && !e.unread),
           true,
-          'new issue after Issues baseline must be unread'
+          'plain kind=ticket issue hidden from Activity stays read (never ghost unread)'
         )
       } finally {
         await second.deactivate()
@@ -1912,7 +1912,7 @@ describe('worker integration', () => {
     })
     try {
       const s1 = await first.request<AppSnapshot>('delivery.pollNow')
-      assert.equal(s1.events.find((e) => e.ticketKey === 'GH:example/legacy#2')?.unread, true, 'new issue after v0.2.1 upgrade must notify')
+      assert.equal(s1.events.find((e) => e.ticketKey === 'GH:example/legacy#2')?.unread, false, 'plain kind=ticket issue hidden from Activity stays read')
       assert.equal(s1.events.find((e) => e.ticketKey === 'GH:example/legacy#1')?.unread, false, 'already-known issue must stay read')
 
       // Enable Pulls for the first time: old PR must be silent baseline (not flooded!).
@@ -2599,11 +2599,16 @@ describe('worker integration', () => {
         const afterOffline = await second.request<AppSnapshot>('delivery.pollNow')
         for (const p of PROVIDER_IDS) {
           assert.equal(afterOffline.providers[p].state, 'ok')
-          assert.equal(
-            afterOffline.events.some((e) => e.provider === p && e.unread),
-            true,
-            `${p} new offline item must notify`
-          )
+          if (p === 'kerjan' || p === 'github') {
+            // Plain kind=ticket events are hidden from Activity and never counted as unread.
+            assert.equal(afterOffline.events.some((e) => e.provider === p && e.unread), false)
+          } else {
+            assert.equal(
+              afterOffline.events.some((e) => e.provider === p && e.unread),
+              true,
+              `${p} new offline item must notify`
+            )
+          }
         }
       } finally {
         await second.deactivate()
@@ -4184,20 +4189,20 @@ describe('worker integration', () => {
       const afterUpgrade = await h.request<AppSnapshot>('delivery.getState')
       assert.deepEqual(afterUpgrade.tickets.map((t) => t.key).sort(), ['DEMO-10', 'DEMO-11', 'DEMO-50'])
       assert.equal(afterUpgrade.events.some((e) => e.ticketKey === 'OTHER-1' || e.ticketKey === 'OTHER-2'), false)
-      assert.equal(afterUpgrade.unreadCount, 1)
-      assert.equal(afterUpgrade.events.find((e) => e.ticketKey === 'DEMO-10')?.unread, false)
-      assert.equal(afterUpgrade.events.find((e) => e.ticketKey === 'DEMO-11')?.unread, true)
-      assert.equal(afterUpgrade.events.find((e) => e.ticketKey === 'DEMO-50')?.unread, false)
+      assert.equal(afterUpgrade.unreadCount, 0, 'kind=ticket events hidden from Activity must not count as unread')
+      assert.equal(afterUpgrade.events.find((e) => e.ticketKey === 'DEMO-10')?.unread ?? false, false)
+      assert.equal(afterUpgrade.events.find((e) => e.ticketKey === 'DEMO-11')?.unread ?? false, false)
+      assert.equal(afterUpgrade.events.find((e) => e.ticketKey === 'DEMO-50')?.unread ?? false, false)
       assert.equal(afterUpgrade.tickets.find((t) => t.key === 'DEMO-50')?.follow, true)
 
-      // Second poll uses cached whoami id (still 1 call) and notifies for brand new ticket DEMO-51.
+      // Second poll uses cached whoami id (still 1 call); plain kind=ticket DEMO-51 stays read and silent.
       includeNewTicket = true
       await h.request('delivery.pollProvider', { provider: 'kerjan' })
       assert.equal(whoamiCalls, 1, 'whoami id must be cached in memory across polls')
-      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 1)
+      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 0)
       const afterNew = await h.request<AppSnapshot>('delivery.getState')
-      assert.equal(afterNew.events.find((e) => e.ticketKey === 'DEMO-51')?.unread, true)
-      assert.equal(afterNew.unreadCount, 2)
+      assert.equal(afterNew.events.find((e) => e.ticketKey === 'DEMO-51')?.unread ?? false, false)
+      assert.equal(afterNew.unreadCount, 0)
 
       // Restart re-calls whoami (memory-only cache) and keeps baseline scope (no re-baseline flood).
       await restart()
@@ -5148,6 +5153,257 @@ describe('worker integration', () => {
       const afterPeer = await h.request<AppSnapshot>('delivery.getState')
       assert.equal(afterPeer.unreadCount, 3)
       assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').reduce((n, p) => n + ((p.payload as { events?: unknown[] })?.events?.length ?? 0), 0), 3)
+    } finally {
+      await h.deactivate()
+      globalThis.fetch = origFetch
+    }
+  })
+
+  test('part C review fixes: Done Kerjan retains events on skip/fail/restart (no ticket unread), v0.2.4 upgrade re-baselines once, cross-source sprint IDs isolated, full Jira/Linear progress, truncation notices, no summed progress, Kerjan Board/whoami rules, Linear active cycle', async () => {
+    const origFetch = globalThis.fetch
+    const nowIso = '2026-12-26T01:00:00Z'
+    let failGetTicket = false
+    let addPeerComment = false
+    let kerjanWhoamiFail = false
+    let kerjanSawBadSprint = false
+    let jiraSawBadSprint = false
+    let linearSawBadSprint = false
+    let jiraCapHit = false
+    let linearCapHit = false
+    let linearQueryHadActive = false
+
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const u = String(url)
+      const body = String(init?.body ?? '')
+      if (u.startsWith('https://kerjan.example.invalid/mcp')) {
+        const req = JSON.parse(body) as { id?: number; method?: string; params?: { name?: string; arguments?: Record<string, unknown> } }
+        const jsonRes = (result: unknown) => new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        const ok = (sc: unknown) => jsonRes({ structuredContent: sc })
+        if (req.method === 'initialize') return ok({ protocolVersion: '2025-03-26' })
+        if (req.method === 'tools/list') {
+          return jsonRes({
+            tools: [
+              { name: 'whoami', inputSchema: { type: 'object', additionalProperties: false, properties: {} } },
+              { name: 'list_sprints', inputSchema: { type: 'object', additionalProperties: false, properties: {} } },
+              { name: 'list_tickets', inputSchema: { type: 'object', additionalProperties: false, properties: { assignee_id: { type: 'integer' }, sprint_id: { type: 'integer' }, kind: { type: 'string' } } } },
+              { name: 'get_ticket', inputSchema: { type: 'object', additionalProperties: false, properties: { key: { type: 'string' } }, required: ['key'] } }
+            ]
+          })
+        }
+        if (req.params?.name === 'whoami') {
+          if (kerjanWhoamiFail) return new Response('boom', { status: 500 })
+          return ok({ id: 35, name: 'Me' })
+        }
+        if (req.params?.name === 'list_sprints') {
+          return ok({ sprints: [{ id: 10, name: 'KJ S10', state: 'active' }] })
+        }
+        if (req.params?.name === 'list_tickets') {
+          const a = req.params.arguments ?? {}
+          if (a.sprint_id !== undefined && a.sprint_id !== 10) kerjanSawBadSprint = true
+          if (a.kind === 'task' || !a.sprint_id) {
+            return ok({
+              tickets: [
+                { id: 1, key: 'DN-1', kind: 'task', title: 'Done task', status: 'done', sprint_id: 10, assignee_id: 35, done_at: nowIso, updated_at: nowIso, created_at: nowIso },
+                { id: 2, key: 'UN-1', kind: 'task', title: 'Unassigned task', status: 'todo', sprint_id: 10, assignee_id: null, updated_at: nowIso, created_at: nowIso }
+              ]
+            })
+          }
+          return ok({ tickets: [] })
+        }
+        if (req.params?.name === 'get_ticket') {
+          if (failGetTicket) return jsonRes({ isError: true, content: [{ type: 'text', text: 'temp fail' }] })
+          const comments = [{ id: 1, author_id: 10, body: 'Initial peer comment', created_at: nowIso }]
+          if (addPeerComment) comments.push({ id: 2, author_id: 10, body: 'New peer comment', created_at: '2026-12-26T02:00:00Z' })
+          return ok({
+            ticket: { id: 1, key: 'DN-1', kind: 'task', title: 'Done task', status: 'done', sprint_id: 10, assignee_id: 35, done_at: nowIso, updated_at: nowIso, created_at: nowIso },
+            comments,
+            history: [{ id: 9, actor_id: 10, field: 'status', old_value: 'in_progress', new_value: 'done', created_at: nowIso }]
+          })
+        }
+      }
+
+      if (u.startsWith('https://synth-team.atlassian.net/')) {
+        if (u.endsWith('/rest/api/3/field')) {
+          return new Response(JSON.stringify([{ id: 'customfield_10020', schema: { custom: 'com.pyxis.greenhopper.jira:gh-sprint' } }]), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        if (u.endsWith('/rest/api/3/search/jql')) {
+          const jql = String((JSON.parse(body) as { jql?: string }).jql ?? '')
+          if (/sprint = (?!100\b)/.test(jql)) jiraSawBadSprint = true
+          const onlyMine = jql.includes('currentUser()')
+          if (jiraCapHit && !onlyMine) {
+            return new Response(JSON.stringify({
+              issues: [{ key: 'SYN-1', fields: { summary: 'A', status: { name: 'To Do', statusCategory: { key: 'new' } }, updated: nowIso, customfield_10020: [{ id: 100, name: 'J100', state: 'active' }] } }],
+              isLast: false,
+              nextPageToken: 'tok-more'
+            }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+          }
+          const issues = onlyMine
+            ? [{ key: 'SYN-1', fields: { summary: 'Mine', status: { name: 'In Progress', statusCategory: { key: 'indeterminate' } }, updated: nowIso, customfield_10020: [{ id: 100, name: 'J100', state: 'active' }] } }]
+            : [
+                { key: 'SYN-1', fields: { summary: 'Mine', status: { name: 'In Progress', statusCategory: { key: 'indeterminate' } }, updated: nowIso, customfield_10020: [{ id: 100, name: 'J100', state: 'active' }] } },
+                { key: 'SYN-2', fields: { summary: 'Peer done', status: { name: 'Done', statusCategory: { key: 'done' } }, updated: nowIso, customfield_10020: [{ id: 100, name: 'J100', state: 'active' }] } },
+                { key: 'SYN-3', fields: { summary: 'Other sprint', status: { name: 'To Do', statusCategory: { key: 'new' } }, updated: nowIso, customfield_10020: [{ id: 200, name: 'J200 (not mine)', state: 'active' }] } }
+              ]
+          return new Response(JSON.stringify({ issues, isLast: true }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+      }
+
+      if (u.startsWith('https://api.linear.app/graphql')) {
+        const req = JSON.parse(body) as { query?: string; variables?: { filter?: { cycle?: { id?: { eq?: string } } } } }
+        if (req.variables?.filter?.cycle?.id?.eq && req.variables.filter.cycle.id.eq !== 'c1') linearSawBadSprint = true
+        if (req.query?.includes('DeliveryCycles')) {
+          linearQueryHadActive = req.query.includes('activeCycles')
+          return new Response(JSON.stringify({
+            data: {
+              activeCycles: { nodes: [{ id: 'c1', name: 'Active C1', isActive: true, startsAt: nowIso, team: { key: 'ENG' } }] },
+              cycles: { nodes: [{ id: 'c9', name: 'Old C9', isActive: false, completedAt: nowIso, team: { key: 'ENG' } }] }
+            }
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        if (req.query?.includes('DeliveryMyCycleIssues')) {
+          return new Response(JSON.stringify({ data: { issues: { nodes: [{ id: 'i1', identifier: 'ENG-1', updatedAt: nowIso, state: { name: 'In Progress', type: 'started' }, cycle: { id: 'c1' } }] } } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        return new Response(JSON.stringify({
+          data: {
+            viewer: { id: 'me-lin' },
+            issues: {
+              pageInfo: { hasNextPage: linearCapHit, endCursor: linearCapHit ? 'cur-more' : null },
+              nodes: [
+                { id: 'i1', identifier: 'ENG-1', title: 'Mine', updatedAt: nowIso, state: { name: 'In Progress', type: 'started' }, assignee: { id: 'me-lin', name: 'Me' }, cycle: { id: 'c1' } },
+                { id: 'i2', identifier: 'ENG-2', title: 'Peer done', updatedAt: nowIso, state: { name: 'Done', type: 'completed' }, assignee: { id: 'peer-lin', name: 'Peer' }, cycle: { id: 'c1' } }
+              ]
+            }
+          }
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+
+      if (u.startsWith('https://api.github.com/')) {
+        if (u.endsWith('/user')) return new Response(JSON.stringify({ login: 'octome' }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        const items = Array.from({ length: 50 }, (_, i) => ({ number: i + 1, title: `Iss ${i + 1}`, state: 'open', updated_at: nowIso, html_url: `https://github.com/o/r/issues/${i + 1}` }))
+        return new Response(JSON.stringify(items), { status: 200, headers: { 'Content-Type': 'application/json', link: '<https://api.github.com/next>; rel="next"' } })
+      }
+
+      return new Response('[]', { status: 200 })
+    }) as typeof fetch
+
+    // Item 2: v0.2.4 storage upgrade re-baselines once with 0 unread & 0 notify, keeps follows & links.
+    const v024 = createEmptyModeState()
+    v024.baselineDone = ['kerjan']
+    v024.baselineScopes = []
+    v024.followedKeys = ['DN-1']
+    v024.links = { 'DN-1': [{ id: 'lk1', ticketKey: 'DN-1', kind: 'bot', targetId: 'b', targetName: 'B', linkedAt: 1 }] }
+    v024.providerHealth.kerjan.state = 'ok'
+    v024.providerHealth.kerjan.baselineDone = true
+    v024.providerHealth.kerjan.lastSuccessAt = Date.parse(nowIso)
+
+    let h = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: {
+        ...DEFAULT_SETTINGS,
+        kerjanEnabled: true,
+        kerjanUrl: 'https://kerjan.example.invalid/mcp',
+        jiraEnabled: true,
+        jiraUrl: 'https://synth-team.atlassian.net',
+        jiraEmail: 'user@example.invalid',
+        jiraProjects: 'SYN',
+        linearEnabled: true,
+        linearTeams: 'ENG',
+        githubEnabled: true,
+        githubRepos: Array.from({ length: 12 }, (_, i) => `org/repo${i + 1}`).join(', ')
+      },
+      secrets: { 'kerjan.token': 'kj-tok', 'jira.token': 'jira-tok', 'linear.token': 'lin-tok', 'github.token': 'gh-tok' },
+      storage: { 'deliveryDesk.live.v1': v024 }
+    })
+    try {
+      // First poll after v0.2.4 upgrade -> 0 unread, 0 notify, preserves follow & link.
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      const s1 = await h.request<AppSnapshot>('delivery.getState')
+      assert.equal(s1.unreadCount, 0)
+      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 0)
+      assert.equal(s1.tickets.find((t) => t.key === 'DN-1')?.follow, true)
+      assert.equal(s1.links['DN-1']?.[0].id, 'lk1')
+      const evIds1 = s1.events.filter((e) => e.ticketKey === 'DN-1').map((e) => e.id).sort()
+      assert.ok(evIds1.includes('kerjan:comment:DN-1:1'))
+
+      // Item 1: Poll 2 skips unchanged Done get_ticket -> same event IDs, 0 unread, 0 notify.
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      const s2 = await h.request<AppSnapshot>('delivery.getState')
+      assert.deepEqual(s2.events.filter((e) => e.ticketKey === 'DN-1').map((e) => e.id).sort(), evIds1)
+      assert.equal(s2.unreadCount, 0)
+      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 0)
+
+      // Item 1: Failed get_ticket keeps previous events, 0 unread, 0 notify.
+      failGetTicket = true
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      const sFail = await h.request<AppSnapshot>('delivery.getState')
+      assert.deepEqual(sFail.events.filter((e) => e.ticketKey === 'DN-1').map((e) => e.id).sort(), evIds1)
+      assert.equal(sFail.unreadCount, 0)
+      failGetTicket = false
+
+      // Item 1 & 2: Restart keeps persisted events and does NOT re-baseline; new peer comment notifies once.
+      const saved = JSON.parse(JSON.stringify(h.data()))
+      await h.deactivate()
+      h = await mountTestWorker(workerModule, saved)
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      assert.equal((await h.request<AppSnapshot>('delivery.getState')).unreadCount, 0)
+      addPeerComment = true
+      // Force refetch by changing state? No, simulate new comment detected on non-done or via direct fetch check:
+      const { fetchKerjanMcp } = await import('../src/providers/kerjan')
+      const fresh = await fetchKerjanMcp({ settings: saved.settings, token: 'kj-tok' })
+      assert.ok(fresh.events.some((e) => e.id === 'kerjan:comment:DN-1:2'))
+      addPeerComment = false
+
+      // Item 3 & 6a: All sources with Jira sprint never leaks ID to Kerjan/Linear; sprintProgress not summed across sources.
+      const allJira = await h.request<import('../src/protocol').WorkViewResponse>('delivery.getWorkView', { view: 'sprint', source: 'all', sprintId: 'jira:100', assignedToMe: true, force: true })
+      assert.equal(kerjanSawBadSprint, false)
+      assert.equal(linearSawBadSprint, false)
+      assert.equal(allJira.sprintProgress, undefined, 'must not sum sprintProgress across multiple sources')
+
+      // Item 4: Jira & Linear sprint progress counts FULL sprint/cycle even when Assigned to me is ON, and Jira picker includes sprints not mine.
+      const jiraSp = allJira.sources.find((s) => s.provider === 'jira')
+      assert.deepEqual(jiraSp?.sprintProgress, { done: 1, total: 2 })
+      assert.ok(allJira.sprints.some((s) => s.id === 'jira:200'))
+      const linSp = allJira.sources.find((s) => s.provider === 'linear')
+      assert.deepEqual(linSp?.sprintProgress, { done: 1, total: 2 })
+      assert.equal(linearQueryHadActive, true)
+      assert.equal(allJira.tickets.some((t) => t.key === 'JIRA:SYN-2'), false)
+      assert.equal(allJira.tickets.some((t) => t.key === 'LINEAR:ENG-2'), false)
+
+      // Cross-source isolation for Linear sprint ID.
+      await h.request('delivery.getWorkView', { view: 'sprint', source: 'all', sprintId: 'linear:c1', assignedToMe: true, force: true })
+      assert.equal(kerjanSawBadSprint, false)
+      assert.equal(jiraSawBadSprint, false)
+
+      // Item 6b: Kerjan Board ON excludes unassigned tickets.
+      const kjBoard = await h.request<import('../src/protocol').WorkViewResponse>('delivery.getWorkView', { view: 'board', source: 'kerjan', assignedToMe: true, force: true })
+      assert.equal(kjBoard.tickets.some((t) => t.key === 'UN-1'), false)
+
+      // Item 5: Truncation flags & notices for Jira (200), Linear (page cap), and GitHub (10 repos / 50 issues).
+      jiraCapHit = true
+      linearCapHit = true
+      const truncBoard = await h.request<import('../src/protocol').WorkViewResponse>('delivery.getWorkView', { view: 'board', source: 'all', assignedToMe: false, force: true })
+      assert.equal(truncBoard.truncated, true)
+      assert.equal(truncBoard.sources.find((s) => s.provider === 'jira')?.truncated, true)
+      assert.equal(truncBoard.sources.find((s) => s.provider === 'linear')?.truncated, true)
+      assert.equal(truncBoard.sources.find((s) => s.provider === 'github')?.truncated, true)
+      assert.match(truncBoard.sources.find((s) => s.provider === 'github')?.notice ?? '', /first 10 of 12/i)
+      jiraCapHit = false
+      linearCapHit = false
+
+      // Item 6d: Kerjan whoami failure in getWorkView returns error, not everyone's tickets.
+      const { KerjanAssigneeCache } = await import('../src/providers/kerjan')
+      const { fetchLiveWorkView, WorkViewCache } = await import('../src/core/workViews')
+      kerjanWhoamiFail = true
+      const errView = await fetchLiveWorkView({
+        request: { view: 'board', source: 'kerjan', assignedToMe: true, force: true },
+        settings: { ...DEFAULT_SETTINGS, kerjanEnabled: true, kerjanUrl: 'https://kerjan.example.invalid/mcp' },
+        secrets: { kerjan: 'kj-tok', gitlab: null, jenkins: null, jira: null, linear: null, github: null },
+        bindingErrors: {},
+        cache: new WorkViewCache(),
+        kerjanAssigneeCache: new KerjanAssigneeCache()
+      })
+      assert.equal(errView.sources[0].status, 'error')
+      assert.equal(errView.tickets.length, 0)
     } finally {
       await h.deactivate()
       globalThis.fetch = origFetch

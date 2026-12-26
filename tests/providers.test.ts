@@ -1672,7 +1672,7 @@ describe('providers (synthetic fixtures)', () => {
 
     const r1 = await fetchKerjanMcp({ settings: baseSettings, token: 'kj-tok-a', assigneeCache: cache, fetchImpl: cachedFetch })
     assert.equal(r1.notice, null)
-    assert.deepEqual(r1.completedScopes, ['kerjan:assignee:42'])
+    assert.deepEqual(r1.completedScopes, ['kerjan:v030:real-shapes', 'kerjan:assignee:42'])
     assert.equal(whoamiCalls, 1)
     assert.ok(!JSON.stringify(r1).includes('alice-private'))
     assert.ok(!JSON.stringify(r1).includes('Synthetic Alice'))
@@ -1698,7 +1698,7 @@ describe('providers (synthetic fixtures)', () => {
       fetchImpl: cachedFetch
     })
     assert.equal(whoamiCalls, 3)
-    assert.deepEqual(r3.completedScopes, ['kerjan:assignee:77'])
+    assert.deepEqual(r3.completedScopes, ['kerjan:v030:real-shapes', 'kerjan:assignee:77'])
     assert.deepEqual(seenListArgs, [{ assignee_id: 42 }, { assignee_id: 42 }, { assignee_id: 42 }, { assignee_id: 77 }])
 
     // 2. Partial advertisement (only whoami OR only assignee_id) -> never calls whoami, unfiltered with notice.
@@ -1730,7 +1730,7 @@ describe('providers (synthetic fixtures)', () => {
       assert.equal(calledWhoami, false)
       assert.deepEqual(partialArgs, [{}])
       assert.equal(res.tickets.length, 1)
-      assert.equal(res.completedScopes, undefined)
+      assert.deepEqual(res.completedScopes, ['kerjan:v030:real-shapes'])
       assert.match(res.notice ?? '', /not limited to you/i)
     }
 
