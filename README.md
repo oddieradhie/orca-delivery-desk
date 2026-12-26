@@ -273,7 +273,7 @@ All sources are optional and off by default. Enable only the ones you need. The 
 - **Follow**: a button on a ticket to follow its changes. Activity from followed tickets is marked under the `Following` filter.
 - **Related chat**: chat or workspace links already connected to a ticket. A link is created only after Orca confirms the send, and it is shown with proof of the message ID. The **Select target** button here opens the send flow for the same ticket.
 
-The panel adapts to widths from 320 to 820 px (and wider) and supports light and dark themes. On wide panels the detail pane starts closed so the list uses the full width; click a ticket or event (or jump from a notification) to open it, and close it with the **Close details** (`×`) button or `Escape` (not while typing in a field or when a menu or dialog is open). Narrow panels keep the **Back** button instead of **Close details**. The open or closed state persists across polls and tab changes within the same panel session.
+The panel adapts to widths from 320 to 820 px (and wider) and supports light and dark themes. On wide panels the detail pane starts closed so the list uses the full width; click a ticket or event (or jump from a notification) to open it, and close it with the **Close details** (`×`) button or `Escape` (not while typing in a field or when a menu or dialog is open). Narrow panels keep the **Back** button instead of **Close details**. Polls never reopen or close the pane, and choosing any tab (including the active tab, by click or arrow keys) closes the detail pane to show that tab's list or board.
 
 ## Send to Orca (Manual)
 

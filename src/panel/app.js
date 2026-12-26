@@ -424,6 +424,27 @@
     return null;
   }
 
+  function switchTab(nextId, opts) {
+    const nextTab = normalizeTab(nextId);
+    if (state.detailOpen && !confirmLeaveDirtyTicket(null)) return false;
+    const curList = $('items');
+    if (curList) state.scrollByTab[state.tab] = curList.scrollTop;
+    if (!state.detailOpen) saveWorkViewScroll();
+    state.tab = nextTab;
+    state.detailOpen = false;
+    state.selectedEventId = null;
+    state.selectedTicketKey = null;
+    render();
+    if (nextTab === 'board' || nextTab === 'sprint' || nextTab === 'backlog') {
+      void loadWorkView(nextTab, false);
+    }
+    if (opts && opts.focusTab) {
+      const focused = $('tab-' + state.tab);
+      if (focused) focused.focus({ preventScroll: true });
+    }
+    return true;
+  }
+
   function closeDetailPane() {
     const prevEventId = state.selectedEventId;
     const prevTicketKey = state.selectedTicketKey;
@@ -2828,15 +2849,7 @@
     if (action === 'go-back' || action === 'close-detail') { closeDetailPane(); return; }
 
     if (action === 'tab') {
-      const curList = $('items');
-      if (curList) state.scrollByTab[state.tab] = curList.scrollTop;
-      saveWorkViewScroll();
-      const nextTab = normalizeTab(el.getAttribute('data-tab'));
-      state.tab = nextTab;
-      render();
-      if (nextTab === 'board' || nextTab === 'sprint' || nextTab === 'backlog') {
-        void loadWorkView(nextTab, false);
-      }
+      switchTab(el.getAttribute('data-tab'));
       return;
     }
 
@@ -4039,16 +4052,7 @@
         const nextTab = tabs[nextIdx];
         const nextId = nextTab && nextTab.getAttribute('data-tab');
         if (nextId) {
-          const curList = $('items');
-          if (curList) state.scrollByTab[state.tab] = curList.scrollTop;
-          saveWorkViewScroll();
-          state.tab = normalizeTab(nextId);
-          render();
-          if (state.tab === 'board' || state.tab === 'sprint' || state.tab === 'backlog') {
-            void loadWorkView(state.tab, false);
-          }
-          const focused = $('tab-' + state.tab);
-          if (focused) focused.focus({ preventScroll: true });
+          switchTab(nextId, { focusTab: true });
         }
       }
     });

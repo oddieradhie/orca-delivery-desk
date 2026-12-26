@@ -3278,6 +3278,7 @@ window.orca.shell.openExternal = async function (url) {
     })
     const scenario = `
       let firstEdit = true;
+      window.confirm = () => true;
       window.__handlers['delivery.getTicketWriteMeta'] = async () => ({
         ok: true,
         binding: 'b1',
@@ -3331,6 +3332,7 @@ window.orca.shell.openExternal = async function (url) {
       await page.evaluate(`const ta = document.querySelector('[data-write-field="comment"]'); ta.value = "Keep this draft"; ta.dispatchEvent(new Event("input", { bubbles: true }));`)
       await click(page, '#tab-activity')
       await click(page, '#tab-inbox')
+      await click(page, '[data-action="choose-ticket"][data-key="DEMO-1"]')
       await waitFor(page, 'Boolean(document.querySelector(\'[data-write-field="comment"]\'))')
       assert.equal(await page.evaluate<string>('document.querySelector(\'[data-write-field="comment"]\').value'), 'Keep this draft')
 
@@ -3756,6 +3758,107 @@ window.orca.shell.openExternal = async function (url) {
       await page.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', text: '\r', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 })
       await page.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 })
       await waitFor(page, '!document.querySelector(\'[data-action="cancel-status-done"]\')')
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('switching tabs (click, active tab click, arrow keys) closes detail pane across all 5 tabs at 1000 and 340 px, keeps drafts, and honors unsaved-changes confirm', async () => {
+    const snap = makeSnapshot({
+      settings: { ...makeSnapshot().settings, allowTicketWrites: true },
+      tickets: [
+        { key: 'DEMO-1', title: 'Ticket One', state: 'in_progress', provider: 'kerjan', statusBucket: 'in_progress', tone: 'blue', repo: '', follow: false, assignee: 'Alex', correlation: { status: 'cocok', reason: 'r' }, updatedAt: Date.now() }
+      ]
+    })
+    const scenario = `
+      window.__confirmAnswer = true;
+      window.__confirmCalls = 0;
+      window.confirm = function () { window.__confirmCalls += 1; return window.__confirmAnswer; };
+      window.__handlers['delivery.getWorkView'] = async function (input) {
+        return {
+          ok: true,
+          view: input.view,
+          mode: 'live',
+          fetchedAt: Date.now(),
+          columns: [
+            { id: 'todo', label: 'To do', tickets: [] },
+            { id: 'in_progress', label: 'In progress', tickets: [{ key: 'DEMO-1', title: 'Ticket One', state: 'in_progress', statusBucket: 'in_progress', provider: 'kerjan', tone: 'blue', updatedAt: Date.now() }] }
+          ],
+          tickets: [{ key: 'DEMO-1', title: 'Ticket One', state: 'in_progress', statusBucket: 'in_progress', provider: 'kerjan', tone: 'blue', updatedAt: Date.now() }],
+          sprints: [],
+          notices: [],
+          truncated: false
+        };
+      };
+      window.__handlers['delivery.getTicketWriteMeta'] = async function (input) {
+        return {
+          ok: true,
+          provider: 'kerjan',
+          key: input.ticketKey,
+          mode: 'live',
+          statusOptions: [],
+          canChangeStatus: false,
+          canComment: true,
+          canEdit: false,
+          ticket: { key: input.ticketKey, provider: 'kerjan', title: 'Ticket One', description: '', descriptionEditable: false, state: 'in_progress', estimate: null, estimateSupported: false, assigneeId: null, assigneeSupported: false, unassignAllowed: false, updatedAt: Date.now() },
+          assignees: [],
+          binding: { provider: 'kerjan', ticketKey: input.ticketKey, baseUrl: 'https://kerjan.example.invalid/mcp', tokenHash: 'h1' }
+        };
+      };
+    `
+    const page = await openPage(snap, scenario)
+    try {
+      const tabs = ['inbox', 'board', 'sprint', 'backlog', 'activity'] as const
+      for (const width of [1000, 340]) {
+        await page.cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false })
+        await click(page, '#tab-inbox')
+        await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-ticket"][data-key="DEMO-1"]\'))')
+
+        // Click every tab while detail is open -> closes detail and clears selection.
+        for (const t of tabs) {
+          await click(page, '#tab-inbox')
+          await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-ticket"][data-key="DEMO-1"]\'))')
+          await click(page, '[data-action="choose-ticket"][data-key="DEMO-1"]')
+          await waitFor(page, 'getComputedStyle(document.querySelector(".detail")).display === "flex"')
+          await click(page, `#tab-${t}`)
+          await waitFor(page, `document.querySelector("#tab-${t}").getAttribute("aria-selected") === "true" && getComputedStyle(document.querySelector(".detail")).display === "none"`, 3000)
+          assert.equal(await page.evaluate<string>('getComputedStyle(document.querySelector(".detail")).display'), 'none', `width=${width} click tab=${t} must close detail`)
+        }
+
+        // ArrowRight from Inbox with detail open closes detail and moves to Board.
+        await click(page, '#tab-inbox')
+        await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-ticket"][data-key="DEMO-1"]\'))')
+        await click(page, '[data-action="choose-ticket"][data-key="DEMO-1"]')
+        await waitFor(page, 'getComputedStyle(document.querySelector(".detail")).display === "flex"')
+        await page.evaluate('document.getElementById("tab-inbox").focus();')
+        await page.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39, nativeVirtualKeyCode: 39 })
+        await page.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39, nativeVirtualKeyCode: 39 })
+        await waitFor(page, 'document.querySelector("#tab-board").getAttribute("aria-selected") === "true" && getComputedStyle(document.querySelector(".detail")).display === "none"')
+        assert.equal(await page.evaluate<string>('getComputedStyle(document.querySelector(".detail")).display'), 'none', `width=${width} ArrowRight must close detail`)
+      }
+
+      // Unsaved draft: confirm=false keeps ticket open; confirm=true closes and preserves draft on reopen.
+      await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1000, height: 800, deviceScaleFactor: 1, mobile: false })
+      await click(page, '#tab-inbox')
+      await click(page, '[data-action="choose-ticket"][data-key="DEMO-1"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-write-field="comment"][data-key="DEMO-1"]\'))')
+      await page.evaluate(`
+        const ta = document.querySelector('[data-write-field="comment"][data-key="DEMO-1"]');
+        ta.value = 'Keep me on tab switch';
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+        window.__confirmAnswer = false;
+      `)
+      await click(page, '#tab-board')
+      assert.equal(await page.evaluate<number>('window.__confirmCalls'), 1)
+      assert.equal(await page.evaluate<string>('getComputedStyle(document.querySelector(".detail")).display'), 'flex')
+      await page.evaluate('window.__confirmAnswer = true;')
+      await click(page, '#tab-board')
+      assert.equal(await page.evaluate<number>('window.__confirmCalls'), 2)
+      assert.equal(await page.evaluate<string>('getComputedStyle(document.querySelector(".detail")).display'), 'none')
+      await click(page, '#tab-inbox')
+      await click(page, '[data-action="choose-ticket"][data-key="DEMO-1"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-write-field="comment"][data-key="DEMO-1"]\'))')
+      assert.equal(await page.evaluate<string>('document.querySelector(\'[data-write-field="comment"][data-key="DEMO-1"]\').value'), 'Keep me on tab switch')
     } finally {
       await page.close()
     }
