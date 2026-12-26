@@ -224,22 +224,25 @@ function collectIssue(
   })
 
   const createdAt = issue.createdAt ? pickTimestamp(issue.createdAt, updatedAt) : null
+  const isOldTicket = createdAt !== null && createdAt < now - LOOKBACK_DAYS * 24 * 60 * 60 * 1000
   const ticketSelfAuthored = Boolean(viewerId && issue.creator?.id && issue.creator.id === viewerId)
-  events.push({
-    id: `linear:ticket:${identifier}`,
-    provider: 'linear',
-    ticketKey,
-    kind: 'ticket',
-    title: 'New ticket',
-    author: creatorName || assignee,
-    subtitle: `${identifier} · ${teamKey}`,
-    body: title,
-    url: issueUrl,
-    stateLabel: statusName,
-    stateTone: tone,
-    timestamp: createdAt ?? updatedAt,
-    ...(ticketSelfAuthored ? { selfAuthored: true } : {})
-  })
+  if (!isOldTicket) {
+    events.push({
+      id: `linear:ticket:${identifier}`,
+      provider: 'linear',
+      ticketKey,
+      kind: 'ticket',
+      title: 'New ticket',
+      author: creatorName || assignee,
+      subtitle: `${identifier} · ${teamKey}`,
+      body: title,
+      url: issueUrl,
+      stateLabel: statusName,
+      stateTone: tone,
+      timestamp: createdAt ?? updatedAt,
+      ...(ticketSelfAuthored ? { selfAuthored: true } : {})
+    })
+  }
   if (createdAt === null || updatedAt !== createdAt) {
     events.push({
       id: `linear:status:${identifier}:${updatedAt}`,

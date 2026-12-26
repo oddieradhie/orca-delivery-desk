@@ -950,12 +950,13 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
     // Always emit a stable per-ticket event (never status-dependent) so new tickets reaching me notify once
     // even when get_ticket fails or history includes a "created" row.
     const descForTicket = truncateText(redactSecrets(pickString(detail, ['description', 'summary']) || title, extraSecrets), 800)
+    const isOldTicket = createdAtTs !== null && createdAtTs < Date.now() - 7 * 24 * 60 * 60 * 1000
     events.push({
       id: `kerjan:ticket:${baseKey}`,
       provider: 'kerjan',
       ticketKey: baseKey,
       kind: 'ticket',
-      title: createdByMe || hasCreatedHistory || createdAtTs !== null ? 'New ticket' : 'Assigned to you',
+      title: !isOldTicket && (createdByMe || hasCreatedHistory || createdAtTs !== null) ? 'New ticket' : 'Assigned to you',
       author: creator || 'Kerjan',
       subtitle: `${baseKey} · ${truncateText(title, 60)}`,
       body: descForTicket,

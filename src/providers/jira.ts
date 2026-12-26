@@ -303,23 +303,26 @@ function collectIssue(
   })
 
   const createdAt = fields.created ? pickTimestamp(fields.created, updatedAt) : null
+  const isOldTicket = createdAt !== null && createdAt < now - LOOKBACK_DAYS * 24 * 60 * 60 * 1000
   const creatorAccountId = fields.creator?.accountId ?? fields.reporter?.accountId
   const ticketSelfAuthored = Boolean(myAccountId && creatorAccountId && creatorAccountId === myAccountId)
-  events.push({
-    id: `jira:ticket:${key}`,
-    provider: 'jira',
-    ticketKey,
-    kind: 'ticket',
-    title: 'New ticket',
-    author: creatorName || assignee,
-    subtitle: `${key} · ${projectKey}`,
-    body: title,
-    url: issueUrl,
-    stateLabel: statusName,
-    stateTone: tone,
-    timestamp: createdAt ?? updatedAt,
-    ...(ticketSelfAuthored ? { selfAuthored: true } : {})
-  })
+  if (!isOldTicket) {
+    events.push({
+      id: `jira:ticket:${key}`,
+      provider: 'jira',
+      ticketKey,
+      kind: 'ticket',
+      title: 'New ticket',
+      author: creatorName || assignee,
+      subtitle: `${key} · ${projectKey}`,
+      body: title,
+      url: issueUrl,
+      stateLabel: statusName,
+      stateTone: tone,
+      timestamp: createdAt ?? updatedAt,
+      ...(ticketSelfAuthored ? { selfAuthored: true } : {})
+    })
+  }
   if (createdAt === null || updatedAt !== createdAt) {
     events.push({
       id: `jira:status:${key}:${updatedAt}`,

@@ -2223,4 +2223,122 @@ describe('providers (synthetic fixtures)', () => {
     assert.match(jkRes.events[0].body, /Triggered by:/)
     assert.ok(!/Perubahan:|Pemicu:/.test(jkRes.events[0].body))
   })
+
+  test('old tickets returning on new comment do not emit "New ticket" for Jira/Linear and use "Assigned to you" for Kerjan', async () => {
+    const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString()
+    const createdOld = ago(30)
+    const updatedNow = ago(0)
+
+    const jiraRes = await fetchJira({
+      settings: {
+        ...DEFAULT_SETTINGS,
+        jiraEnabled: true,
+        jiraUrl: 'https://synth-team.atlassian.net',
+        jiraEmail: 'user@example.invalid',
+        jiraProjects: 'SYN'
+      },
+      token: 'jr-old',
+      fetchImpl: async (url) => {
+        if (String(url).includes('/myself')) return makeResponse(JSON.stringify({ accountId: 'me' }))
+        return makeResponse(JSON.stringify({
+          isLast: true,
+          issues: [{
+            id: '1',
+            key: 'SYN-OLD',
+            fields: {
+              summary: 'Old Jira ticket',
+              created: createdOld,
+              updated: updatedNow,
+              status: { name: 'In Progress', statusCategory: { key: 'indeterminate' } },
+              project: { key: 'SYN' },
+              creator: { accountId: 'other', displayName: 'Sari' },
+              assignee: { accountId: 'me', displayName: 'Me' },
+              comment: {
+                comments: [{
+                  id: 'c1',
+                  created: updatedNow,
+                  updated: updatedNow,
+                  author: { accountId: 'other', displayName: 'Sari' },
+                  body: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Checking in' }] }] }
+                }]
+              }
+            }
+          }]
+        }))
+      }
+    })
+    assert.equal(jiraRes.events.some((e) => e.id === 'jira:ticket:SYN-OLD'), false)
+    assert.equal(jiraRes.events.some((e) => e.title === 'New ticket'), false)
+    assert.equal(jiraRes.events.some((e) => e.id === 'jira:comment:SYN-OLD:c1'), true)
+
+    const linearRes = await fetchLinear({
+      settings: { ...DEFAULT_SETTINGS, linearEnabled: true, linearTeams: 'ENG' },
+      token: 'ln-old',
+      fetchImpl: async () => makeResponse(JSON.stringify({
+        data: {
+          viewer: { id: 'me' },
+          issues: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: [{
+              id: 'l-old',
+              identifier: 'ENG-OLD',
+              title: 'Old Linear ticket',
+              url: 'https://linear.app/x/issue/ENG-OLD',
+              createdAt: createdOld,
+              updatedAt: updatedNow,
+              state: { name: 'In Progress', type: 'started' },
+              team: { key: 'ENG' },
+              creator: { id: 'other', name: 'Sari' },
+              assignee: { name: 'Me' },
+              comments: {
+                nodes: [{ id: 'lc1', body: 'Checking in', createdAt: updatedNow, updatedAt: updatedNow, user: { id: 'other', name: 'Sari' } }]
+              }
+            }]
+          }
+        }
+      }))
+    })
+    assert.equal(linearRes.events.some((e) => e.id === 'linear:ticket:ENG-OLD'), false)
+    assert.equal(linearRes.events.some((e) => e.title === 'New ticket'), false)
+    assert.equal(linearRes.events.some((e) => e.id === 'linear:comment:lc1'), true)
+
+    const kerjanRes = await fetchKerjanMcp({
+      settings: { ...DEFAULT_SETTINGS, kerjanEnabled: true, kerjanUrl: 'https://kerjan.example.invalid/mcp' },
+      token: 'kj-old',
+      fetchImpl: async (_url, init) => {
+        const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string; params?: { name?: string } }
+        const rpc = (result: unknown) => makeResponse(JSON.stringify({ jsonrpc: '2.0', id: req.id, result }))
+        if (req.method === 'initialize') return rpc({ protocolVersion: '2025-03-26' })
+        if (req.method === 'notifications/initialized') return new Response('', { status: 202 })
+        if (req.method === 'tools/list') {
+          return rpc({
+            tools: [
+              { name: 'whoami', inputSchema: { type: 'object', properties: {} } },
+              { name: 'list_tickets', inputSchema: { type: 'object', properties: {} } },
+              { name: 'get_ticket', inputSchema: { type: 'object', properties: { key: { type: 'string' } }, additionalProperties: false } }
+            ]
+          })
+        }
+        if (req.method === 'tools/call' && req.params?.name === 'whoami') return rpc({ structuredContent: { id: 35 } })
+        if (req.method === 'tools/call' && req.params?.name === 'list_tickets') {
+          return rpc({
+            structuredContent: {
+              tickets: [{ id: 9, key: 'KJ-OLD', kind: 'task', title: 'Old task', status: 'in_progress', assignee_id: 35, created_by: 10, created_at: createdOld }]
+            }
+          })
+        }
+        if (req.method === 'tools/call' && req.params?.name === 'get_ticket') {
+          return rpc({
+            structuredContent: {
+              ticket: { id: 9, key: 'KJ-OLD', kind: 'task', title: 'Old task', status: 'in_progress', assignee_id: 35, created_by: 10, created_at: createdOld },
+              comments: [],
+              history: [{ id: 1, actor_id: 10, field: 'created', old_value: '', new_value: '', created_at: createdOld }]
+            }
+          })
+        }
+        return rpc({})
+      }
+    })
+    assert.equal(kerjanRes.events.find((e) => e.id === 'kerjan:ticket:KJ-OLD')?.title, 'Assigned to you')
+  })
 })

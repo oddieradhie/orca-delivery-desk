@@ -988,6 +988,37 @@ export default function activate(orca: OrcaWorkerApi): void {
         await persistModeState('live')
       }
     }
+    // One-time upgrade from v0.2.4 stores: Jira and Linear did not emit jira:ticket:<KEY> /
+    // linear:ticket:<IDENTIFIER> yet. Seed only those ticket IDs into seenIds once so existing
+    // tickets stay silent while read state, follows, links, and new comments/status changes
+    // that arrived during the upgrade remain intact.
+    let ticketIdsMigrated = false
+    for (const p of ['jira', 'linear'] as const) {
+      const marker = `${p}:v030:ticket-ids`
+      if (liveState.baselineDone.includes(p) && !liveState.baselineScopes.includes(marker)) {
+        const seenSet = new Set(liveState.seenIds[p])
+        const prefix = p === 'jira' ? 'jira:ticket:' : 'linear:ticket:'
+        const stripRe = p === 'jira' ? /^JIRA:/i : /^LINEAR:/i
+        for (const t of liveState.tickets) {
+          if (providerOfTicketKey(t.key) === p) {
+            const raw = t.key.replace(stripRe, '')
+            if (raw) seenSet.add(`${prefix}${raw}`)
+          }
+        }
+        for (const ev of liveState.events) {
+          if (ev.provider === p && ev.ticketKey) {
+            const raw = ev.ticketKey.replace(stripRe, '')
+            if (raw) seenSet.add(`${prefix}${raw}`)
+          }
+        }
+        liveState.seenIds[p] = Array.from(seenSet)
+        liveState.baselineScopes = [...liveState.baselineScopes, marker]
+        ticketIdsMigrated = true
+      }
+    }
+    if (ticketIdsMigrated) {
+      await persistModeState('live')
+    }
 
     try {
       demoState = normalizeLoadedState(await orca.storage.get(DEMO_STORAGE_KEY))

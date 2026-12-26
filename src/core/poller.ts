@@ -270,8 +270,14 @@ export class PollingCoordinator {
           if (Array.isArray(result.completedScopes)) {
             const nextScopes = new Set(state.baselineScopes ?? [])
             if (p === 'kerjan') {
+              const activeTicketKeys = new Set(result.tickets.map((t) => t.key.toUpperCase()))
               for (const s of Array.from(nextScopes)) {
-                if (s.startsWith('kerjan:assignee:')) nextScopes.delete(s)
+                if (s.startsWith('kerjan:assignee:')) {
+                  nextScopes.delete(s)
+                } else if (s.startsWith('kerjan:detail:')) {
+                  const key = s.slice('kerjan:detail:'.length).toUpperCase()
+                  if (!activeTicketKeys.has(key)) nextScopes.delete(s)
+                }
               }
             }
             if ((p === 'github' || p === 'gitlab') && result.activeRepos) {

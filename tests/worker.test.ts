@@ -5547,4 +5547,257 @@ describe('worker integration', () => {
       globalThis.fetch = origFetch
     }
   })
+
+  test('v0.2.4 Jira and Linear upgrade silences only existing ticket IDs once, keeps offline comments unread, and prunes stale kerjan:detail scopes safely', async () => {
+    const origFetch = globalThis.fetch
+    const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString()
+    const mkJira = (key: string, created: string, updated: string, comments: Array<{ id: string; text: string }> = []) => ({
+      id: key,
+      key,
+      fields: {
+        summary: `Jira ${key}`,
+        status: { name: 'To Do', statusCategory: { key: 'new' } },
+        created,
+        updated,
+        creator: { accountId: 'other', displayName: 'Sari' },
+        assignee: { accountId: 'me', displayName: 'Me' },
+        project: { key: 'AB', name: 'AB' },
+        comment: {
+          total: comments.length,
+          comments: comments.map((c) => ({
+            id: c.id,
+            created: updated,
+            updated,
+            author: { accountId: 'other', displayName: 'Sari' },
+            body: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: c.text }] }] }
+          }))
+        }
+      }
+    })
+    const mkLinear = (id: string, created: string, updated: string) => ({
+      id: `lin-${id}`,
+      identifier: id,
+      title: `Linear ${id}`,
+      url: `https://linear.app/x/issue/${id}`,
+      createdAt: created,
+      updatedAt: updated,
+      state: { name: 'Todo', type: 'unstarted' },
+      creator: { id: 'other', name: 'Sari' },
+      assignee: { id: 'me', name: 'Me' },
+      team: { key: 'ENG', name: 'Eng' },
+      comments: { nodes: [] }
+    })
+
+    const jiraIssues = [1, 2, 3, 4, 5].map((i) => mkJira(`AB-${i}`, ago(3), ago(1)))
+    const linearIssues = [1, 2, 3, 4, 5].map((i) => mkLinear(`ENG-${i}`, ago(3), ago(1)))
+    const kerjanTickets: Array<Record<string, unknown>> = [
+      { id: 1, key: 'KJ-1', kind: 'task', title: 'Task 1', status: 'in_progress', assignee_id: 35, created_by: 10, created_at: ago(2) },
+      { id: 2, key: 'KJ-2', kind: 'task', title: 'Task 2', status: 'in_progress', assignee_id: 35, created_by: 10, created_at: ago(2) }
+    ]
+    const kerjanComments: Record<string, Array<Record<string, unknown>>> = {
+      'KJ-1': [{ id: 101, author_id: 10, body: 'Initial KJ-1', created_at: ago(2) }],
+      'KJ-2': [{ id: 201, author_id: 10, body: 'Initial KJ-2', created_at: ago(2) }]
+    }
+
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const u = String(url)
+      if (u.includes('/myself')) {
+        return new Response(JSON.stringify({ accountId: 'me', displayName: 'Me' }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (u.includes('search/jql')) {
+        return new Response(JSON.stringify({ issues: jiraIssues, isLast: true }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (u.includes('api.linear.app')) {
+        return new Response(JSON.stringify({
+          data: { viewer: { id: 'me' }, issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: linearIssues } }
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (u.startsWith('https://kerjan.example.invalid/mcp')) {
+        const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string; params?: { name?: string; arguments?: { key?: string } } }
+        const rpc = (result: unknown) => new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        if (req.method === 'initialize') return rpc({ protocolVersion: '2025-03-26' })
+        if (req.method === 'notifications/initialized') return new Response('', { status: 202 })
+        if (req.method === 'tools/list') {
+          return rpc({
+            tools: [
+              { name: 'whoami', inputSchema: { type: 'object', properties: {} } },
+              { name: 'list_tickets', inputSchema: { type: 'object', properties: {} } },
+              { name: 'get_ticket', inputSchema: { type: 'object', properties: { key: { type: 'string' } }, additionalProperties: false } }
+            ]
+          })
+        }
+        if (req.method === 'tools/call' && req.params?.name === 'whoami') return rpc({ structuredContent: { id: 35 } })
+        if (req.method === 'tools/call' && req.params?.name === 'list_tickets') return rpc({ structuredContent: { tickets: kerjanTickets } })
+        if (req.method === 'tools/call' && req.params?.name === 'get_ticket') {
+          const key = String(req.params.arguments?.key)
+          const t = kerjanTickets.find((x) => x.key === key)
+          return rpc({ structuredContent: { ticket: t, comments: kerjanComments[key] ?? [], history: [] } })
+        }
+      }
+      return new Response('{}', { status: 200 })
+    }) as typeof fetch
+
+    const baseState = createEmptyModeState()
+    baseState.baselineDone = ['jira', 'linear']
+    baseState.baselineScopes = ['gitlab:team/app:mr']
+    baseState.followedKeys = ['JIRA:AB-1', 'LINEAR:ENG-1']
+    baseState.links = {
+      'JIRA:AB-1': [{ id: 'lnk-1', ticketKey: 'JIRA:AB-1', kind: 'agent', targetId: 'a1', targetName: 'Coder', linkedAt: Date.now() }]
+    }
+    baseState.tickets = [
+      ...jiraIssues.map((iss) => ({
+        key: `JIRA:${iss.key}`,
+        title: iss.fields.summary,
+        state: 'To Do',
+        provider: 'jira' as const,
+        statusBucket: 'todo' as const,
+        tone: 'gray' as const,
+        repo: '',
+        updatedAt: Date.parse(iss.fields.updated),
+        follow: iss.key === 'AB-1',
+        correlation: { status: 'cocok' as const, reason: 'Jira', matchedBy: ['key' as const] }
+      })),
+      ...linearIssues.map((iss) => ({
+        key: `LINEAR:${iss.identifier}`,
+        title: iss.title,
+        state: 'Todo',
+        provider: 'linear' as const,
+        statusBucket: 'todo' as const,
+        tone: 'gray' as const,
+        repo: '',
+        updatedAt: Date.parse(iss.updatedAt),
+        follow: iss.identifier === 'ENG-1',
+        correlation: { status: 'cocok' as const, reason: 'Linear', matchedBy: ['key' as const] }
+      }))
+    ]
+    baseState.events = [
+      ...jiraIssues.map((iss) => ({
+        id: `jira:status:${iss.key}:${Date.parse(iss.fields.updated)}`,
+        provider: 'jira' as const,
+        ticketKey: `JIRA:${iss.key}`,
+        kind: 'status' as const,
+        title: 'Status To Do',
+        author: 'Me',
+        subtitle: `${iss.key} · AB`,
+        body: iss.fields.summary,
+        timestamp: Date.parse(iss.fields.updated),
+        unread: false,
+        isBaseline: true,
+        correlation: { status: 'cocok' as const, reason: 'Jira', matchedBy: ['key' as const] }
+      })),
+      ...linearIssues.map((iss) => ({
+        id: `linear:status:${iss.identifier}:${Date.parse(iss.updatedAt)}`,
+        provider: 'linear' as const,
+        ticketKey: `LINEAR:${iss.identifier}`,
+        kind: 'status' as const,
+        title: 'Status Todo',
+        author: 'Me',
+        subtitle: `${iss.identifier} · ENG`,
+        body: iss.title,
+        timestamp: Date.parse(iss.updatedAt),
+        unread: false,
+        isBaseline: true,
+        correlation: { status: 'cocok' as const, reason: 'Linear', matchedBy: ['key' as const] }
+      }))
+    ]
+    baseState.seenIds.jira = baseState.events.filter((e) => e.provider === 'jira').map((e) => e.id)
+    baseState.seenIds.linear = baseState.events.filter((e) => e.provider === 'linear').map((e) => e.id)
+
+    let h = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: {
+        ...DEFAULT_SETTINGS,
+        demoMode: false,
+        jiraEnabled: true,
+        jiraUrl: 'https://ex.atlassian.net',
+        jiraEmail: 'a@b.invalid',
+        jiraProjects: 'AB',
+        linearEnabled: true,
+        linearTeams: 'ENG',
+        kerjanEnabled: true,
+        kerjanUrl: 'https://kerjan.example.invalid/mcp'
+      },
+      secrets: { 'jira.token': 't1', 'linear.token': 't2', 'kerjan.token': 't3' },
+      storage: { [LIVE_STORAGE_KEY]: baseState }
+    })
+    try {
+      // 1. Upgrade with no server changes -> 0 unread, 0 notif; follow and link preserved.
+      await h.request('delivery.pollProvider', { provider: 'jira' })
+      await h.request('delivery.pollProvider', { provider: 'linear' })
+      let snap = await h.request<AppSnapshot>('delivery.getState')
+      assert.equal(snap.unreadCount, 0)
+      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 0)
+      assert.equal(snap.tickets.find((t) => t.key === 'JIRA:AB-1')?.follow, true)
+      assert.equal(snap.tickets.find((t) => t.key === 'LINEAR:ENG-1')?.follow, true)
+      assert.equal(snap.links['JIRA:AB-1']?.length, 1)
+
+      const storedAfterUpgrade = (h.data().storage[LIVE_STORAGE_KEY] as { baselineScopes?: string[] }).baselineScopes ?? []
+      assert.ok(storedAfterUpgrade.includes('jira:v030:ticket-ids'))
+      assert.ok(storedAfterUpgrade.includes('linear:v030:ticket-ids'))
+
+      // Restart with no changes -> stays 0/0.
+      const saved1 = JSON.parse(JSON.stringify(h.data()))
+      await h.deactivate()
+      h = await mountTestWorker(workerModule, saved1)
+      await h.request('delivery.pollProvider', { provider: 'jira' })
+      await h.request('delivery.pollProvider', { provider: 'linear' })
+      assert.equal((await h.request<AppSnapshot>('delivery.getState')).unreadCount, 0)
+      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 0)
+
+      // One new ticket each -> 2 unread, 2 notif, only AB-9 and ENG-9.
+      jiraIssues.push(mkJira('AB-9', ago(0), ago(0)))
+      linearIssues.push(mkLinear('ENG-9', ago(0), ago(0)))
+      await h.request('delivery.pollProvider', { provider: 'jira' })
+      await h.request('delivery.pollProvider', { provider: 'linear' })
+      snap = await h.request<AppSnapshot>('delivery.getState')
+      assert.equal(snap.unreadCount, 2)
+      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 2)
+      assert.deepEqual(snap.events.filter((e) => e.unread).map((e) => e.id).sort(), ['jira:ticket:AB-9', 'linear:ticket:ENG-9'])
+
+      // 2b: kerjan:detail:<KEY> is pruned when a ticket disappears, and returning later stays silent.
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      let scopes = ((h.data().storage[LIVE_STORAGE_KEY] as { baselineScopes?: string[] }).baselineScopes) ?? []
+      assert.ok(scopes.includes('kerjan:detail:KJ-1'))
+      assert.ok(scopes.includes('kerjan:detail:KJ-2'))
+
+      const removed = kerjanTickets.pop()!
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      scopes = ((h.data().storage[LIVE_STORAGE_KEY] as { baselineScopes?: string[] }).baselineScopes) ?? []
+      assert.ok(scopes.includes('kerjan:detail:KJ-1'))
+      assert.equal(scopes.includes('kerjan:detail:KJ-2'), false)
+
+      // Returning ticket with an extra old comment stays silent because firstDetailRead resets.
+      kerjanTickets.push(removed)
+      kerjanComments['KJ-2'].push({ id: 202, author_id: 10, body: 'Returned old comment', created_at: ago(2) })
+      const notifBefore = h.posts.filter((p) => p.event === 'delivery.notify').length
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, notifBefore)
+
+      // Offline comment during a fresh v0.2.4 upgrade stays unread while old ticket IDs stay silent.
+      await h.deactivate()
+      const offlineBase = JSON.parse(JSON.stringify(baseState))
+      const commentedJira = mkJira('AB-1', ago(3), ago(0), [{ id: 'c-off', text: 'Offline reply' }])
+      jiraIssues.splice(0, jiraIssues.length, commentedJira, ...[2, 3, 4, 5].map((i) => mkJira(`AB-${i}`, ago(3), ago(1))))
+      h = await mountTestWorker(workerModule, {
+        secretProtection: 'os-keyring',
+        settings: {
+          ...DEFAULT_SETTINGS,
+          demoMode: false,
+          jiraEnabled: true,
+          jiraUrl: 'https://ex.atlassian.net',
+          jiraEmail: 'a@b.invalid',
+          jiraProjects: 'AB'
+        },
+        secrets: { 'jira.token': 't1' },
+        storage: { [LIVE_STORAGE_KEY]: offlineBase }
+      })
+      await h.request('delivery.pollProvider', { provider: 'jira' })
+      const offSnap = await h.request<AppSnapshot>('delivery.getState')
+      assert.equal(offSnap.events.find((e) => e.id === 'jira:ticket:AB-1')?.unread, false)
+      assert.equal(offSnap.events.find((e) => e.id === 'jira:comment:AB-1:c-off')?.unread, true)
+    } finally {
+      await h.deactivate()
+      globalThis.fetch = origFetch
+    }
+  })
 })
