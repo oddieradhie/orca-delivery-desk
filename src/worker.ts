@@ -545,11 +545,16 @@ export default function activate(orca: OrcaWorkerApi): void {
               previousTickets.set(t.key, { state: t.state, updatedAt: t.updatedAt })
             }
           }
+          const detailBaselinedKeys = new Set<string>()
+          for (const s of liveState.baselineScopes ?? []) {
+            if (s.startsWith('kerjan:detail:')) detailBaselinedKeys.add(s.slice('kerjan:detail:'.length))
+          }
           return fetchKerjanMcp({
             settings,
             token: secretCache.kerjan,
             assigneeCache: kerjanAssigneeCache,
-            previousTickets
+            previousTickets,
+            detailBaselinedKeys
           })
         })
       },

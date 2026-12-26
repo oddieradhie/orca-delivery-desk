@@ -27,11 +27,11 @@ const ISSUES_QUERY = `query DeliveryIssues($teams: [String!], $since: DateTimeOr
   issues(first: $first, after: $after, orderBy: updatedAt, filter: { team: { key: { in: $teams } }, assignee: { isMe: { eq: true } }, updatedAt: { gte: $since } }) {
     pageInfo { hasNextPage endCursor }
     nodes {
-      id identifier title url updatedAt
+      id identifier title url createdAt updatedAt
       state { name type }
       team { key name }
       assignee { name }
-      creator { name }
+      creator { id name }
       comments(first: ${COMMENTS_PER_ISSUE}) {
         nodes { id body createdAt updatedAt url user { id name } }
       }
@@ -53,11 +53,12 @@ interface LinearIssue {
   identifier?: string
   title?: string
   url?: string
+  createdAt?: string
   updatedAt?: string
   state?: { name?: string; type?: string } | null
   team?: { key?: string; name?: string } | null
   assignee?: { name?: string } | null
-  creator?: { name?: string } | null
+  creator?: { id?: string; name?: string } | null
   comments?: { nodes?: LinearComment[] } | null
 }
 
@@ -222,20 +223,39 @@ function collectIssue(
     updatedAt
   })
 
+  const createdAt = issue.createdAt ? pickTimestamp(issue.createdAt, updatedAt) : null
+  const ticketSelfAuthored = Boolean(viewerId && issue.creator?.id && issue.creator.id === viewerId)
   events.push({
-    id: `linear:status:${identifier}:${updatedAt}`,
+    id: `linear:ticket:${identifier}`,
     provider: 'linear',
     ticketKey,
-    kind: 'status',
-    title: `Status ${statusName}`,
-    author: assignee,
+    kind: 'ticket',
+    title: 'New ticket',
+    author: creatorName || assignee,
     subtitle: `${identifier} · ${teamKey}`,
     body: title,
     url: issueUrl,
     stateLabel: statusName,
     stateTone: tone,
-    timestamp: updatedAt
+    timestamp: createdAt ?? updatedAt,
+    ...(ticketSelfAuthored ? { selfAuthored: true } : {})
   })
+  if (createdAt === null || updatedAt !== createdAt) {
+    events.push({
+      id: `linear:status:${identifier}:${updatedAt}`,
+      provider: 'linear',
+      ticketKey,
+      kind: 'status',
+      title: `Status ${statusName}`,
+      author: assignee,
+      subtitle: `${identifier} · ${teamKey}`,
+      body: title,
+      url: issueUrl,
+      stateLabel: statusName,
+      stateTone: tone,
+      timestamp: updatedAt
+    })
+  }
 
   for (const comment of issue.comments?.nodes ?? []) {
     if (!comment || !comment.id) continue

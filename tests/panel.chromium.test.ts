@@ -2979,9 +2979,9 @@ window.orca.shell.openExternal = async function (url) {
       const tabOrder = await page.evaluate<string[]>('Array.from(document.querySelectorAll(\'[role="tab"]\')).map(b => b.getAttribute("data-tab"))')
       assert.deepEqual(tabOrder, ['inbox', 'board', 'sprint', 'backlog', 'activity'])
 
-      // Unread badge sits on Activity tab ONLY (count 2, excluding plain ticket event).
+      // Unread badge sits on Activity tab ONLY (count 3, matching unreadCount incl. kind="ticket").
       assert.equal(await page.evaluate<string>('document.querySelector("#tab-inbox .num") ? document.querySelector("#tab-inbox .num").textContent : ""'), '')
-      assert.equal(await page.evaluate<string>('document.querySelector("#tab-activity .num").textContent'), '2')
+      assert.equal(await page.evaluate<string>('document.querySelector("#tab-activity .num").textContent'), '3')
 
       // Inbox counts exclude 9-day-old Done ticket, rows ordered in_progress -> review -> todo -> done.
       const stats = await page.evaluate<string[]>('Array.from(document.querySelectorAll(".stat-btn .stat-num")).map(el => el.textContent)')
@@ -3012,11 +3012,11 @@ window.orca.shell.openExternal = async function (url) {
       await click(page, '[data-action="open-filters"]')
       await click(page, '[data-action="set-filter"][data-filter="All"]')
 
-      // Activity tab hides plain kind="ticket" event and keeps comment + unlinked MR.
+      // Activity tab shows all events (including kind="ticket") so Activity, unread count, and notifications agree.
       await click(page, '#tab-activity')
-      await waitFor(page, 'document.querySelectorAll("#items .item").length === 2')
+      await waitFor(page, 'document.querySelectorAll("#items .item").length === 3')
       const actText = await page.evaluate<string>('document.querySelector("#items").innerText')
-      assert.ok(!actText.includes('Ticket done'), 'plain ticket event must not appear in Activity')
+      assert.ok(actText.includes('Ticket done'), 'kind=ticket event must appear in Activity')
       assert.ok(actText.includes('New comment'))
       assert.ok(actText.includes('MR !9 opened'))
 

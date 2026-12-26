@@ -76,6 +76,7 @@ export interface KerjanProviderOptions {
   token: string | null
   assigneeCache?: KerjanAssigneeCache
   previousTickets?: ReadonlyMap<string, { state: string; updatedAt: number }>
+  detailBaselinedKeys?: ReadonlySet<string>
   detailConcurrency?: number
   fetchImpl?: typeof fetch
   timeoutMs?: number
@@ -848,6 +849,8 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
   }
 
   const retainedTicketKeys: string[] = []
+  const newlyBaselinedDetails: string[] = []
+  const detailBaselinedKeys = options.detailBaselinedKeys ?? new Set<string>()
   for (const entry of fetched) {
     if (!entry) continue
     const { item, baseKey, detail, envelope, prev, detailsFetched } = entry
@@ -899,6 +902,36 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
 
     const assignee = resolvePerson(detail, item, ['assignee_name', 'assigneeName', 'assignee'], ['assignee_id', 'assigneeId'])
     const creator = resolvePerson(detail, item, ['creator_name', 'creatorName', 'creator', 'created_by'], ['created_by', 'createdBy', 'creator_id', 'creatorId'])
+    const createdById =
+      typeof detail.created_by === 'number'
+        ? detail.created_by
+        : typeof item.created_by === 'number'
+          ? item.created_by
+          : typeof detail.creator_id === 'number'
+            ? detail.creator_id
+            : typeof item.creator_id === 'number'
+              ? item.creator_id
+              : null
+    const createdAtTs = parseOptionalTimestamp(detail.created_at ?? detail.createdAt ?? item.created_at ?? item.createdAt)
+    const createdByMe = assigneeId !== null && createdById !== null && createdById === assigneeId
+    let assignedByMe = false
+    let hasCreatedHistory = false
+    for (const h of history) {
+      const hf = pickString(h, ['field']).toLowerCase()
+      if (hf === 'created') hasCreatedHistory = true
+      if ((hf === 'assignee' || hf === 'assignee_id') && assigneeId !== null) {
+        const nv = h.new_value
+        const hActorId = typeof h.actor_id === 'number' ? h.actor_id : null
+        if (String(nv) === String(assigneeId) && hActorId === assigneeId) {
+          assignedByMe = true
+        }
+      }
+    }
+    const ticketSelfAuthored = createdByMe || assignedByMe
+    const firstDetailRead = detailsFetched && !detailBaselinedKeys.has(baseKey)
+    if (firstDetailRead) {
+      newlyBaselinedDetails.push(`kerjan:detail:${baseKey}`)
+    }
 
     tickets.push({
       key: baseKey,
@@ -912,6 +945,26 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
       ...(assignee ? { assignee } : {}),
       ...(creator ? { creator } : {}),
       updatedAt
+    })
+
+    // Always emit a stable per-ticket event (never status-dependent) so new tickets reaching me notify once
+    // even when get_ticket fails or history includes a "created" row.
+    const descForTicket = truncateText(redactSecrets(pickString(detail, ['description', 'summary']) || title, extraSecrets), 800)
+    events.push({
+      id: `kerjan:ticket:${baseKey}`,
+      provider: 'kerjan',
+      ticketKey: baseKey,
+      kind: 'ticket',
+      title: createdByMe || hasCreatedHistory || createdAtTs !== null ? 'New ticket' : 'Assigned to you',
+      author: creator || 'Kerjan',
+      subtitle: `${baseKey} · ${truncateText(title, 60)}`,
+      body: descForTicket,
+      url,
+      repo,
+      stateLabel: state,
+      stateTone: mapTicketTone(state),
+      timestamp: createdAtTs ?? updatedAt,
+      ...(ticketSelfAuthored ? { selfAuthored: true } : {})
     })
 
     for (let i = 0; i < comments.length; i++) {
@@ -935,7 +988,7 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
             : typeof c.user_id === 'number'
               ? c.user_id
               : null
-      const selfAuthored = assigneeId !== null && cAuthorId !== null && cAuthorId === assigneeId
+      const selfAuthored = firstDetailRead || (assigneeId !== null && cAuthorId !== null && cAuthorId === assigneeId)
       events.push({
         id: `kerjan:comment:${baseKey}:${cid}`,
         provider: 'kerjan',
@@ -972,7 +1025,7 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
             : typeof h.user_id === 'number'
               ? h.user_id
               : null
-      const selfAuthored = assigneeId !== null && hActorId !== null && hActorId === assigneeId
+      const selfAuthored = firstDetailRead || (assigneeId !== null && hActorId !== null && hActorId === assigneeId)
       const note = pickString(h, ['note', 'reason', 'comment'])
 
       if (!field || field === 'status') {
@@ -1057,31 +1110,12 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
 
     if (!detailsFetched) {
       retainedTicketKeys.push(baseKey)
-      continue
-    }
-
-    if (comments.length === 0 && history.length === 0) {
-      const desc = truncateText(redactSecrets(pickString(detail, ['description', 'summary']) || title, extraSecrets), 800)
-      events.push({
-        id: `kerjan:ticket:${baseKey}:${state}`,
-        provider: 'kerjan',
-        ticketKey: baseKey,
-        kind: 'ticket',
-        title: `Ticket ${state}`,
-        author: redactSecrets(pickString(detail, ['assignee', 'owner', 'reporter']) || 'Kerjan', extraSecrets),
-        subtitle: `${baseKey} · ${truncateText(title, 60)}`,
-        body: desc,
-        url,
-        repo,
-        stateLabel: state,
-        stateTone: mapTicketTone(state),
-        timestamp: updatedAt
-      })
     }
   }
 
   const completedScopes = ['kerjan:v030:real-shapes']
   if (assigneeId !== null) completedScopes.push(`kerjan:assignee:${assigneeId}`)
+  completedScopes.push(...newlyBaselinedDetails)
 
   return {
     tickets,

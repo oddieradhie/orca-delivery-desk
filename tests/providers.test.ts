@@ -206,7 +206,8 @@ describe('providers (synthetic fixtures)', () => {
 
     assert.equal(result.tickets.length, 1)
     assert.equal(result.tickets[0].key, 'DEMO-101')
-    assert.equal(result.events.length, 2)
+    assert.equal(result.events.length, 3)
+    assert.ok(result.events.some((e) => e.id === 'kerjan:ticket:DEMO-101' && e.kind === 'ticket'))
     const comment = result.events.find((e) => e.kind === 'comment')
     assert.ok(comment)
     assert.ok(!comment.body.includes('supersecret123'))
@@ -1730,7 +1731,7 @@ describe('providers (synthetic fixtures)', () => {
       assert.equal(calledWhoami, false)
       assert.deepEqual(partialArgs, [{}])
       assert.equal(res.tickets.length, 1)
-      assert.deepEqual(res.completedScopes, ['kerjan:v030:real-shapes'])
+      assert.deepEqual(res.completedScopes, ['kerjan:v030:real-shapes', 'kerjan:detail:DEMO-1'])
       assert.match(res.notice ?? '', /not limited to you/i)
     }
 

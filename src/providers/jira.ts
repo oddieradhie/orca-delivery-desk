@@ -41,12 +41,13 @@ interface JiraIssue {
   key?: string
   fields?: {
     summary?: string
+    created?: string
     updated?: string
     status?: { name?: string; statusCategory?: { key?: string } }
     project?: { key?: string; name?: string }
-    assignee?: { displayName?: string } | null
-    creator?: { displayName?: string } | null
-    reporter?: { displayName?: string } | null
+    assignee?: { accountId?: string; displayName?: string } | null
+    creator?: { accountId?: string; displayName?: string } | null
+    reporter?: { accountId?: string; displayName?: string } | null
     comment?: { comments?: JiraComment[] }
   }
 }
@@ -166,7 +167,7 @@ export async function fetchJira(options: JiraProviderOptions): Promise<ProviderF
     const body: Record<string, unknown> = {
       jql,
       maxResults: PAGE_SIZE,
-      fields: ['summary', 'status', 'updated', 'project', 'assignee', 'creator', 'reporter', 'comment']
+      fields: ['summary', 'status', 'created', 'updated', 'project', 'assignee', 'creator', 'reporter', 'comment']
     }
     if (nextPageToken) body.nextPageToken = nextPageToken
     let res
@@ -301,20 +302,40 @@ function collectIssue(
     updatedAt
   })
 
+  const createdAt = fields.created ? pickTimestamp(fields.created, updatedAt) : null
+  const creatorAccountId = fields.creator?.accountId ?? fields.reporter?.accountId
+  const ticketSelfAuthored = Boolean(myAccountId && creatorAccountId && creatorAccountId === myAccountId)
   events.push({
-    id: `jira:status:${key}:${updatedAt}`,
+    id: `jira:ticket:${key}`,
     provider: 'jira',
     ticketKey,
-    kind: 'status',
-    title: `Status ${statusName}`,
-    author: assignee,
+    kind: 'ticket',
+    title: 'New ticket',
+    author: creatorName || assignee,
     subtitle: `${key} · ${projectKey}`,
     body: title,
     url: issueUrl,
     stateLabel: statusName,
     stateTone: tone,
-    timestamp: updatedAt
+    timestamp: createdAt ?? updatedAt,
+    ...(ticketSelfAuthored ? { selfAuthored: true } : {})
   })
+  if (createdAt === null || updatedAt !== createdAt) {
+    events.push({
+      id: `jira:status:${key}:${updatedAt}`,
+      provider: 'jira',
+      ticketKey,
+      kind: 'status',
+      title: `Status ${statusName}`,
+      author: assignee,
+      subtitle: `${key} · ${projectKey}`,
+      body: title,
+      url: issueUrl,
+      stateLabel: statusName,
+      stateTone: tone,
+      timestamp: updatedAt
+    })
+  }
 
   const rawComments = Array.isArray(fields.comment?.comments) ? fields.comment!.comments! : []
   const comments = rawComments

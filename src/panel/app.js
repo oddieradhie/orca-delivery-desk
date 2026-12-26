@@ -375,7 +375,7 @@
 
   function activityEventsOf(snap) {
     if (!snap || !Array.isArray(snap.events)) return [];
-    return snap.events.filter((e) => e.kind !== 'ticket');
+    return snap.events;
   }
 
   function currentEvent() {

@@ -196,11 +196,14 @@ export class PollingCoordinator {
           if (Array.isArray(result.completedScopes)) {
             if (p === 'github' || p === 'gitlab') {
               usesScopedBaseline.add(p)
-            } else if (
-              result.completedScopes.length > 0 &&
-              !result.completedScopes.every((s) => baselineScopesBefore.has(s))
-            ) {
-              unscopedRebaseline.add(p)
+            } else {
+              const rebaselineScopes = result.completedScopes.filter((s) => !s.startsWith('kerjan:detail:'))
+              if (
+                rebaselineScopes.length > 0 &&
+                !rebaselineScopes.every((s) => baselineScopesBefore.has(s))
+              ) {
+                unscopedRebaseline.add(p)
+              }
             }
           }
           const failedByRepo = new Map<string, Set<ActivityEvent['kind']>>()
@@ -362,7 +365,7 @@ export class PollingCoordinator {
             scopeKey !== null
               ? baselineScopesBefore.has(scopeKey)
               : !unscopedRebaseline.has(p) && baselineBefore.has(p)
-          if (baselined && !ev.selfAuthored && ev.kind !== 'ticket') {
+          if (baselined && !ev.selfAuthored) {
             newlyDiscovered.push(ev)
           }
         }

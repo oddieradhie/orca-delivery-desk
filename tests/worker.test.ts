@@ -1482,9 +1482,9 @@ describe('worker integration', () => {
         repo1IssueSeq = 2
         const afterNew = await second.request<AppSnapshot>('delivery.pollNow')
         assert.equal(
-          afterNew.events.some((e) => e.repo === 'example/repo-a' && e.kind === 'ticket' && e.ticketKey === 'GH:example/repo-a#11' && !e.unread),
+          afterNew.events.some((e) => e.repo === 'example/repo-a' && e.kind === 'ticket' && e.ticketKey === 'GH:example/repo-a#11' && e.unread),
           true,
-          'plain kind=ticket issue hidden from Activity stays read (never ghost unread)'
+          'new issue after Issues baseline must be unread'
         )
       } finally {
         await second.deactivate()
@@ -1912,7 +1912,7 @@ describe('worker integration', () => {
     })
     try {
       const s1 = await first.request<AppSnapshot>('delivery.pollNow')
-      assert.equal(s1.events.find((e) => e.ticketKey === 'GH:example/legacy#2')?.unread, false, 'plain kind=ticket issue hidden from Activity stays read')
+      assert.equal(s1.events.find((e) => e.ticketKey === 'GH:example/legacy#2')?.unread, true, 'new issue after v0.2.1 upgrade must notify')
       assert.equal(s1.events.find((e) => e.ticketKey === 'GH:example/legacy#1')?.unread, false, 'already-known issue must stay read')
 
       // Enable Pulls for the first time: old PR must be silent baseline (not flooded!).
@@ -2599,16 +2599,11 @@ describe('worker integration', () => {
         const afterOffline = await second.request<AppSnapshot>('delivery.pollNow')
         for (const p of PROVIDER_IDS) {
           assert.equal(afterOffline.providers[p].state, 'ok')
-          if (p === 'kerjan' || p === 'github') {
-            // Plain kind=ticket events are hidden from Activity and never counted as unread.
-            assert.equal(afterOffline.events.some((e) => e.provider === p && e.unread), false)
-          } else {
-            assert.equal(
-              afterOffline.events.some((e) => e.provider === p && e.unread),
-              true,
-              `${p} new offline item must notify`
-            )
-          }
+          assert.equal(
+            afterOffline.events.some((e) => e.provider === p && e.unread),
+            true,
+            `${p} new offline item must notify`
+          )
         }
       } finally {
         await second.deactivate()
@@ -4189,20 +4184,20 @@ describe('worker integration', () => {
       const afterUpgrade = await h.request<AppSnapshot>('delivery.getState')
       assert.deepEqual(afterUpgrade.tickets.map((t) => t.key).sort(), ['DEMO-10', 'DEMO-11', 'DEMO-50'])
       assert.equal(afterUpgrade.events.some((e) => e.ticketKey === 'OTHER-1' || e.ticketKey === 'OTHER-2'), false)
-      assert.equal(afterUpgrade.unreadCount, 0, 'kind=ticket events hidden from Activity must not count as unread')
-      assert.equal(afterUpgrade.events.find((e) => e.ticketKey === 'DEMO-10')?.unread ?? false, false)
-      assert.equal(afterUpgrade.events.find((e) => e.ticketKey === 'DEMO-11')?.unread ?? false, false)
-      assert.equal(afterUpgrade.events.find((e) => e.ticketKey === 'DEMO-50')?.unread ?? false, false)
+      assert.equal(afterUpgrade.unreadCount, 1)
+      assert.equal(afterUpgrade.events.find((e) => e.ticketKey === 'DEMO-10')?.unread, false)
+      assert.equal(afterUpgrade.events.find((e) => e.ticketKey === 'DEMO-11')?.unread, true)
+      assert.equal(afterUpgrade.events.find((e) => e.ticketKey === 'DEMO-50')?.unread, false)
       assert.equal(afterUpgrade.tickets.find((t) => t.key === 'DEMO-50')?.follow, true)
 
-      // Second poll uses cached whoami id (still 1 call); plain kind=ticket DEMO-51 stays read and silent.
+      // Second poll uses cached whoami id (still 1 call) and notifies for brand new ticket DEMO-51.
       includeNewTicket = true
       await h.request('delivery.pollProvider', { provider: 'kerjan' })
       assert.equal(whoamiCalls, 1, 'whoami id must be cached in memory across polls')
-      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 0)
+      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 1)
       const afterNew = await h.request<AppSnapshot>('delivery.getState')
-      assert.equal(afterNew.events.find((e) => e.ticketKey === 'DEMO-51')?.unread ?? false, false)
-      assert.equal(afterNew.unreadCount, 0)
+      assert.equal(afterNew.events.find((e) => e.ticketKey === 'DEMO-51')?.unread, true)
+      assert.equal(afterNew.unreadCount, 2)
 
       // Restart re-calls whoami (memory-only cache) and keeps baseline scope (no re-baseline flood).
       await restart()
@@ -5404,6 +5399,149 @@ describe('worker integration', () => {
       })
       assert.equal(errView.sources[0].status, 'error')
       assert.equal(errView.tickets.length, 0)
+    } finally {
+      await h.deactivate()
+      globalThis.fetch = origFetch
+    }
+  })
+
+  test('new tickets notify once with stable IDs (including created history row and failed first get_ticket), first detail read baselines old comments, self-created stays silent, Jira/Linear emit stable ticket event', async () => {
+    const origFetch = globalThis.fetch
+    const T0 = '2026-12-25T00:00:00Z'
+    const T1 = '2026-12-26T00:00:00Z'
+    let failKey = ''
+    let n = 100
+    const db: Record<string, { t: Record<string, unknown>; c: Array<Record<string, unknown>>; h: Array<Record<string, unknown>> }> = {
+      'AB-1': { t: { id: 1, key: 'AB-1', kind: 'task', title: 'Base 1', status: 'todo', assignee_id: 35, created_by: 10, created_at: T0 }, c: [], h: [{ id: 1, actor_id: 10, field: 'created', old_value: '', new_value: '', created_at: T0 }] },
+      'AB-2': { t: { id: 2, key: 'AB-2', kind: 'task', title: 'Base 2', status: 'in_progress', assignee_id: 35, created_by: 10, created_at: T0 }, c: [1, 2, 3].map((i) => ({ id: ++n, author_id: 10, body: `old ${i}`, created_at: T0 })), h: [] }
+    }
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const u = String(url)
+      const body = String(init?.body ?? '')
+      if (u.startsWith('https://kerjan.example.invalid/mcp')) {
+        const req = JSON.parse(body) as { id?: number; method?: string; params?: { name?: string; arguments?: Record<string, unknown> } }
+        const ok = (x: unknown) => new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { content: [{ type: 'text', text: JSON.stringify(x) }] } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        if (req.method === 'initialize') return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: '2025-03-26' } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        if (req.method === 'tools/list') {
+          return new Response(JSON.stringify({
+            jsonrpc: '2.0',
+            id: req.id,
+            result: {
+              tools: [
+                { name: 'whoami', inputSchema: { type: 'object', additionalProperties: false, properties: {} } },
+                { name: 'list_members', inputSchema: { type: 'object', additionalProperties: false, properties: {} } },
+                { name: 'list_tickets', inputSchema: { type: 'object', additionalProperties: false, properties: { assignee_id: { type: 'integer' } } } },
+                { name: 'get_ticket', inputSchema: { type: 'object', additionalProperties: false, properties: { key: { type: 'string' } }, required: ['key'] } }
+              ]
+            }
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        const a = req.params?.arguments ?? {}
+        if (req.params?.name === 'whoami') return ok({ id: 35, name: 'Me' })
+        if (req.params?.name === 'list_members') return ok([{ id: 35, name: 'Me' }, { id: 10, name: 'Sari' }])
+        if (req.params?.name === 'list_tickets') return ok(Object.values(db).map((x) => x.t))
+        if (req.params?.name === 'get_ticket') {
+          const k = String(a.key)
+          if (failKey === k) return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { isError: true, content: [{ type: 'text', text: 'timeout' }] } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+          const d = db[k]
+          return ok({ ticket: d.t, comments: d.c, history: d.h })
+        }
+      }
+      if (u.startsWith('https://synth-team.atlassian.net/rest/api/3/myself')) {
+        return new Response(JSON.stringify({ accountId: 'me-acc', displayName: 'Me' }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (u.startsWith('https://synth-team.atlassian.net/rest/api/3/search/jql')) {
+        return new Response(JSON.stringify({
+          issues: [
+            { key: 'SYN-1', fields: { summary: 'Peer Jira', status: { name: 'To Do', statusCategory: { key: 'new' } }, created: T1, updated: T1, creator: { accountId: 'peer-acc', displayName: 'Peer' } } },
+            { key: 'SYN-2', fields: { summary: 'Self Jira', status: { name: 'To Do', statusCategory: { key: 'new' } }, created: T1, updated: T1, creator: { accountId: 'me-acc', displayName: 'Me' } } }
+          ],
+          isLast: true
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (u.startsWith('https://api.linear.app/graphql')) {
+        return new Response(JSON.stringify({
+          data: {
+            viewer: { id: 'me-lin' },
+            issues: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [
+                { id: 'l1', identifier: 'ENG-1', title: 'Peer Lin', createdAt: T1, updatedAt: T1, state: { name: 'Todo', type: 'unstarted' }, team: { key: 'ENG' }, creator: { id: 'peer-lin', name: 'Peer' } },
+                { id: 'l2', identifier: 'ENG-2', title: 'Self Lin', createdAt: T1, updatedAt: T1, state: { name: 'Todo', type: 'unstarted' }, team: { key: 'ENG' }, creator: { id: 'me-lin', name: 'Me' } }
+              ]
+            }
+          }
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response('[]', { status: 200 })
+    }) as typeof fetch
+
+    let h = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: {
+        ...DEFAULT_SETTINGS,
+        kerjanEnabled: true,
+        kerjanUrl: 'https://kerjan.example.invalid/mcp',
+        jiraEnabled: true,
+        jiraUrl: 'https://synth-team.atlassian.net',
+        jiraEmail: 'user@example.invalid',
+        jiraProjects: 'SYN',
+        linearEnabled: true,
+        linearTeams: 'ENG'
+      },
+      secrets: { 'kerjan.token': 'kj', 'jira.token': 'jr', 'linear.token': 'ln' }
+    })
+    try {
+      const stats = async () => {
+        const s = await h.request<AppSnapshot>('delivery.getState')
+        return {
+          unread: s.unreadCount,
+          notif: h.posts.filter((p) => p.event === 'delivery.notify').length,
+          unreadIds: s.events.filter((e) => e.unread).map((e) => e.id).sort()
+        }
+      }
+
+      // First poll with AB-2 details failing -> 0/0.
+      failKey = 'AB-2'
+      await h.request('delivery.pollNow')
+      assert.deepEqual(await stats(), { unread: 0, notif: 0, unreadIds: [] })
+
+      // AB-2 recovers with 3 old comments -> 0/0 (first detail read is baseline).
+      failKey = ''
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      assert.deepEqual(await stats(), { unread: 0, notif: 0, unreadIds: [] })
+
+      // New ticket created by Sari (AB-3) -> 1 unread, 1 notif; self-created AB-5 -> stays silent.
+      db['AB-3'] = { t: { id: 3, key: 'AB-3', kind: 'task', title: 'New AB-3', status: 'todo', assignee_id: 35, created_by: 10, created_at: T1 }, c: [], h: [{ id: ++n, actor_id: 10, field: 'created', old_value: '', new_value: '', created_at: T1 }] }
+      db['AB-5'] = { t: { id: 5, key: 'AB-5', kind: 'task', title: 'Self AB-5', status: 'todo', assignee_id: 35, created_by: 35, created_at: T1 }, c: [], h: [{ id: ++n, actor_id: 35, field: 'created', old_value: '', new_value: '', created_at: T1 }] }
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      assert.deepEqual(await stats(), { unread: 1, notif: 1, unreadIds: ['kerjan:ticket:AB-3'] })
+
+      // New ticket with details failing once (AB-4) -> 2/2 cumulative, no comment flood on recovery.
+      db['AB-4'] = { t: { id: 4, key: 'AB-4', kind: 'task', title: 'New AB-4', status: 'todo', assignee_id: 35, created_by: 10, created_at: T1 }, c: [{ id: ++n, author_id: 10, body: 'initial', created_at: T1 }], h: [{ id: ++n, actor_id: 10, field: 'created', old_value: '', new_value: '', created_at: T1 }] }
+      failKey = 'AB-4'
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      failKey = ''
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      assert.deepEqual(await stats(), { unread: 2, notif: 2, unreadIds: ['kerjan:ticket:AB-3', 'kerjan:ticket:AB-4'] })
+
+      // Jira & Linear baseline emitted stable ticket events (peer not selfAuthored, self is selfAuthored).
+      const snap = await h.request<AppSnapshot>('delivery.getState')
+      assert.equal(snap.events.find((e) => e.id === 'jira:ticket:SYN-1')?.selfAuthored, undefined)
+      assert.equal(snap.events.find((e) => e.id === 'jira:ticket:SYN-2')?.selfAuthored, true)
+      assert.equal(snap.events.find((e) => e.id === 'linear:ticket:ENG-1')?.selfAuthored, undefined)
+      assert.equal(snap.events.find((e) => e.id === 'linear:ticket:ENG-2')?.selfAuthored, true)
+
+      // Restart preserves baseline and detail baseline; new peer comment on AB-2 DOES notify once.
+      const saved = JSON.parse(JSON.stringify(h.data()))
+      await h.deactivate()
+      h = await mountTestWorker(workerModule, saved)
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      assert.equal((await h.request<AppSnapshot>('delivery.getState')).unreadCount, 2)
+      db['AB-2'].c.push({ id: 999, author_id: 10, body: 'Later peer comment', created_at: '2026-12-26T05:00:00Z' })
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      assert.equal((await h.request<AppSnapshot>('delivery.getState')).unreadCount, 3)
+      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 1)
     } finally {
       await h.deactivate()
       globalThis.fetch = origFetch
