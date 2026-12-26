@@ -10,7 +10,14 @@ import {
 import { correlateData, eventBaselineScope } from './correlate'
 import { providerOfTicketKey } from './keys'
 import { sanitizeErrorMessage } from './security'
-import { MAX_BASELINE_SCOPES, type PersistedModeState } from './store'
+import {
+  MAX_BASELINE_SCOPES,
+  MAX_SEEN_PER_PROVIDER,
+  MAX_SEEN_UP_TO_PER_PROVIDER,
+  isBeforeSeenUpTo,
+  seenBucketKey,
+  type PersistedModeState
+} from './store'
 
 export const BASE_BACKOFF_MS = 30_000
 export const MAX_BACKOFF_MS = 15 * 60_000
@@ -348,6 +355,7 @@ export class PollingCoordinator {
     const effectiveBaselineDone = new Set<ProviderId>(baselineBefore)
     for (const p of unscopedRebaseline) effectiveBaselineDone.delete(p)
 
+    const seenUpToBefore = state.seenUpTo
     const correlated = correlateData({
       rawTickets: allRawTickets,
       rawEvents: Array.from(dedupMap.values()),
@@ -355,16 +363,29 @@ export class PollingCoordinator {
       existingUnreadById: previousUnreadById,
       baselineDone: effectiveBaselineDone,
       baselineScopes: baselineScopesBefore,
-      scopedBaselineProviders: usesScopedBaseline
+      scopedBaselineProviders: usesScopedBaseline,
+      seenUpTo: seenUpToBefore
     })
 
     // Record seen IDs and collect truly new post-baseline events only for targeted, non-stale providers
     for (const p of providers) {
       if (!targets.has(p) || staleProviders.has(p)) continue
-      const seenSet = new Set(state.seenIds[p])
+      const prevSeenIds = state.seenIds[p]
+      const seenSet = new Set(prevSeenIds)
+      const currentEvents: ActivityEvent[] = []
+      const currentIdSet = new Set<string>()
+      const bucketMaxTs = new Map<string, number>()
+
       for (const ev of correlated.events) {
         if (ev.provider !== p) continue
-        if (!seenSet.has(ev.id)) {
+        currentEvents.push(ev)
+        currentIdSet.add(ev.id)
+        if (Number.isFinite(ev.timestamp) && ev.timestamp > 0) {
+          const b = seenBucketKey(ev)
+          const prevMax = bucketMaxTs.get(b) ?? 0
+          if (ev.timestamp > prevMax) bucketMaxTs.set(b, ev.timestamp)
+        }
+        if (!seenSet.has(ev.id) && !isBeforeSeenUpTo(ev, seenUpToBefore?.[p])) {
           seenSet.add(ev.id)
           const scopeKey = usesScopedBaseline.has(p) ? eventBaselineScope(ev) : null
           const baselined =
@@ -376,7 +397,52 @@ export class PollingCoordinator {
           }
         }
       }
-      state.seenIds[p] = Array.from(seenSet)
+
+      const hasSeenUpTo = Boolean(seenUpToBefore?.[p] && Object.keys(seenUpToBefore[p]!).length > 0)
+      if (seenSet.size <= MAX_SEEN_PER_PROVIDER && !hasSeenUpTo) {
+        state.seenIds[p] = Array.from(seenSet)
+      } else {
+        // Keep per-ticket high-water marks (seenUpTo) and all boundary IDs (timestamp >= cutoff)
+        // at the END of seenIds so MAX_SEEN_PER_PROVIDER and trimForPersistence never evict them.
+        const nextMap: Record<string, number> = { ...(state.seenUpTo?.[p] ?? {}) }
+        for (const [b, ts] of bucketMaxTs) {
+          const prev = nextMap[b] ?? 0
+          if (ts > prev) nextMap[b] = ts
+        }
+        const boundaryEvents: ActivityEvent[] = []
+        const nonBoundaryEvents: ActivityEvent[] = []
+        for (const ev of currentEvents) {
+          const b = seenBucketKey(ev)
+          const cutoff = nextMap[b] ?? 0
+          if (cutoff > 0 && Number.isFinite(ev.timestamp) && ev.timestamp > 0 && ev.timestamp < cutoff) {
+            nonBoundaryEvents.push(ev)
+          } else {
+            boundaryEvents.push(ev)
+          }
+        }
+        const tsById = new Map<string, number>()
+        for (const ev of currentEvents) tsById.set(ev.id, ev.timestamp)
+        const uniqueBoundary = Array.from(new Set(boundaryEvents.map((ev) => ev.id))).sort(
+          (a, b) => (tsById.get(a) ?? 0) - (tsById.get(b) ?? 0)
+        )
+        const boundarySet = new Set(uniqueBoundary)
+        const nonBoundarySet = new Set<string>()
+        const uniqueNonBoundary: string[] = []
+        for (const ev of nonBoundaryEvents.slice().sort((a, b) => a.timestamp - b.timestamp)) {
+          if (!boundarySet.has(ev.id) && !nonBoundarySet.has(ev.id)) {
+            nonBoundarySet.add(ev.id)
+            uniqueNonBoundary.push(ev.id)
+          }
+        }
+        const filteredPrev = prevSeenIds.filter((id) => !currentIdSet.has(id) && !boundarySet.has(id) && !nonBoundarySet.has(id))
+        state.seenIds[p] = [...filteredPrev, ...uniqueNonBoundary, ...uniqueBoundary].slice(-MAX_SEEN_PER_PROVIDER)
+
+        const entries = Object.entries(nextMap)
+        const capped = entries.length > MAX_SEEN_UP_TO_PER_PROVIDER
+          ? Object.fromEntries(entries.sort((a, b) => b[1] - a[1]).slice(0, MAX_SEEN_UP_TO_PER_PROVIDER))
+          : nextMap
+        state.seenUpTo = { ...(state.seenUpTo ?? {}), [p]: capped }
+      }
     }
 
     // Preserve previous events for providers currently in backoff/error so the inbox doesn't suddenly go empty

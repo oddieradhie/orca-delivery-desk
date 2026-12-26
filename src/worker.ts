@@ -841,6 +841,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     liveState.tickets = liveState.tickets.filter((t) => providerOfTicketKey(t.key) !== p)
     liveState.unreadIds = liveState.events.filter((e) => e.unread).map((e) => e.id)
     liveState.seenIds[p] = []
+    if (liveState.seenUpTo) {
+      delete liveState.seenUpTo[p]
+      if (Object.keys(liveState.seenUpTo).length === 0) delete liveState.seenUpTo
+    }
     liveState.baselineDone = liveState.baselineDone.filter((x) => x !== p)
     liveState.baselineScopes = (liveState.baselineScopes ?? []).filter((s) => !s.startsWith(`${p}:`))
     liveState.providerHealth[p].itemCount = 0

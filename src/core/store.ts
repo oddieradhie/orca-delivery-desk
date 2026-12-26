@@ -22,12 +22,28 @@ export const PANEL_POST_MAX_BYTES = 220 * 1024
 export const PANEL_RESULT_MAX_BYTES = 900 * 1024
 export const PANEL_MAX_OBJECTS = 8_500
 
-const MAX_SEEN_PER_PROVIDER = 500
+export const MAX_SEEN_PER_PROVIDER = 500
+export const MAX_SEEN_UP_TO_PER_PROVIDER = 1000
 // Up to 500 discovered GitHub repositories × 3 features (issues, pulls, actions).
 export const MAX_BASELINE_SCOPES = 1500
 const MAX_EVENTS = 200
 const MAX_TICKETS = 300
 const MAX_LINKS_PER_TICKET = 20
+
+export function seenBucketKey(ev: { ticketKey: string | null; repo?: string }): string {
+  if (ev.ticketKey) return canonicalTicketKey(ev.ticketKey)
+  if (ev.repo) return `repo:${ev.repo.toLowerCase()}`
+  return ''
+}
+
+export function isBeforeSeenUpTo(
+  ev: { ticketKey: string | null; repo?: string; timestamp: number },
+  map: Readonly<Record<string, number>> | undefined
+): boolean {
+  if (!map || !Number.isFinite(ev.timestamp) || ev.timestamp <= 0) return false
+  const cutoff = map[seenBucketKey(ev)]
+  return typeof cutoff === 'number' && Number.isFinite(cutoff) && cutoff > 0 && ev.timestamp < cutoff
+}
 
 function isDoneTicket(t: TicketRecord): boolean {
   const b = t.statusBucket ?? mapTicketBucket({ key: t.key, provider: t.provider, state: t.state, statusCategory: t.statusCategory })
@@ -70,6 +86,7 @@ export interface PersistedModeState {
   demoSeq: number
   followedKeys: string[]
   seenIds: Record<ProviderId, string[]>
+  seenUpTo?: Partial<Record<ProviderId, Record<string, number>>>
   unreadIds: string[]
   baselineDone: ProviderId[]
   baselineScopes?: string[]
@@ -331,6 +348,26 @@ export function normalizeLoadedState(raw: unknown): PersistedModeState {
     ? Array.from(new Set(obj.secretKnown.filter((x): x is ProviderId => (PROVIDER_IDS as readonly string[]).includes(x))))
     : undefined
 
+  let seenUpTo: Partial<Record<ProviderId, Record<string, number>>> | undefined
+  if (obj.seenUpTo && typeof obj.seenUpTo === 'object') {
+    const out: Partial<Record<ProviderId, Record<string, number>>> = {}
+    for (const p of PROVIDER_IDS) {
+      const rawMap = (obj.seenUpTo as Record<string, unknown>)[p]
+      if (!rawMap || typeof rawMap !== 'object') continue
+      const entries: Array<[string, number]> = []
+      for (const [k, v] of Object.entries(rawMap as Record<string, unknown>)) {
+        if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+          entries.push([k.slice(0, 160), v])
+        }
+      }
+      if (entries.length > 0) {
+        entries.sort((a, b) => b[1] - a[1])
+        out[p] = Object.fromEntries(entries.slice(0, MAX_SEEN_UP_TO_PER_PROVIDER))
+      }
+    }
+    if (Object.keys(out).length > 0) seenUpTo = out
+  }
+
   return {
     version: 1,
     ...(typeof obj.datasetVersion === 'number' ? { datasetVersion: obj.datasetVersion } : {}),
@@ -339,6 +376,7 @@ export function normalizeLoadedState(raw: unknown): PersistedModeState {
     demoSeq: typeof obj.demoSeq === 'number' && Number.isFinite(obj.demoSeq) && obj.demoSeq >= 0 ? Math.floor(obj.demoSeq) : 0,
     followedKeys,
     seenIds,
+    ...(seenUpTo !== undefined ? { seenUpTo } : {}),
     unreadIds,
     baselineDone,
     ...(baselineScopes !== undefined ? { baselineScopes } : {}),
@@ -440,6 +478,22 @@ export function trimForPersistence(state: PersistedModeState, maxBytes = STORAGE
   const seenIds = providerRecord((p): string[] =>
     Array.from(new Set((state.seenIds[p] ?? []).map((x) => clip(x, 300)))).slice(-MAX_SEEN_PER_PROVIDER)
   )
+  let seenUpTo: Partial<Record<ProviderId, Record<string, number>>> | undefined
+  if (state.seenUpTo && typeof state.seenUpTo === 'object') {
+    const out: Partial<Record<ProviderId, Record<string, number>>> = {}
+    for (const p of PROVIDER_IDS) {
+      const m = state.seenUpTo[p]
+      if (!m || typeof m !== 'object') continue
+      const entries = Object.entries(m)
+        .filter((e): e is [string, number] => typeof e[1] === 'number' && Number.isFinite(e[1]) && e[1] > 0)
+        .map(([k, v]): [string, number] => [clip(k, 160), v])
+      if (entries.length > 0) {
+        entries.sort((a, b) => b[1] - a[1])
+        out[p] = Object.fromEntries(entries.slice(0, MAX_SEEN_UP_TO_PER_PROVIDER))
+      }
+    }
+    if (Object.keys(out).length > 0) seenUpTo = out
+  }
   let followedKeys = Array.from(new Set(state.followedKeys.map((k) => canonicalTicketKey(clip(k, 80))))).slice(0, 200)
   let baselineScopes: string[] | undefined = Array.isArray(state.baselineScopes)
     ? Array.from(new Set(state.baselineScopes.filter((x): x is string => typeof x === 'string' && x.length > 0))).slice(-MAX_BASELINE_SCOPES)
@@ -470,6 +524,7 @@ export function trimForPersistence(state: PersistedModeState, maxBytes = STORAGE
     demoSeq: state.demoSeq,
     followedKeys,
     seenIds,
+    ...(seenUpTo !== undefined ? { seenUpTo } : {}),
     unreadIds: events.filter((e) => e.unread).map((e) => e.id).slice(0, MAX_EVENTS),
     baselineDone: Array.from(new Set(state.baselineDone)),
     ...(baselineScopes !== undefined ? { baselineScopes } : {}),
@@ -566,6 +621,7 @@ export function trimForPersistence(state: PersistedModeState, maxBytes = STORAGE
     followedKeys = []
     if (baselineScopes !== undefined) baselineScopes = []
     for (const p of PROVIDER_IDS) seenIds[p] = []
+    seenUpTo = undefined
     candidate = build()
   }
   return candidate

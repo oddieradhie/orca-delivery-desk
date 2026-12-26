@@ -1,5 +1,6 @@
 import { PROVIDER_NAMES, type ActivityEvent, type CorrelationInfo, type ProviderId, type TicketRecord } from '../protocol'
 import { canonicalTicketKey, nativeTrackerKey } from './keys'
+import { isBeforeSeenUpTo } from './store'
 
 // Jira and Linear events name their own ticket explicitly; GitHub only does so for issue/comment
 // events carrying a namespaced GH:owner/repo#N key. GitHub PR/review/Actions events carry a plain
@@ -141,6 +142,7 @@ export interface CorrelateInput {
   baselineDone: ReadonlySet<string>
   baselineScopes?: ReadonlySet<string>
   scopedBaselineProviders?: ReadonlySet<ProviderId>
+  seenUpTo?: Readonly<Partial<Record<ProviderId, Readonly<Record<string, number>>>>>
 }
 
 export interface CorrelateOutput {
@@ -424,6 +426,10 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
     }
 
     const isKnownUnread = input.existingUnreadById.has(rawEv.id)
+    const beforeSeenUpTo =
+      !isKnownUnread &&
+      input.seenUpTo !== undefined &&
+      isBeforeSeenUpTo({ ticketKey: resolvedKey, repo: rawEv.repo, timestamp: rawEv.timestamp }, input.seenUpTo[rawEv.provider])
     const scopeKey = input.scopedBaselineProviders?.has(rawEv.provider) ? eventBaselineScope(rawEv) : null
     const providerBaselined =
       scopeKey !== null && input.baselineScopes
@@ -433,13 +439,15 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
       ? false
       : isKnownUnread
         ? Boolean(input.existingUnreadById.get(rawEv.id))
-        : providerBaselined
+        : beforeSeenUpTo
+          ? false
+          : providerBaselined
 
     correlatedEvents.push({
       ...rawEv,
       ticketKey: resolvedKey,
       unread,
-      isBaseline: !isKnownUnread && !providerBaselined,
+      isBaseline: !isKnownUnread && !beforeSeenUpTo && !providerBaselined,
       correlation
     })
   }

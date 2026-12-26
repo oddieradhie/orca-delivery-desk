@@ -5800,4 +5800,133 @@ describe('worker integration', () => {
       globalThis.fetch = origFetch
     }
   })
+
+  test('many events (>500) stay read across restart, offline comments and same-timestamp ties still notify, and trimForPersistence preserves seenUpTo', async () => {
+    const origFetch = globalThis.fetch
+    let seq = 100
+    const baseMs = Date.now() - 400 * 3600_000
+    const iso = (ms: number) => new Date(ms).toISOString()
+    const db: Record<string, { t: Record<string, unknown>; c: Array<Record<string, unknown>>; h: Array<Record<string, unknown>> }> = {}
+    for (let i = 0; i < 90; i++) {
+      const key = `CD-${100 + i}`
+      const tMs = baseMs + (90 - i) * 3600_000
+      db[key] = {
+        t: { id: 100 + i, key, kind: 'task', title: `Task ${key}`, description: 'd', status: 'in_progress', sprint_id: 5, assignee_id: 35, created_by: 10, created_at: iso(tMs) },
+        c: [1, 2, 3, 4].map((j) => ({ id: ++seq, author_id: 10, body: `c${j}`, created_at: iso(tMs + j * 60_000) })),
+        h: [1, 2, 3].map((j) => ({ id: ++seq, actor_id: 10, field: 'status', old_value: 'todo', new_value: 'in_progress', created_at: iso(tMs + j * 60_000) }))
+      }
+    }
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string; params?: { name?: string; arguments?: { key?: string } } }
+      const rpc = (result: unknown) => new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      if (req.method === 'initialize') return rpc({ protocolVersion: '2025-03-26' })
+      if (req.method === 'notifications/initialized') return new Response('', { status: 202 })
+      if (req.method === 'tools/list') {
+        return rpc({
+          tools: [
+            { name: 'whoami', inputSchema: { type: 'object', properties: {} } },
+            { name: 'list_tickets', inputSchema: { type: 'object', properties: {} } },
+            { name: 'get_ticket', inputSchema: { type: 'object', properties: { key: { type: 'string' } }, additionalProperties: false } }
+          ]
+        })
+      }
+      if (req.method === 'tools/call' && req.params?.name === 'whoami') return rpc({ structuredContent: { id: 35 } })
+      if (req.method === 'tools/call' && req.params?.name === 'list_tickets') {
+        return rpc({ structuredContent: { tickets: Object.values(db).map((x) => x.t) } })
+      }
+      if (req.method === 'tools/call' && req.params?.name === 'get_ticket') {
+        const d = db[String(req.params.arguments?.key)]
+        return rpc({ structuredContent: { ticket: d.t, comments: d.c, history: d.h } })
+      }
+      return rpc({})
+    }) as typeof fetch
+
+    let h = await mountTestWorker(workerModule, {
+      secretProtection: 'os-keyring',
+      settings: {
+        ...DEFAULT_SETTINGS,
+        demoMode: false,
+        kerjanEnabled: true,
+        kerjanUrl: 'https://kerjan.example.invalid/mcp'
+      },
+      secrets: { 'kerjan.token': 'kj-many' }
+    })
+    try {
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      let snap = await h.request<AppSnapshot>('delivery.getState')
+      assert.equal(snap.events.length, 720)
+      assert.equal(snap.unreadCount, 0)
+
+      // One real fresh comment on CD-150.
+      const freshId = ++seq
+      db['CD-150'].c.push({ id: freshId, author_id: 10, body: 'fresh comment', created_at: iso(Date.now()) })
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      snap = await h.request<AppSnapshot>('delivery.getState')
+      assert.equal(snap.unreadCount, 1)
+      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 1)
+
+      // Restart with nothing changed -> stays 1 unread, 0 notifications (no old comments resurrected).
+      const saved = JSON.parse(JSON.stringify(h.data()))
+      await h.deactivate()
+      h = await mountTestWorker(workerModule, saved)
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      snap = await h.request<AppSnapshot>('delivery.getState')
+      assert.equal(snap.unreadCount, 1)
+      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 0)
+
+      // Same-timestamp comment on CD-149 (exact ms tie with CD-149's newest seen comment)
+      // plus offline comment on the oldest ticket CD-189 both still notify after restart.
+      const cd149Max = baseMs + (90 - 49) * 3600_000 + 4 * 60_000
+      const tieCommentId = ++seq
+      const oldestNewId = ++seq
+      const saved2 = JSON.parse(JSON.stringify(h.data()))
+      await h.deactivate()
+      db['CD-149'].c.push({ id: tieCommentId, author_id: 10, body: 'same-ms tie', created_at: iso(cd149Max) })
+      db['CD-189'].c.push({ id: oldestNewId, author_id: 10, body: 'offline on oldest', created_at: iso(Date.now()) })
+      h = await mountTestWorker(workerModule, saved2)
+      await h.request('delivery.pollProvider', { provider: 'kerjan' })
+      snap = await h.request<AppSnapshot>('delivery.getState')
+      assert.equal(snap.events.find((e) => e.id === `kerjan:comment:CD-149:${tieCommentId}`)?.unread, true)
+      assert.equal(snap.events.find((e) => e.id === `kerjan:comment:CD-189:${oldestNewId}`)?.unread, true)
+      assert.equal(snap.unreadCount, 3)
+      assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 1)
+
+      // Storage trimming preserves seenUpTo so reloading trimmed state does not resurrect old Jira events (>500).
+      const jiraState = createEmptyModeState()
+      jiraState.baselineDone = ['jira']
+      const poller = new PollingCoordinator()
+      const jiraEvents = Array.from({ length: 650 }, (_, i) => ({
+        id: `jira:comment:AB-${(i % 20) + 1}:c${i}`,
+        provider: 'jira' as const,
+        ticketKey: `JIRA:AB-${(i % 20) + 1}`,
+        kind: 'comment' as const,
+        title: 'New comment',
+        author: 'Sari',
+        subtitle: `Sari · AB-${(i % 20) + 1}`,
+        body: 'x'.repeat(200),
+        timestamp: 1_700_000_000_000 + Math.floor(i / 20) * 60_000
+      }))
+      const runners = Object.fromEntries(PROVIDER_IDS.map((p) => [p, {
+        id: p,
+        isEnabled: () => p === 'jira',
+        isConfigured: () => ({ ok: p === 'jira' }),
+        fetch: async () => ({ tickets: [], events: p === 'jira' ? jiraEvents : [] })
+      }])) as unknown as Parameters<PollingCoordinator['runOnce']>[0]['runners']
+      const hasSecret = Object.fromEntries(PROVIDER_IDS.map((p) => [p, p === 'jira'])) as Record<ProviderId, boolean>
+
+      await poller.runOnce({ settings: DEFAULT_SETTINGS, hasSecret, runners, state: jiraState })
+      assert.ok(jiraState.seenUpTo?.jira && Object.keys(jiraState.seenUpTo.jira).length === 20)
+
+      // Force trimForPersistence to drop events and non-boundary seenIds under tight byte cap.
+      const trimmed = trimForPersistence(jiraState, 40_000)
+      assert.ok(trimmed.seenUpTo?.jira && Object.keys(trimmed.seenUpTo.jira).length === 20)
+      const reloaded = normalizeLoadedState(JSON.parse(JSON.stringify(trimmed)))
+      const poller2 = new PollingCoordinator()
+      const res2 = await poller2.runOnce({ settings: DEFAULT_SETTINGS, hasSecret, runners, state: reloaded })
+      assert.equal(res2.newEvents.length, 0)
+    } finally {
+      await h.deactivate()
+      globalThis.fetch = origFetch
+    }
+  })
 })
