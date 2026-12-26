@@ -162,6 +162,8 @@
     destRequestId: 0,
     refreshPending: false,
     refreshInFlight: false,
+    countdownZeroAt: null,
+    countdownRefetchedFor: null,
     loading: true,
     loadError: null
   };
@@ -645,14 +647,34 @@
     if (!el || !snap) return;
     if (snap.polling) {
       el.textContent = '…';
+      state.countdownZeroAt = null;
       return;
     }
-    if (snap.paused || !snap.nextPollAt) {
-      el.textContent = 'Pause';
+    if (snap.paused) {
+      el.textContent = 'Paused';
+      state.countdownZeroAt = null;
       return;
     }
-    const sec = Math.max(0, Math.ceil((snap.nextPollAt - Date.now()) / 1000));
+    if (!snap.nextPollAt) {
+      el.textContent = 'Pending';
+      state.countdownZeroAt = null;
+      return;
+    }
+    const now = Date.now();
+    const sec = Math.max(0, Math.ceil((snap.nextPollAt - now) / 1000));
     el.textContent = sec + ' s';
+    if (sec > 0) {
+      state.countdownZeroAt = null;
+      return;
+    }
+    if (state.countdownZeroAt === null) {
+      state.countdownZeroAt = now;
+      return;
+    }
+    if (now - state.countdownZeroAt >= 3000 && state.countdownRefetchedFor !== snap.nextPollAt) {
+      state.countdownRefetchedFor = snap.nextPollAt;
+      void refreshSnapshotCoalesced();
+    }
   }
 
   function safeErrText(err) {
@@ -2916,9 +2938,16 @@
   function applyIncomingSnapshot(snap) {
     if (!snap) return;
     const prevProt = state.snapshot && state.snapshot.secretStatus && state.snapshot.secretStatus.protection;
+    const prevNextPoll = state.snapshot && state.snapshot.nextPollAt;
     const nextProt = snap.secretStatus && snap.secretStatus.protection;
     const protChanged = Boolean(nextProt && prevProt && prevProt !== nextProt);
     state.snapshot = snap;
+    if (snap.nextPollAt !== prevNextPoll) {
+      state.countdownZeroAt = null;
+      if (snap.nextPollAt && snap.nextPollAt > Date.now()) {
+        state.countdownRefetchedFor = null;
+      }
+    }
     const focusedSearch = document.activeElement && document.activeElement.id === 'searchInput';
     const selStart = focusedSearch ? document.activeElement.selectionStart : null;
     render();

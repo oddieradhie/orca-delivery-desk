@@ -191,6 +191,18 @@ export function truncateText(text: string, maxLen: number): string {
   return text.slice(0, Math.max(0, maxLen - 1)).trimEnd() + '…'
 }
 
+const PERSON_EMAIL_REGEX = /[^\s@]+@[^\s@]+\.[^\s@]+/
+
+export function sanitizePersonName(raw: unknown, extraSecrets: readonly string[] = [], maxLen = 80): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const collapsed = raw.replace(/\s+/g, ' ').trim()
+  if (!collapsed) return undefined
+  if (PERSON_EMAIL_REGEX.test(collapsed)) return undefined
+  const redacted = redactSecrets(collapsed, extraSecrets).trim()
+  if (!redacted) return undefined
+  return truncateText(redacted, maxLen)
+}
+
 export function extractLogTail(rawLog: string, maxLines = 18, maxChars = 1600, extraSecrets: readonly string[] = []): string {
   const cleaned = redactSecrets(rawLog, extraSecrets).replace(/\r\n/g, '\n')
   const lines = cleaned.split('\n').filter((line) => line.trim().length > 0)

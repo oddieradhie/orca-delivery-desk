@@ -2885,4 +2885,51 @@ window.orca.shell.openExternal = async function (url) {
       await page.close()
     }
   })
+
+  test('countdown shows Paused only when paused, Pending when unpaused without schedule, and refetches once when stuck at 0 s', async () => {
+    const snap = makeSnapshot({
+      paused: false,
+      polling: false,
+      nextPollAt: null
+    })
+    const scenario = `
+      window.__getStateCalls = 0;
+      window.__handlers['delivery.getState'] = async function () {
+        window.__getStateCalls += 1;
+        return JSON.parse(JSON.stringify(window.__snapshot));
+      };
+    `
+    const page = await openPage(snap, scenario)
+    try {
+      await waitFor(page, 'Boolean(document.getElementById("nextTick"))')
+      assert.equal(await page.evaluate<string>('document.getElementById("nextTick").textContent'), 'Pending')
+
+      // Paused shows "Paused".
+      await page.evaluate(`(() => {
+        const copy = JSON.parse(JSON.stringify(window.__snapshot));
+        copy.paused = true;
+        copy.nextPollAt = null;
+        window.__snapshot = copy;
+        window.__emitPlugin('delivery.state', copy);
+      })()`)
+      await waitFor(page, 'document.getElementById("nextTick").textContent === "Paused"')
+
+      // Stuck at 0 s while unpaused triggers a SINGLE refetch after ~3 s (no request loop).
+      await page.evaluate(`(() => {
+        window.__getStateCalls = 0;
+        const copy = JSON.parse(JSON.stringify(window.__snapshot));
+        copy.paused = false;
+        copy.polling = false;
+        copy.nextPollAt = Date.now() - 500;
+        window.__snapshot = copy;
+        window.__emitPlugin('delivery.state', copy);
+      })()`)
+      await waitFor(page, 'document.getElementById("nextTick").textContent === "0 s"')
+      await waitFor(page, 'window.__getStateCalls === 1', 5500)
+      await new Promise((r) => setTimeout(r, 1400))
+      assert.equal(await page.evaluate<number>('window.__getStateCalls'), 1, 'must refetch only once per stale nextPollAt (no loop)')
+    } finally {
+      await page.close()
+    }
+  })
 })

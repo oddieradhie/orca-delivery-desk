@@ -1,6 +1,6 @@
 import type { ActivityEvent, BadgeTone, DeliverySettings, ProviderFetchResult, TicketRecord } from '../protocol'
 import { linearTicketKey } from '../core/keys'
-import { redactSecrets, truncateText, validateExternalLink } from '../core/security'
+import { redactSecrets, sanitizePersonName, truncateText, validateExternalLink } from '../core/security'
 import { parseScopeList } from './gitlab'
 import { ProviderHttpError, parseRetryAfterMs, safeFetchText } from './http'
 
@@ -29,6 +29,7 @@ const ISSUES_QUERY = `query DeliveryIssues($teams: [String!], $since: DateTimeOr
       state { name type }
       team { key name }
       assignee { name }
+      creator { name }
       comments(first: ${COMMENTS_PER_ISSUE}) {
         nodes { id body createdAt updatedAt url user { name } }
       }
@@ -54,6 +55,7 @@ interface LinearIssue {
   state?: { name?: string; type?: string } | null
   team?: { key?: string; name?: string } | null
   assignee?: { name?: string } | null
+  creator?: { name?: string } | null
   comments?: { nodes?: LinearComment[] } | null
 }
 
@@ -193,8 +195,20 @@ function collectIssue(
   const issueUrl = validateExternalLink(issue.url)
   const teamKey = issue.team?.key ?? ''
   const assignee = redactSecrets(issue.assignee?.name ?? 'Unassigned', extraSecrets)
+  const assigneeName = sanitizePersonName(issue.assignee?.name, extraSecrets)
+  const creatorName = sanitizePersonName(issue.creator?.name, extraSecrets)
 
-  tickets.push({ key: ticketKey, title, state: statusName, tone, repo: '', url: issueUrl, updatedAt })
+  tickets.push({
+    key: ticketKey,
+    title,
+    state: statusName,
+    tone,
+    repo: '',
+    url: issueUrl,
+    ...(assigneeName ? { assignee: assigneeName } : {}),
+    ...(creatorName ? { creator: creatorName } : {}),
+    updatedAt
+  })
 
   events.push({
     id: `linear:status:${identifier}:${updatedAt}`,

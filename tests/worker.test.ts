@@ -4234,4 +4234,160 @@ describe('worker integration', () => {
       globalThis.fetch = origFetch
     }
   })
+
+  test('broadcasts after delivery.changed carry a future nextPollAt even when statusBar.update is delayed, and upgraded tickets without assignee/creator still load', async () => {
+    const origFetch = globalThis.fetch
+    let failPoll = false
+    let pollHits = 0
+    globalThis.fetch = (async () => {
+      pollHits += 1
+      if (failPoll) throw new Error('network down')
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }) as typeof fetch
+
+    const seenOnChanged: Array<{ paused: boolean; nextPollAt: number | null; diffMs: number | null }> = []
+    let h: Awaited<ReturnType<typeof mountTestWorker>> | null = null
+    const wrapped = {
+      default: (o: Parameters<typeof workerModule.default>[0]) => {
+        const origCall = o.host.call.bind(o.host)
+        const origPost = o.panels.post.bind(o.panels)
+        const host = {
+          ...o.host,
+          has: (m: string) => o.host.has(m as Parameters<typeof o.host.has>[0]),
+          call: async (m: string, p?: unknown) => {
+            if (m === 'statusBar.update') {
+              await new Promise((r) => setTimeout(r, 80))
+            }
+            return origCall(m as Parameters<typeof o.host.call>[0], p as never)
+          }
+        }
+        const panels = {
+          ...o.panels,
+          handle: o.panels.handle.bind(o.panels),
+          post: (ev: string, payload?: unknown) => {
+            origPost(ev, payload as never)
+            if (ev === 'delivery.changed' && h) {
+              setTimeout(() => {
+                void h!.request<AppSnapshot>('delivery.getState').then((s) => {
+                  seenOnChanged.push({
+                    paused: s.paused,
+                    nextPollAt: s.nextPollAt,
+                    diffMs: s.nextPollAt === null ? null : s.nextPollAt - Date.now()
+                  })
+                })
+              }, 5)
+            }
+          }
+        }
+        return workerModule.default(
+          new Proxy(o, {
+            get(target, prop) {
+              if (prop === 'host') return host
+              if (prop === 'panels') return panels
+              return Reflect.get(target, prop)
+            }
+          })
+        )
+      },
+      deactivate: workerModule.deactivate
+    }
+
+    const legacyState = createEmptyModeState()
+    legacyState.tickets = [
+      {
+        key: 'DEMO-LEGACY',
+        title: 'Legacy ticket without people fields',
+        state: 'todo',
+        tone: 'gray',
+        repo: '',
+        follow: false,
+        correlation: { status: 'cocok', reason: 'Primary' },
+        updatedAt: Date.now()
+      }
+    ]
+
+    h = await mountTestWorker(wrapped, {
+      secretProtection: 'os-keyring',
+      settings: {
+        ...DEFAULT_SETTINGS,
+        demoMode: false,
+        gitlabEnabled: true,
+        gitlabUrl: 'https://gitlab.example.invalid',
+        gitlabProjects: 'team/app',
+        pollIntervalSec: 30
+      },
+      secrets: { 'gitlab.token': 'gl-tok-countdown' },
+      storage: { 'deliveryDesk.live.v1': legacyState }
+    })
+
+    const waitForSeen = async (minCount = 1, timeoutMs = 400) => {
+      const start = Date.now()
+      while (seenOnChanged.length < minCount && Date.now() - start < timeoutMs) {
+        await new Promise((r) => setTimeout(r, 5))
+      }
+    }
+
+    try {
+      await waitForSeen(1)
+      // Initial broadcast in loadAll must already have a future nextPollAt.
+      assert.ok(seenOnChanged.length >= 1, 'initial delivery.changed must fire')
+      assert.equal(seenOnChanged[0].paused, false)
+      assert.ok(seenOnChanged[0].nextPollAt !== null && (seenOnChanged[0].diffMs ?? 0) > 20_000, `initial nextPollAt must be in the future: ${JSON.stringify(seenOnChanged[0])}`)
+
+      // Legacy ticket without assignee/creator loaded cleanly.
+      const initSnap = await h.request<AppSnapshot>('delivery.getState')
+      assert.equal(initSnap.tickets[0]?.key, 'DEMO-LEGACY')
+      assert.equal(initSnap.tickets[0]?.assignee, undefined)
+      assert.equal(initSnap.tickets[0]?.creator, undefined)
+
+      // Manual full poll while statusBar.update is delayed MUST broadcast an UPDATED (strictly later) nextPollAt.
+      const beforeManual = initSnap.nextPollAt!
+      await new Promise((r) => setTimeout(r, 20))
+      seenOnChanged.length = 0
+      await h.request('delivery.pollNow')
+      await waitForSeen(1)
+      assert.ok(seenOnChanged.length >= 1)
+      for (const s of seenOnChanged) {
+        assert.ok(s.nextPollAt !== null && s.nextPollAt > beforeManual, `manual poll nextPollAt must advance beyond ${beforeManual}: ${JSON.stringify(s)}`)
+      }
+
+      // Failed poll still broadcasts an updated future nextPollAt.
+      const beforeFail = (await h.request<AppSnapshot>('delivery.getState')).nextPollAt!
+      await new Promise((r) => setTimeout(r, 20))
+      failPoll = true
+      seenOnChanged.length = 0
+      await h.request('delivery.pollNow')
+      await waitForSeen(1)
+      assert.ok(seenOnChanged.length >= 1)
+      for (const s of seenOnChanged) {
+        assert.ok(s.nextPollAt !== null && s.nextPollAt > beforeFail, `failed poll nextPollAt must advance beyond ${beforeFail}: ${JSON.stringify(s)}`)
+      }
+
+      // Demo mode poll also broadcasts an updated future nextPollAt.
+      await h.request('delivery.updateSettings', { demoMode: true })
+      const beforeDemo = (await h.request<AppSnapshot>('delivery.getState')).nextPollAt!
+      await new Promise((r) => setTimeout(r, 20))
+      seenOnChanged.length = 0
+      await h.request('delivery.pollNow')
+      await waitForSeen(1)
+      assert.ok(seenOnChanged.length >= 1)
+      for (const s of seenOnChanged) {
+        assert.ok(s.nextPollAt !== null && s.nextPollAt > beforeDemo, `demo poll nextPollAt must advance beyond ${beforeDemo}: ${JSON.stringify(s)}`)
+      }
+
+      // Single-source Check keeps valid future nextPollAt.
+      await h.request('delivery.updateSettings', { demoMode: false })
+      failPoll = false
+      const beforeSingle = await h.request<AppSnapshot>('delivery.getState')
+      seenOnChanged.length = 0
+      await h.request('delivery.pollProvider', { provider: 'gitlab' })
+      await waitForSeen(1)
+      assert.ok(seenOnChanged.length >= 1)
+      assert.ok(seenOnChanged[0].nextPollAt !== null && seenOnChanged[0].nextPollAt === beforeSingle.nextPollAt)
+      assert.ok(pollHits >= 2)
+    } finally {
+      await h.deactivate()
+      globalThis.fetch = origFetch
+    }
+  })
 })

@@ -11,8 +11,10 @@ import {
 } from '../src/providers/gitlab'
 import { safeFetchText } from '../src/providers/http'
 import { buildJenkinsJobApiUrl, fetchJenkins, validateJenkinsConfig } from '../src/providers/jenkins'
+import { fetchGitHub } from '../src/providers/github'
 import { fetchJira, validateJiraConfig } from '../src/providers/jira'
 import { KERJAN_MAX_RESPONSE_BYTES, KerjanAssigneeCache, fetchKerjanMcp, parseMcpResponseBody, validateKerjanConfig } from '../src/providers/kerjan'
+import { fetchLinear } from '../src/providers/linear'
 
 function makeResponse(body: string, init: { status?: number; headers?: Record<string, string> } = {}): Response {
   return new Response(body, {
@@ -1826,5 +1828,147 @@ describe('providers (synthetic fixtures)', () => {
     )
     assert.equal(sortedRes.tickets[7].state, 'done')
     assert.equal(sortedRes.tickets.some((t) => t.key === 'DEMO-1'), false, 'oldest done ticket should be sliced off at 20')
+  })
+
+  test('ticket people (assignee/creator) are resolved via list_members for Kerjan, populated for Jira/Linear/GitHub, redacted, bounded, and never emails', async () => {
+    // 1. Kerjan list_members only called when advertised, cached by URL+token, never stores member list or emails.
+    const cache = new KerjanAssigneeCache()
+    let memberCalls = 0
+    const kerjanTools = [
+      { name: 'whoami', inputSchema: { type: 'object', properties: {} } },
+      { name: 'list_members', inputSchema: { type: 'object', properties: {} } },
+      { name: 'list_tickets', inputSchema: { type: 'object', properties: { assignee_id: { type: 'integer' } } } },
+      { name: 'get_ticket', inputSchema: { type: 'object', additionalProperties: false } }
+    ]
+    const makeRpc = (id: unknown, result: unknown) => makeResponse(JSON.stringify({ jsonrpc: '2.0', id, result }))
+    const longName = 'Very Long Synthetic Display Name '.repeat(4)
+    const kjFetch: typeof fetch = async (_url, init) => {
+      const req = JSON.parse(String(init?.body ?? '{}')) as { id?: unknown; method?: string; params?: { name?: string } }
+      if (req.method === 'initialize') return makeRpc(req.id, { protocolVersion: '2025-03-26' })
+      if (req.method === 'notifications/initialized') return new Response('', { status: 202 })
+      if (req.method === 'tools/list') return makeRpc(req.id, { tools: kerjanTools })
+      if (req.method === 'tools/call' && req.params?.name === 'whoami') return makeRpc(req.id, { structuredContent: { id: 1 } })
+      if (req.method === 'tools/call' && req.params?.name === 'list_members') {
+        memberCalls += 1
+        return makeRpc(req.id, {
+          structuredContent: {
+            members: [
+              { id: 1, name: 'Alice Example', email: 'alice@example.invalid' },
+              { id: 2, name: 'bob@example.invalid' },
+              { id: 3, name: longName }
+            ]
+          }
+        })
+      }
+      if (req.method === 'tools/call' && req.params?.name === 'list_tickets') {
+        return makeRpc(req.id, {
+          structuredContent: {
+            tickets: [
+              { id: 10, key: 'DEMO-10', title: 'Assigned', status: 'in_progress', assignee_id: 1, created_by: 3 },
+              { id: 11, key: 'DEMO-11', title: 'Email suppressed', status: 'todo', assignee_id: 2, created_by: 999 }
+            ]
+          }
+        })
+      }
+      return makeRpc(req.id, {})
+    }
+    const kjSettings: DeliverySettings = { ...DEFAULT_SETTINGS, kerjanEnabled: true, kerjanUrl: 'https://kerjan.example.invalid/mcp' }
+    const kj1 = await fetchKerjanMcp({ settings: kjSettings, token: 'kj-mem-tok', assigneeCache: cache, fetchImpl: kjFetch })
+    assert.equal(memberCalls, 1)
+    const t10 = kj1.tickets.find((t) => t.key === 'DEMO-10')!
+    const t11 = kj1.tickets.find((t) => t.key === 'DEMO-11')!
+    assert.equal(t10.assignee, 'Alice Example')
+    assert.ok(t10.creator && t10.creator.length <= 80)
+    assert.equal('assignee' in t11, false, 'email must be omitted')
+    assert.equal('creator' in t11, false, 'unknown id must be omitted')
+    assert.ok(!JSON.stringify(kj1).includes('alice@example.invalid'))
+    assert.ok(!JSON.stringify(kj1).includes('bob@example.invalid'))
+
+    // Cache hit for same URL+token; cleared when token changes.
+    await fetchKerjanMcp({ settings: kjSettings, token: 'kj-mem-tok', assigneeCache: cache, fetchImpl: kjFetch })
+    assert.equal(memberCalls, 1)
+    await fetchKerjanMcp({ settings: kjSettings, token: 'kj-mem-tok-2', assigneeCache: cache, fetchImpl: kjFetch })
+    assert.equal(memberCalls, 2)
+
+    // 2. Jira populates assignee + creator (or reporter fallback), omits emails.
+    const jiraRes = await fetchJira({
+      settings: {
+        ...DEFAULT_SETTINGS,
+        jiraEnabled: true,
+        jiraUrl: 'https://demo-site.atlassian.net',
+        jiraEmail: 'reader@example.invalid',
+        jiraProjects: 'SYN'
+      },
+      token: 'jira-tok-secret',
+      fetchImpl: async () =>
+        makeResponse(JSON.stringify({
+          isLast: true,
+          issues: [
+            {
+              key: 'SYN-1',
+              fields: {
+                summary: 'Jira ticket',
+                status: { name: 'In Progress', statusCategory: { key: 'indeterminate' } },
+                project: { key: 'SYN' },
+                assignee: { displayName: 'Cara Synth' },
+                creator: { displayName: 'Dan Synth' }
+              }
+            },
+            {
+              key: 'SYN-2',
+              fields: {
+                summary: 'Fallback reporter',
+                status: { name: 'To Do', statusCategory: { key: 'new' } },
+                project: { key: 'SYN' },
+                assignee: { displayName: 'cara@example.invalid' },
+                reporter: { displayName: 'Eve jira-tok-secret' }
+              }
+            }
+          ]
+        }))
+    })
+    assert.equal(jiraRes.tickets[0].assignee, 'Cara Synth')
+    assert.equal(jiraRes.tickets[0].creator, 'Dan Synth')
+    assert.equal('assignee' in jiraRes.tickets[1], false)
+    assert.ok(jiraRes.tickets[1].creator && !jiraRes.tickets[1].creator.includes('jira-tok-secret'))
+
+    // 3. Linear populates assignee + creator, omits when missing.
+    const linearRes = await fetchLinear({
+      settings: { ...DEFAULT_SETTINGS, linearEnabled: true, linearTeams: 'ENG' },
+      token: 'lin-tok-secret',
+      fetchImpl: async () =>
+        makeResponse(JSON.stringify({
+          data: {
+            issues: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [
+                { id: '1', identifier: 'ENG-1', title: 'Linear item', state: { name: 'Started', type: 'started' }, team: { key: 'ENG' }, assignee: { name: 'Fay Synth' }, creator: { name: 'Gus Synth' } },
+                { id: '2', identifier: 'ENG-2', title: 'Unassigned', state: { name: 'Todo', type: 'unstarted' }, team: { key: 'ENG' }, assignee: null, creator: { name: 'x@example.invalid' } }
+              ]
+            }
+          }
+        }))
+    })
+    assert.equal(linearRes.tickets[0].assignee, 'Fay Synth')
+    assert.equal(linearRes.tickets[0].creator, 'Gus Synth')
+    assert.equal('assignee' in linearRes.tickets[1], false)
+    assert.equal('creator' in linearRes.tickets[1], false)
+
+    // 4. GitHub populates assignee + creator, omits when absent.
+    const ghRes = await fetchGitHub({
+      settings: { ...DEFAULT_SETTINGS, githubEnabled: true, githubRepos: 'example/svc', githubIssuesEnabled: true, githubPullsEnabled: false, githubActionsEnabled: false },
+      token: 'gh-tok-secret',
+      fetchImpl: async (url) => {
+        if (String(url).includes('/comments')) return makeResponse('[]')
+        return makeResponse(JSON.stringify([
+          { number: 12, title: 'Issue twelve', state: 'open', updated_at: new Date().toISOString(), user: { login: 'octo-creator' }, assignee: { login: 'octo-assignee' } },
+          { number: 13, title: 'No assignee', state: 'open', updated_at: new Date().toISOString(), user: { login: 'dev@example.invalid' } }
+        ]))
+      }
+    })
+    assert.equal(ghRes.tickets[0].assignee, 'octo-assignee')
+    assert.equal(ghRes.tickets[0].creator, 'octo-creator')
+    assert.equal('assignee' in ghRes.tickets[1], false)
+    assert.equal('creator' in ghRes.tickets[1], false)
   })
 })

@@ -76,6 +76,8 @@ export interface TicketRecord {
   tone: BadgeTone
   repo: string
   url?: string
+  assignee?: string
+  creator?: string
   follow: boolean
   mr?: {
     provider?: ProviderId

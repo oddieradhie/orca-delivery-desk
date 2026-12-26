@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { ActivityEvent, BadgeTone, DeliverySettings, ProviderFetchResult, TicketRecord } from '../protocol'
 import { APP_BRAND, APP_VERSION } from '../protocol'
-import { redactSecrets, truncateText, validateExternalLink, validateServiceUrl } from '../core/security'
+import { redactSecrets, sanitizePersonName, truncateText, validateExternalLink, validateServiceUrl } from '../core/security'
 import { ProviderHttpError, safeFetchText } from './http'
 
 const MCP_PROTOCOL_VERSION = '2025-03-26'
@@ -23,22 +23,47 @@ function hashToken(token: string): string {
 
 export class KerjanAssigneeCache {
   private entry: { url: string; tokenHash: string; assigneeId: number } | null = null
+  private membersEntry: { url: string; tokenHash: string; members: Map<number, string> } | null = null
 
   public get(url: string, token: string): number | null {
     if (!this.entry) return null
     if (this.entry.url !== url || this.entry.tokenHash !== hashToken(token)) {
       this.entry = null
+      this.membersEntry = null
       return null
     }
     return this.entry.assigneeId
   }
 
   public set(url: string, token: string, assigneeId: number): void {
-    this.entry = { url, tokenHash: hashToken(token), assigneeId }
+    const tokenHash = hashToken(token)
+    if (this.membersEntry && (this.membersEntry.url !== url || this.membersEntry.tokenHash !== tokenHash)) {
+      this.membersEntry = null
+    }
+    this.entry = { url, tokenHash, assigneeId }
+  }
+
+  public getMembers(url: string, token: string): Map<number, string> | null {
+    if (!this.membersEntry) return null
+    if (this.membersEntry.url !== url || this.membersEntry.tokenHash !== hashToken(token)) {
+      this.entry = null
+      this.membersEntry = null
+      return null
+    }
+    return this.membersEntry.members
+  }
+
+  public setMembers(url: string, token: string, members: Map<number, string>): void {
+    const tokenHash = hashToken(token)
+    if (this.entry && (this.entry.url !== url || this.entry.tokenHash !== tokenHash)) {
+      this.entry = null
+    }
+    this.membersEntry = { url, tokenHash, members }
   }
 
   public clear(): void {
     this.entry = null
+    this.membersEntry = null
   }
 }
 
@@ -638,6 +663,67 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
   const rawList = filterAndSortKerjanTickets(unfilteredList).slice(0, options.maxTicketDetails ?? 20)
   const getTicketKeyArg = pickGetTicketKeyArgName(getTicketSchema)
 
+  let memberMap: Map<number, string> | null = null
+  if (rawList.length > 0 && loadedSchemas.has('list_members')) {
+    memberMap = options.assigneeCache?.getMembers(urlCheck.url, token) ?? null
+    if (!memberMap) {
+      try {
+        const rawMembers = await callTool('list_members', {})
+        const list = Array.isArray(rawMembers)
+          ? rawMembers
+          : rawMembers && typeof rawMembers === 'object' && Array.isArray((rawMembers as RawRecord).members)
+            ? ((rawMembers as RawRecord).members as unknown[])
+            : []
+        const map = new Map<number, string>()
+        for (const m of list) {
+          if (!m || typeof m !== 'object') continue
+          const rec = m as RawRecord
+          const id = typeof rec.id === 'number' && Number.isSafeInteger(rec.id) && rec.id > 0 ? rec.id : null
+          const name = sanitizePersonName(rec.name ?? rec.display_name ?? rec.displayName, extraSecrets)
+          if (id !== null && name) map.set(id, name)
+        }
+        memberMap = map
+        options.assigneeCache?.setMembers(urlCheck.url, token, map)
+      } catch (err) {
+        if (err instanceof ProviderHttpError && err.status === 401) throw err
+        memberMap = null
+      }
+    }
+  }
+
+  const resolvePerson = (
+    detailRec: RawRecord,
+    itemRec: RawRecord,
+    nameKeys: readonly string[],
+    idKeys: readonly string[]
+  ): string | undefined => {
+    for (const src of [detailRec, itemRec]) {
+      for (const k of nameKeys) {
+        const v = src[k]
+        if (typeof v === 'string') {
+          const clean = sanitizePersonName(v, extraSecrets)
+          if (clean) return clean
+        } else if (v && typeof v === 'object') {
+          const obj = v as RawRecord
+          const clean = sanitizePersonName(obj.name ?? obj.display_name ?? obj.displayName, extraSecrets)
+          if (clean) return clean
+        }
+      }
+    }
+    if (memberMap) {
+      for (const src of [detailRec, itemRec]) {
+        for (const k of idKeys) {
+          const idVal = src[k]
+          if (typeof idVal === 'number' && Number.isSafeInteger(idVal) && idVal > 0) {
+            const looked = memberMap.get(idVal)
+            if (looked) return looked
+          }
+        }
+      }
+    }
+    return undefined
+  }
+
   const tickets: Omit<TicketRecord, 'follow' | 'correlation'>[] = []
   const events: Omit<ActivityEvent, 'unread' | 'isBaseline' | 'correlation'>[] = []
   const now = Date.now()
@@ -677,6 +763,8 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
       urlCheck.url
     )
     const updatedAt = parseTimestamp(detail.updated_at ?? detail.updatedAt ?? item.updated_at ?? item.updatedAt, now)
+    const assignee = resolvePerson(detail, item, ['assignee_name', 'assigneeName', 'assignee'], ['assignee_id', 'assigneeId'])
+    const creator = resolvePerson(detail, item, ['creator_name', 'creatorName', 'creator', 'created_by'], ['created_by', 'createdBy', 'creator_id', 'creatorId'])
 
     tickets.push({
       key: baseKey,
@@ -685,6 +773,8 @@ export async function fetchKerjanMcp(options: KerjanProviderOptions): Promise<Pr
       tone: mapTicketTone(state),
       repo,
       url,
+      ...(assignee ? { assignee } : {}),
+      ...(creator ? { creator } : {}),
       updatedAt
     })
 

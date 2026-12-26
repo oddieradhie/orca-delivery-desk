@@ -1,6 +1,6 @@
 import type { ActivityEvent, BadgeTone, DeliverySettings, ProviderFetchResult, TicketRecord } from '../protocol'
 import { jiraTicketKey } from '../core/keys'
-import { redactSecrets, truncateText, validateExternalLink, validateServiceUrl } from '../core/security'
+import { redactSecrets, sanitizePersonName, truncateText, validateExternalLink, validateServiceUrl } from '../core/security'
 import { parseScopeList } from './gitlab'
 import { ProviderHttpError, safeFetchText } from './http'
 
@@ -44,6 +44,8 @@ interface JiraIssue {
     status?: { name?: string; statusCategory?: { key?: string } }
     project?: { key?: string; name?: string }
     assignee?: { displayName?: string } | null
+    creator?: { displayName?: string } | null
+    reporter?: { displayName?: string } | null
     comment?: { comments?: JiraComment[] }
   }
 }
@@ -162,7 +164,7 @@ export async function fetchJira(options: JiraProviderOptions): Promise<ProviderF
     const body: Record<string, unknown> = {
       jql,
       maxResults: PAGE_SIZE,
-      fields: ['summary', 'status', 'updated', 'project', 'assignee', 'comment']
+      fields: ['summary', 'status', 'updated', 'project', 'assignee', 'creator', 'reporter', 'comment']
     }
     if (nextPageToken) body.nextPageToken = nextPageToken
     let res
@@ -261,6 +263,8 @@ function collectIssue(
   const issueUrl = validateExternalLink(`${baseUrl}/browse/${encodeURIComponent(key)}`)
   const projectKey = fields.project?.key ?? ''
   const assignee = redactSecrets(fields.assignee?.displayName ?? 'Unassigned', extraSecrets)
+  const assigneeName = sanitizePersonName(fields.assignee?.displayName, extraSecrets)
+  const creatorName = sanitizePersonName(fields.creator?.displayName ?? fields.reporter?.displayName, extraSecrets)
 
   tickets.push({
     key: ticketKey,
@@ -269,6 +273,8 @@ function collectIssue(
     tone,
     repo: '',
     url: issueUrl,
+    ...(assigneeName ? { assignee: assigneeName } : {}),
+    ...(creatorName ? { creator: creatorName } : {}),
     updatedAt
   })
 

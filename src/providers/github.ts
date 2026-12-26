@@ -11,7 +11,7 @@ import type {
 } from '../protocol'
 import { extractTicketKeys } from '../core/correlate'
 import { githubTicketKey } from '../core/keys'
-import { redactSecrets, sanitizeErrorMessage, truncateText, validateExternalLink } from '../core/security'
+import { redactSecrets, sanitizeErrorMessage, sanitizePersonName, truncateText, validateExternalLink } from '../core/security'
 import { parseScopeList } from './gitlab'
 import { ProviderHttpError, safeFetchText } from './http'
 
@@ -67,7 +67,9 @@ interface GitHubIssue {
   state?: string
   html_url?: string
   updated_at?: string
-  user?: { login?: string } | null
+  user?: { login?: string; name?: string } | null
+  assignee?: { login?: string; name?: string } | null
+  assignees?: Array<{ login?: string; name?: string }> | null
   pull_request?: unknown
 }
 
@@ -884,6 +886,11 @@ function collectIssue(
   const issueUrl = validateExternalLink(issue.html_url)
   const author = redactSecrets(issue.user?.login ?? 'GitHub', extraSecrets)
   const stateLabel = closed ? 'Closed' : 'Open'
+  const assigneeName = sanitizePersonName(
+    issue.assignee?.name || issue.assignee?.login || issue.assignees?.[0]?.name || issue.assignees?.[0]?.login,
+    extraSecrets
+  )
+  const creatorName = sanitizePersonName(issue.user?.name || issue.user?.login, extraSecrets)
 
   tickets.push({
     key: ticketKey,
@@ -892,6 +899,8 @@ function collectIssue(
     tone: closed ? 'violet' : 'blue',
     repo,
     url: issueUrl,
+    ...(assigneeName ? { assignee: assigneeName } : {}),
+    ...(creatorName ? { creator: creatorName } : {}),
     updatedAt
   })
 

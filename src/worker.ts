@@ -636,6 +636,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   const runPoll = async (manual: boolean): Promise<AppSnapshot> => {
     if (disposed) return buildSnapshot()
     if (settings.demoMode) {
+      let scheduled = false
       try {
         ensureDemoSeeded()
         // L8: Continue persisted demoSeq across worker restarts (skip already-present IDs too).
@@ -674,13 +675,17 @@ export default function activate(orca: OrcaWorkerApi): void {
             if (advanced) await persistModeState('demo')
           }
         }
+        if (!disposed) {
+          scheduleNextPoll()
+          scheduled = true
+        }
         try {
           await broadcastState()
         } catch (err) {
           logWorkerError('demo broadcast failed', err)
         }
       } finally {
-        if (!disposed) scheduleNextPoll()
+        if (!scheduled && !disposed) scheduleNextPoll()
       }
       return buildSnapshot()
     }
@@ -716,6 +721,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
 
     activePollKind = 'full'
+    let scheduled = false
     try {
       const res = await poller.runOnce({
         manual,
@@ -739,6 +745,11 @@ export default function activate(orca: OrcaWorkerApi): void {
           logWorkerError('notification failed', err)
         }
       }
+      activePollKind = 'none'
+      if (!disposed) {
+        scheduleNextPoll()
+        scheduled = true
+      }
       try {
         await broadcastState()
       } catch (err) {
@@ -746,9 +757,19 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
     } catch (err) {
       logWorkerError('full poll failed', err)
-    } finally {
       activePollKind = 'none'
       if (!disposed) {
+        scheduleNextPoll()
+        scheduled = true
+      }
+      try {
+        await broadcastState()
+      } catch (bErr) {
+        logWorkerError('failed-poll broadcast failed', bErr)
+      }
+    } finally {
+      activePollKind = 'none'
+      if (!scheduled && !disposed) {
         scheduleNextPoll()
       }
     }
@@ -1004,8 +1025,8 @@ export default function activate(orca: OrcaWorkerApi): void {
 
     syncProviderHealth()
 
-    await broadcastState()
     scheduleNextPoll()
+    await broadcastState()
   }
 
   const initPromise = loadAll()
@@ -1177,6 +1198,9 @@ export default function activate(orca: OrcaWorkerApi): void {
         } catch (err) {
           logWorkerError('single check notification failed', err)
         }
+      }
+      if (!disposed && !queuedFullPoll && !currentModeState().paused && (nextPollAt === null || nextPollAt <= Date.now())) {
+        scheduleNextPoll()
       }
       try {
         await broadcastState()
