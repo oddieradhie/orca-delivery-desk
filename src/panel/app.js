@@ -1430,6 +1430,33 @@
     scrollTargetCommentOnce();
   }
 
+  function domElementMatchesHtml(el, nextHtml) {
+    if (el && el.__ddHtml === nextHtml) return { match: true, nextEl: null };
+    const tmp = document.createElement('div');
+    tmp.innerHTML = nextHtml;
+    const nextEl = tmp.firstElementChild;
+    if (el && nextEl && el.outerHTML === nextEl.outerHTML) {
+      el.__ddHtml = nextHtml;
+      return { match: true, nextEl: null };
+    }
+    if (nextEl) nextEl.__ddHtml = nextHtml;
+    return { match: false, nextEl };
+  }
+
+  function refreshAfterTicketWrite(key) {
+    if (state.detailOpen && state.selectedTicketKey === key) {
+      rerenderDetailPreservingTyping(key);
+      if (state.snapshot) {
+        patchShellInPlace(state.snapshot);
+        if (state.tab !== 'board' && state.tab !== 'sprint' && state.tab !== 'backlog') {
+          renderItems(state.snapshot);
+        }
+      }
+      return;
+    }
+    render();
+  }
+
   function patchDetailContentSlotInPlace(key) {
     const slot = document.getElementById('detailContentSlot');
     if (!slot || state.selectedTicketKey !== key || !state.snapshot) return false;
@@ -1467,16 +1494,11 @@
     const nextErrHtml = renderDetailReloadErrorHtml(key, provider, data, err);
     const curErrEl = slot.querySelector('[data-detail-reload-error]');
     if (nextErrHtml) {
-      if (!curErrEl || curErrEl.__ddHtml !== nextErrHtml) {
-        const tmp = document.createElement('div');
-        tmp.innerHTML = nextErrHtml;
-        const newEl = tmp.firstElementChild;
-        if (newEl) {
-          newEl.__ddHtml = nextErrHtml;
-          if (curErrEl) curErrEl.replaceWith(newEl);
-          else slot.insertBefore(newEl, descSec);
-          mutated = true;
-        }
+      const cmp = domElementMatchesHtml(curErrEl, nextErrHtml);
+      if (!cmp.match && cmp.nextEl) {
+        if (curErrEl) curErrEl.replaceWith(cmp.nextEl);
+        else slot.insertBefore(cmp.nextEl, descSec);
+        mutated = true;
       }
     } else if (curErrEl) {
       curErrEl.remove();
@@ -1502,14 +1524,11 @@
       : '<div class="detail-empty tiny">No description.</div>';
     const descHead = descSec.firstElementChild;
     const curDescBody = descHead ? descHead.nextElementSibling : null;
-    if (!curDescBody || curDescBody.__ddHtml !== nextDescHtml) {
-      const tmp = document.createElement('div');
-      tmp.innerHTML = nextDescHtml;
-      const newDescBody = tmp.firstElementChild;
-      if (newDescBody) {
-        newDescBody.__ddHtml = nextDescHtml;
-        if (curDescBody) curDescBody.replaceWith(newDescBody);
-        else descSec.appendChild(newDescBody);
+    {
+      const cmp = domElementMatchesHtml(curDescBody, nextDescHtml);
+      if (!cmp.match && cmp.nextEl) {
+        if (curDescBody) curDescBody.replaceWith(cmp.nextEl);
+        else descSec.appendChild(cmp.nextEl);
         mutated = true;
       }
     }
@@ -1557,20 +1576,12 @@
         const cHtml = renderSingleCommentHtml(c, targetSuffix, targetEv);
         let node = existingById.get(cid);
         if (node) {
-          const prevSig = node.__ddHtml || node.outerHTML;
-          if (prevSig !== cHtml) {
-            const tmp = document.createElement('div');
-            tmp.innerHTML = cHtml;
-            const replacement = tmp.firstElementChild;
-            if (replacement) {
-              replacement.__ddHtml = cHtml;
-              if (cursor === node) cursor = replacement;
-              node.replaceWith(replacement);
-              node = replacement;
-              mutated = true;
-            }
-          } else {
-            node.__ddHtml = cHtml;
+          const cmp = domElementMatchesHtml(node, cHtml);
+          if (!cmp.match && cmp.nextEl) {
+            if (cursor === node) cursor = cmp.nextEl;
+            node.replaceWith(cmp.nextEl);
+            node = cmp.nextEl;
+            mutated = true;
           }
         } else {
           const tmp = document.createElement('div');
@@ -1608,16 +1619,11 @@
       : '';
     const curTruncEl = commentsSec.querySelector('[data-detail-truncated]');
     if (nextTruncHtml) {
-      if (!curTruncEl || curTruncEl.__ddHtml !== nextTruncHtml) {
-        const tmp = document.createElement('div');
-        tmp.innerHTML = nextTruncHtml;
-        const newTrunc = tmp.firstElementChild;
-        if (newTrunc) {
-          newTrunc.__ddHtml = nextTruncHtml;
-          if (curTruncEl) curTruncEl.replaceWith(newTrunc);
-          else commentsSec.appendChild(newTrunc);
-          mutated = true;
-        }
+      const cmp = domElementMatchesHtml(curTruncEl, nextTruncHtml);
+      if (!cmp.match && cmp.nextEl) {
+        if (curTruncEl) curTruncEl.replaceWith(cmp.nextEl);
+        else commentsSec.appendChild(cmp.nextEl);
+        mutated = true;
       }
     } else if (curTruncEl) {
       curTruncEl.remove();
@@ -1630,7 +1636,10 @@
     scrollTargetCommentOnce();
     updateNewCommentsButton(key);
     return true;
-    } catch {
+    } catch (patchErr) {
+      const errName = patchErr && patchErr.name ? String(patchErr.name) : 'Error';
+      const errMsg = patchErr && patchErr.message ? String(patchErr.message) : String(patchErr);
+      console.warn('Delivery Desk: detail content patch failed, falling back to full render:', errName, errMsg);
       rerenderDetailPreservingTyping(key, anchor);
       return true;
     }
@@ -1685,7 +1694,10 @@
       if (ticket) {
         updateNewCommentsButton(ticket.key);
       }
-    } catch {
+    } catch (patchErr) {
+      const errName = patchErr && patchErr.name ? String(patchErr.name) : 'Error';
+      const errMsg = patchErr && patchErr.message ? String(patchErr.message) : String(patchErr);
+      console.warn('Delivery Desk: detail patch failed, falling back to full render:', errName, errMsg);
       rerenderDetailPreservingTyping(state.selectedTicketKey, headAnchor);
     }
   }
@@ -1817,9 +1829,27 @@
         const prevIds = prevLoaded && Array.isArray(prevLoaded.comments)
           ? new Set(prevLoaded.comments.map((c) => String(c.id)))
           : null;
-        const addedIds = prevIds && Array.isArray(res.comments)
-          ? res.comments.map((c) => String(c.id)).filter((id) => !prevIds.has(id))
+        const addedComments = prevIds && Array.isArray(res.comments)
+          ? res.comments.filter((c) => !prevIds.has(String(c.id)))
           : [];
+        const ownBody = opts && typeof opts.ownCommentBody === 'string' ? opts.ownCommentBody.trim() : '';
+        const ownIdSuffixes = new Set(
+          Array.isArray(opts && opts.ownWrittenEventIds)
+            ? opts.ownWrittenEventIds.map((eid) => String(eid).split(':').pop()).filter(Boolean)
+            : []
+        );
+        let skippedOwn = false;
+        const addedIds = addedComments
+          .filter((c) => {
+            const cid = String(c.id);
+            if (ownIdSuffixes.has(cid)) return false;
+            if (ownBody && !skippedOwn && typeof c.body === 'string' && c.body.trim() === ownBody) {
+              skippedOwn = true;
+              return false;
+            }
+            return true;
+          })
+          .map((c) => String(c.id));
         td.dataByKey[key] = {
           ...res,
           fetchedForUpdatedAt: Math.max(baseUpdatedAt, (typeof res.updatedAt === 'number' ? res.updatedAt : 0))
@@ -4214,19 +4244,19 @@
       const statusId = action === 'submit-write-status' ? draft.statusId : el.getAttribute('data-status-id');
       if (!statusId) {
         tw.feedbackByKey[key] = { ok: false, message: 'Choose a status first.' };
-        render();
+        refreshAfterTicketWrite(key);
         return;
       }
       const opt = (meta.statusOptions || []).find((o) => o.id === statusId);
       const confirmed = action === 'confirm-status-done';
       if (opt && opt.confirmFinal && !confirmed) {
         tw.confirmDoneByKey[key] = statusId;
-        render();
+        refreshAfterTicketWrite(key);
         return;
       }
       delete tw.confirmDoneByKey[key];
       tw.busyByKey[key] = true;
-      render();
+      refreshAfterTicketWrite(key);
       try {
         const res = await req('delivery.updateTicketStatus', {
           provider: prov,
@@ -4257,7 +4287,7 @@
       } finally {
         tw.busyByKey[key] = false;
       }
-      render();
+      refreshAfterTicketWrite(key);
       return;
     }
 
@@ -4272,11 +4302,11 @@
       const body = String(draft.comment || '').trim();
       if (!body) {
         tw.feedbackByKey[key] = { ok: false, message: 'Write a comment before sending.' };
-        render();
+        refreshAfterTicketWrite(key);
         return;
       }
       tw.busyByKey[key] = true;
-      render();
+      refreshAfterTicketWrite(key);
       try {
         const res = await req('delivery.addTicketComment', { provider: prov, ticketKey: key, binding: meta.binding, body });
         tw.feedbackByKey[key] = { ok: Boolean(res.ok), message: res.message };
@@ -4286,14 +4316,14 @@
           state.snapshot = await req('delivery.getState');
         }
         if (res.ok) {
-          void loadTicketDetail(key, prov, { force: true });
+          void loadTicketDetail(key, prov, { force: true, ownCommentBody: body, ownWrittenEventIds: res.writtenEventIds });
         }
       } catch (err) {
         tw.feedbackByKey[key] = { ok: false, message: safeErrText(err) };
       } finally {
         tw.busyByKey[key] = false;
       }
-      render();
+      refreshAfterTicketWrite(key);
       return;
     }
 
@@ -4340,7 +4370,7 @@
         ...(meta.ticket.assigneeSupported ? { assigneeId: draft.assigneeId || null } : {})
       };
       tw.busyByKey[key] = true;
-      render();
+      refreshAfterTicketWrite(key);
       try {
         const res = await req('delivery.editTicket', {
           provider: prov,
@@ -4382,7 +4412,7 @@
       } finally {
         tw.busyByKey[key] = false;
       }
-      render();
+      refreshAfterTicketWrite(key);
       return;
     }
 

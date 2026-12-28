@@ -6175,4 +6175,269 @@ window.orca.shell.openExternal = async function (url) {
       await page.close()
     }
   })
+
+  test('auto refresh v0.3.5c: unchanged refresh keeps DOM nodes and text selection when description and comment contain quotes', async () => {
+    const fx = makeScrollFixture()
+    const scenario = fx.scenario.replace(
+      "window.__detailDesc = 'Initial description line 1\\nInitial description line 2';",
+      "window.__detailDesc = \"It's a \\\"quoted\\\" description line 1\\nLine 2\";"
+    ) + `
+      window.__detailComments = window.__detailComments.map((c) =>
+        c.id === 'c2' ? Object.assign({}, c, { body: "Author's \\"quoted\\" comment body for selection" }) : c
+      );
+    `
+    const page = await openPage(fx.snap, scenario)
+    try {
+      await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: fx.width, height: fx.height, deviceScaleFactor: 1, mobile: false })
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\'))')
+      await click(page, '[data-action="choose-ticket"][data-key="TK-1"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-comment-id="c2"]\'))')
+
+      const before = await page.evaluate<{ selText: string }>(`(() => {
+        const desc = document.querySelector('[data-detail-description] .detail-text');
+        const c2 = document.querySelector('[data-comment-id="c2"]');
+        window.__savedDescNode = desc;
+        window.__savedCommentNode = c2;
+        const tn = c2.querySelector('.detail-text').firstChild;
+        const range = document.createRange();
+        range.setStart(tn, 0);
+        range.setEnd(tn, 17);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        return { selText: sel.toString() };
+      })()`)
+      assert.equal(before.selText, 'Author\'s "quoted"')
+
+      // Trigger first refresh right after opening (before any __ddHtml exists on initial renderDetail nodes).
+      await page.evaluate(`(() => {
+        window.__snapshot = Object.assign({}, window.__snapshot, { revision: 2 });
+        window.__emitPlugin('delivery.state', JSON.parse(JSON.stringify(window.__snapshot)));
+      })()`)
+      await sleep(120)
+
+      // Also force a detail reload with identical quoted description & comment.
+      const tSame = fx.now
+      await page.evaluate(`(() => {
+        window.__snapshot = Object.assign({}, window.__snapshot, {
+          revision: 3,
+          tickets: window.__snapshot.tickets.map((t, i) => i === 0 ? Object.assign({}, t, { updatedAt: ${tSame + 1} }) : t)
+        });
+        window.__emitPlugin('delivery.state', JSON.parse(JSON.stringify(window.__snapshot)));
+      })()`)
+      await waitFor(page, 'window.__detailCalls === 2')
+      await sleep(80)
+
+      const after = await page.evaluate<{ sameDesc: boolean; sameComment: boolean; selText: string }>(`(() => ({
+        sameDesc: document.querySelector('[data-detail-description] .detail-text') === window.__savedDescNode,
+        sameComment: document.querySelector('[data-comment-id="c2"]') === window.__savedCommentNode,
+        selText: window.getSelection().toString()
+      }))()`)
+      assert.equal(after.sameDesc, true, 'quoted description node was replaced')
+      assert.equal(after.sameComment, true, 'quoted comment node was replaced')
+      assert.equal(after.selText, before.selText, 'selection inside quoted comment was lost')
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('auto refresh v0.3.5c: own comment post hides new-comment button, keeps scroll, and still counts peer comment arriving together', async () => {
+    const fx = makeScrollFixture()
+    const scenario = fx.scenario + `
+      window.__addPeerWithOwn = false;
+      window.__handlers['delivery.addTicketComment'] = async function (input) {
+        const ts = ${fx.now + 10_000};
+        window.__detailComments = window.__detailComments.concat([{ id: 'c-own-' + ts, author: 'Me', createdAt: ts, body: input.body }]);
+        if (window.__addPeerWithOwn) {
+          window.__detailComments = window.__detailComments.concat([{ id: 'c-peer-' + ts, author: 'Peer', createdAt: ts + 1, body: 'Peer reply arriving at same time' }]);
+        }
+        return {
+          ok: true,
+          message: 'Comment added.',
+          ticket: { key: input.ticketKey, provider: 'kerjan', title: input.ticketKey, description: 'd', descriptionEditable: true, state: 'in_progress', estimate: null, estimateSupported: false, assigneeId: null, assigneeSupported: false, unassignAllowed: false, updatedAt: ts }
+        };
+      };
+    `
+    const page = await openPage(fx.snap, scenario)
+    try {
+      await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: fx.width, height: fx.height, deviceScaleFactor: 1, mobile: false })
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\'))')
+      await click(page, '[data-action="choose-ticket"][data-key="TK-1"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-write-field="comment"][data-key="TK-1"]\'))')
+
+      const offsetBefore = await page.evaluate<number>(`(() => {
+        const body = document.querySelector('.detailbody');
+        const c3 = document.querySelector('[data-comment-id="c3"]');
+        body.scrollTop = Math.max(0, c3.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop - 80);
+        const ta = document.querySelector('[data-write-field="comment"][data-key="TK-1"]');
+        ta.value = 'My own posted comment';
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+        return c3.getBoundingClientRect().top - body.getBoundingClientRect().top;
+      })()`)
+      await click(page, '[data-action="submit-write-comment"][data-key="TK-1"]')
+      await waitFor(page, `document.querySelector('.detail-comments').textContent.includes('My own posted comment')`)
+      await sleep(80)
+
+      const ownOnly = await page.evaluate<{ hasBtn: boolean; offsetAfter: number; scrollTop: number }>(`(() => {
+        const body = document.querySelector('.detailbody');
+        const c3 = document.querySelector('[data-comment-id="c3"]');
+        return {
+          hasBtn: Boolean(document.querySelector('[data-action="scroll-new-comments"]')),
+          offsetAfter: c3.getBoundingClientRect().top - body.getBoundingClientRect().top,
+          scrollTop: body.scrollTop
+        };
+      })()`)
+      assert.equal(ownOnly.hasBtn, false, 'own comment must not show new comment button')
+      assert.ok(ownOnly.scrollTop > 100, `own post threw reader to top: scrollTop=${ownOnly.scrollTop}`)
+      assert.ok(Math.abs(ownOnly.offsetAfter - offsetBefore) <= 1, `offset drifted: before=${offsetBefore} after=${ownOnly.offsetAfter}`)
+
+      // Second post where a peer comment arrives in the exact same reload -> shows "1 new comment" (not 2).
+      await page.evaluate(`(() => {
+        window.__addPeerWithOwn = true;
+        const ta = document.querySelector('[data-write-field="comment"][data-key="TK-1"]');
+        ta.value = 'Second own comment';
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`)
+      await click(page, '[data-action="submit-write-comment"][data-key="TK-1"]')
+      await waitFor(page, `document.querySelector('.detail-comments').textContent.includes('Peer reply arriving at same time')`)
+      await sleep(80)
+      const btnText = await page.evaluate<string>(`(() => {
+        const btn = document.querySelector('[data-action="scroll-new-comments"]');
+        return btn ? btn.textContent.trim() : '';
+      })()`)
+      assert.equal(btnText, '1 new comment')
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('auto refresh v0.3.5c: failed comment post keeps scroll and typed text, and detail status change keeps scroll', async () => {
+    const fx = makeScrollFixture()
+    const scenario = fx.scenario + `
+      window.__handlers['delivery.getTicketWriteMeta'] = async function (input) {
+        return {
+          ok: true, binding: 'b-sc', mode: 'live',
+          canChangeStatus: true,
+          statusOptions: [{ id: 'in_progress', label: 'In progress', confirmFinal: false }, { id: 'in_review', label: 'In review', confirmFinal: false }],
+          canComment: true, canEdit: true, assignees: [],
+          ticket: { key: input.ticketKey, provider: 'kerjan', title: input.ticketKey, description: 'd', descriptionEditable: true, state: 'in_progress', estimate: null, estimateSupported: false, assigneeId: null, assigneeSupported: false, unassignAllowed: false, updatedAt: ${fx.now} }
+        };
+      };
+      window.__handlers['delivery.addTicketComment'] = async function () {
+        return { ok: false, message: 'Server rejected comment.' };
+      };
+      window.__handlers['delivery.updateTicketStatus'] = async function (input) {
+        return {
+          ok: true,
+          message: 'Status updated.',
+          ticket: { key: input.ticketKey, provider: 'kerjan', title: input.ticketKey, description: 'd', descriptionEditable: true, state: input.statusId, estimate: null, estimateSupported: false, assigneeId: null, assigneeSupported: false, unassignAllowed: false, updatedAt: ${fx.now + 5000} }
+        };
+      };
+    `
+    const page = await openPage(fx.snap, scenario)
+    try {
+      await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: fx.width, height: fx.height, deviceScaleFactor: 1, mobile: false })
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\'))')
+      await click(page, '[data-action="choose-ticket"][data-key="TK-1"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-write-field="comment"][data-key="TK-1"]\'))')
+
+      const beforeFail = await page.evaluate<number>(`(() => {
+        const body = document.querySelector('.detailbody');
+        const c6 = document.querySelector('[data-comment-id="c6"]');
+        body.scrollTop = Math.max(0, c6.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop - 80);
+        const ta = document.querySelector('[data-write-field="comment"][data-key="TK-1"]');
+        ta.value = 'Keep this failed draft';
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+        return c6.getBoundingClientRect().top - body.getBoundingClientRect().top;
+      })()`)
+      await click(page, '[data-action="submit-write-comment"][data-key="TK-1"]')
+      await waitFor(page, `document.querySelector('.detail').textContent.includes('Server rejected comment.')`)
+      const afterFail = await page.evaluate<{ val: string; scrollTop: number; offsetAfter: number }>(`(() => {
+        const body = document.querySelector('.detailbody');
+        const c6 = document.querySelector('[data-comment-id="c6"]');
+        const ta = document.querySelector('[data-write-field="comment"][data-key="TK-1"]');
+        return { val: ta.value, scrollTop: body.scrollTop, offsetAfter: c6.getBoundingClientRect().top - body.getBoundingClientRect().top };
+      })()`)
+      assert.equal(afterFail.val, 'Keep this failed draft')
+      assert.ok(afterFail.scrollTop > 100, `failed post reset scroll to ${afterFail.scrollTop}`)
+      assert.ok(Math.abs(afterFail.offsetAfter - beforeFail) <= 1, `failed post offset drifted: before=${beforeFail} after=${afterFail.offsetAfter}`)
+
+      // Status change from detail keeps scroll position.
+      await click(page, '[data-action="toggle-edit-ticket"][data-key="TK-1"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'#writeStatusSel\'))')
+      const beforeStatus = await page.evaluate<number>(`(() => {
+        const body = document.querySelector('.detailbody');
+        const c6 = document.querySelector('[data-comment-id="c6"]');
+        body.scrollTop = Math.max(0, c6.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop - 80);
+        const sel = document.querySelector('#writeStatusSel');
+        sel.value = 'in_review';
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+        return c6.getBoundingClientRect().top - body.getBoundingClientRect().top;
+      })()`)
+      await click(page, '[data-action="submit-write-status"][data-key="TK-1"]')
+      await waitFor(page, `document.querySelector('.detail').textContent.includes('Status updated.')`)
+      const afterStatus = await page.evaluate<{ scrollTop: number; offsetAfter: number }>(`(() => {
+        const body = document.querySelector('.detailbody');
+        const c6 = document.querySelector('[data-comment-id="c6"]');
+        return { scrollTop: body.scrollTop, offsetAfter: c6.getBoundingClientRect().top - body.getBoundingClientRect().top };
+      })()`)
+      assert.ok(afterStatus.scrollTop > 100, `status change reset scroll to ${afterStatus.scrollTop}`)
+      assert.ok(Math.abs(afterStatus.offsetAfter - beforeStatus) <= 1, `status change offset drifted: before=${beforeStatus} after=${afterStatus.offsetAfter}`)
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('auto refresh v0.3.5c: throwing patch logs one console.warn without ticket or comment text', async () => {
+    const fx = makeScrollFixture()
+    const secretTicketText = 'PRIVATE_TICKET_TITLE_TOKEN'
+    const secretCommentText = 'PRIVATE_COMMENT_BODY_TOKEN'
+    const snap = makeSnapshot({
+      ...fx.snap,
+      tickets: fx.snap.tickets.map((t, i) => i === 0 ? { ...t, title: secretTicketText } : t)
+    })
+    const scenario = fx.scenario + `
+      window.__warns = [];
+      const origWarn = console.warn;
+      console.warn = function () {
+        window.__warns.push(Array.from(arguments).map(String).join(' '));
+        return origWarn.apply(console, arguments);
+      };
+      window.__detailComments = window.__detailComments.map((c, i) => i === 0 ? Object.assign({}, c, { body: '${secretCommentText}' }) : c);
+    `
+    const page = await openPage(snap, scenario)
+    try {
+      await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: fx.width, height: fx.height, deviceScaleFactor: 1, mobile: false })
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\'))')
+      await click(page, '[data-action="choose-ticket"][data-key="TK-1"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-comment-id="c14"]\'))')
+      await page.evaluate(`(() => {
+        const origInsertBefore = Node.prototype.insertBefore;
+        window.__injectedThrow = false;
+        Node.prototype.insertBefore = function (newNode, refNode) {
+          if (!window.__injectedThrow && this.classList && this.classList.contains('detail-comments')) {
+            window.__injectedThrow = true;
+            throw new Error('simulated DOM error');
+          }
+          return origInsertBefore.call(this, newNode, refNode);
+        };
+        window.__detailComments = window.__detailComments.concat([{ id: 'c15', author: 'Fallback', createdAt: ${fx.now + 10_000}, body: 'Recovered' }]);
+        window.__snapshot = Object.assign({}, window.__snapshot, {
+          revision: 9,
+          tickets: window.__snapshot.tickets.map((t, i) => i === 0 ? Object.assign({}, t, { updatedAt: ${fx.now + 10_000} }) : t)
+        });
+        window.__emitPlugin('delivery.state', JSON.parse(JSON.stringify(window.__snapshot)));
+      })()`)
+      await sleep(200)
+      const r = await page.evaluate<{ threw: boolean; warns: string[] }>('({ threw: window.__injectedThrow, warns: window.__warns })')
+      assert.equal(r.threw, true)
+      assert.equal(r.warns.length, 1, `expected 1 warning, got: ${JSON.stringify(r.warns)}`)
+      assert.match(r.warns[0], /simulated DOM error/)
+      assert.equal(r.warns[0].includes(secretTicketText), false)
+      assert.equal(r.warns[0].includes(secretCommentText), false)
+      assert.equal(r.warns[0].includes('TK-1'), false)
+    } finally {
+      await page.close()
+    }
+  })
 })
