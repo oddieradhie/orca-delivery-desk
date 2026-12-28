@@ -1918,7 +1918,20 @@
     if (!detailEl) return;
     const ev = currentEvent();
     const ticket = currentTicket();
-    if (!ev && !ticket) return;
+    if (!ev && !ticket) {
+      const headSlot = document.getElementById('detailHeadSlot');
+      const followBtn = headSlot && headSlot.querySelector('[data-action="toggle-follow"]');
+      if (followBtn) {
+        const hadFocus = followBtn === document.activeElement || followBtn.contains(document.activeElement);
+        followBtn.remove();
+        state.lastDetailHeadHtml = '';
+        if (hadFocus) {
+          const fallback = headSlot.querySelector('[data-action="close-detail"]') || detailEl.querySelector('[data-action="go-back"]');
+          if (fallback && typeof fallback.focus === 'function') fallback.focus({ preventScroll: true });
+        }
+      }
+      return;
+    }
     const headSlot = document.getElementById('detailHeadSlot');
     const timelineSlot = document.getElementById('detailTimelineSlot');
     const actionSlot = document.getElementById('detailActionSlot');

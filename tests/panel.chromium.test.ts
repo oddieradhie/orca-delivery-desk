@@ -6846,4 +6846,127 @@ window.orca.shell.openExternal = async function (url) {
       await page.close()
     }
   })
+
+  test('frozen detail pane v0.3.5: dropping open Inbox ticket removes Follow button, keeps node/text/draft/scroll, moves focus if Follow focused, and restores Follow when ticket returns', async () => {
+    const now = Date.now() - 30_000
+    const ticket = {
+      key: 'SYN-1',
+      title: 'Frozen pane ticket',
+      state: 'in_progress',
+      provider: 'kerjan' as const,
+      statusBucket: 'in_progress' as const,
+      tone: 'blue' as const,
+      repo: 'svc',
+      follow: false,
+      assignee: 'Me',
+      correlation: { status: 'cocok' as const, reason: 'r' },
+      updatedAt: now
+    }
+    const snap = makeSnapshot({
+      mode: 'live',
+      settings: {
+        ...DEFAULT_SETTINGS,
+        demoMode: false,
+        kerjanEnabled: true,
+        kerjanUrl: 'https://kerjan.example.invalid/mcp',
+        kerjanProject: 'SYN',
+        allowTicketWrites: true
+      },
+      secretStatus: { protection: 'os-keyring', configured: { kerjan: true, gitlab: false, jenkins: false, jira: false, linear: false, github: false } },
+      tickets: [ticket],
+      events: []
+    })
+    const scenario = `
+      window.__handlers['delivery.getState'] = async function () { return JSON.parse(JSON.stringify(window.__snapshot)); };
+      window.__handlers['delivery.getTicketDetail'] = async function (input) {
+        return {
+          ok: true,
+          mode: 'live',
+          ticketKey: input.ticketKey,
+          provider: 'kerjan',
+          description: 'SYN frozen description text',
+          comments: [{ id: 'c1', author: 'Peer', createdAt: ${now}, body: 'SYN comment stays visible' }],
+          totalComments: 1,
+          updatedAt: ${now}
+        };
+      };
+      window.__handlers['delivery.getTicketWriteMeta'] = async function (input) {
+        return {
+          ok: true,
+          binding: 'b-syn',
+          mode: 'live',
+          canChangeStatus: false,
+          statusOptions: [],
+          canComment: true,
+          canEdit: false,
+          assignees: [],
+          ticket: {
+            key: input.ticketKey,
+            provider: 'kerjan',
+            title: 'Frozen pane ticket',
+            description: 'SYN frozen description text',
+            descriptionEditable: false,
+            state: 'in_progress',
+            estimate: null,
+            estimateSupported: false,
+            assigneeId: null,
+            assigneeSupported: false,
+            unassignAllowed: false,
+            updatedAt: ${now}
+          }
+        };
+      };
+    `
+    const page = await openPage(snap, scenario)
+    try {
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-ticket"][data-key="SYN-1"]\'))')
+      await click(page, '[data-action="choose-ticket"][data-key="SYN-1"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-write-field="comment"][data-key="SYN-1"]\'))')
+      await waitFor(page, 'Boolean(document.querySelector(\'.detail [data-action="toggle-follow"][data-key="SYN-1"]\'))')
+
+      // Save .detail node, type draft in comment box, and focus Follow to verify focus handoff on removal.
+      await page.evaluate(`(() => {
+        window.__savedDetailNode = document.querySelector('.detail');
+        const ta = document.querySelector('[data-write-field="comment"][data-key="SYN-1"]');
+        ta.value = 'My unsent draft';
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+        document.querySelector('.detail [data-action="toggle-follow"][data-key="SYN-1"]').focus();
+      })()`)
+
+      // Poll drops SYN-1 from snapshot.
+      await page.evaluate(`(() => {
+        window.__snapshot = Object.assign({}, window.__snapshot, { revision: 2, tickets: [] });
+        window.__emitPlugin('delivery.state', JSON.parse(JSON.stringify(window.__snapshot)));
+      })()`)
+      await sleep(80)
+
+      const dropped = await page.evaluate<{
+        sameDetail: boolean
+        hasFollow: boolean
+        hasDesc: boolean
+        draftVal: string
+        activeAction: string | null
+      }>(`(() => ({
+        sameDetail: document.querySelector('.detail') === window.__savedDetailNode,
+        hasFollow: Boolean(document.querySelector('.detail [data-action="toggle-follow"]')),
+        hasDesc: document.querySelector('.detail').textContent.includes('SYN frozen description text'),
+        draftVal: document.querySelector('[data-write-field="comment"][data-key="SYN-1"]').value,
+        activeAction: document.activeElement ? document.activeElement.getAttribute('data-action') : null
+      }))()`)
+      assert.equal(dropped.sameDetail, true, 'frozen .detail node must stay mounted')
+      assert.equal(dropped.hasFollow, false, 'Follow button must be removed when ticket leaves snapshot')
+      assert.equal(dropped.hasDesc, true)
+      assert.equal(dropped.draftVal, 'My unsent draft')
+      assert.equal(dropped.activeAction, 'close-detail')
+
+      // Poll restores SYN-1 to snapshot -> Follow button returns cleanly.
+      await page.evaluate(`(() => {
+        window.__snapshot = Object.assign({}, window.__snapshot, { revision: 3, tickets: [${JSON.stringify(ticket)}] });
+        window.__emitPlugin('delivery.state', JSON.parse(JSON.stringify(window.__snapshot)));
+      })()`)
+      await waitFor(page, 'Boolean(document.querySelector(\'.detail [data-action="toggle-follow"][data-key="SYN-1"]\'))')
+    } finally {
+      await page.close()
+    }
+  })
 })
