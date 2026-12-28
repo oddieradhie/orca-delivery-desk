@@ -365,8 +365,13 @@ function formatJiraTextQuery(query: string): string {
 
 export function buildJiraSearchJql(query: string, projects: readonly string[]): string {
   const scopeClause = `project in (${projects.map((p) => `"${p}"`).join(', ')})`
-  const textTerm = formatJiraTextQuery(query)
-  return `${scopeClause} AND (summary ~ "${textTerm}" OR text ~ "${textTerm}") ORDER BY updated DESC`
+  const plainTerm = escapeJqlString(query)
+  const wildcardTerm = formatJiraTextQuery(query)
+  const clauses = [`summary ~ "${plainTerm}"`, `text ~ "${plainTerm}"`]
+  if (wildcardTerm && wildcardTerm !== plainTerm) {
+    clauses.push(`summary ~ "${wildcardTerm}"`, `text ~ "${wildcardTerm}"`)
+  }
+  return `${scopeClause} AND (${clauses.join(' OR ')}) ORDER BY updated DESC`
 }
 
 function isKerjanNotFoundError(err: unknown): boolean {

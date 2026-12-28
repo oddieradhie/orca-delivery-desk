@@ -445,8 +445,20 @@ describe('ticketSearch', () => {
     })
     const secrets = { kerjan: null, gitlab: null, jenkins: null, jira: 'j-tok', linear: 'l-tok', github: null }
 
-    // 1. Trailing wildcard for plain partial word "voi"
-    assert.equal(buildJiraSearchJql('voi', ['PROJ']), 'project in ("PROJ") AND (summary ~ "voi*" OR text ~ "voi*") ORDER BY updated DESC')
+    // 1. Plain words send both the plain (stemmed) form and the trailing wildcard form; injection strings send plain clauses only.
+    assert.equal(
+      buildJiraSearchJql('voi', ['PROJ']),
+      'project in ("PROJ") AND (summary ~ "voi" OR text ~ "voi" OR summary ~ "voi*" OR text ~ "voi*") ORDER BY updated DESC'
+    )
+    assert.equal(
+      buildJiraSearchJql('billing', ['PROJ']),
+      'project in ("PROJ") AND (summary ~ "billing" OR text ~ "billing" OR summary ~ "billing*" OR text ~ "billing*") ORDER BY updated DESC'
+    )
+    const injJql = buildJiraSearchJql('" OR project = X --', ['PROJ'])
+    assert.equal(
+      injJql,
+      'project in ("PROJ") AND (summary ~ "\\" OR project = X --" OR text ~ "\\" OR project = X --") ORDER BY updated DESC'
+    )
 
     // 2. Exact key missing (404) still returns text matches without 400
     const rExact = await searchTicketsLive({ request: { query: 'PROJ-999' }, settings, secrets, bindingErrors: {}, kerjanIndex: new KerjanSearchIndex(), fetchImpl })
