@@ -196,6 +196,33 @@ html.light #app .mono { color: #47506b; }
 }
 .detail-empty { color: var(--mut); font-style: italic; }
 .detail-loading { margin-top: 12px; color: var(--mut); }
+.detail-refreshing {
+  min-height: 16px;
+  line-height: 16px;
+  visibility: hidden;
+  white-space: nowrap;
+}
+.detail-refreshing.is-on { visibility: visible; }
+.detail-body-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.new-comments-live {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 10px;
+  z-index: 6;
+  pointer-events: none;
+}
+.new-comments-live .new-comments-btn {
+  pointer-events: auto;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+  border-radius: 999px;
+}
 .detail-comments {
   display: flex;
   flex-direction: column;
@@ -814,6 +841,7 @@ html.light #app .gray { color: #474f66; background: #e9ecf3; }
 html.light #app .violet { color: #5e38a8; background: #eee8fb; }
 
 .detail {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;

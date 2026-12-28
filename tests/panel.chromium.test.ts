@@ -4984,7 +4984,7 @@ window.orca.shell.openExternal = async function (url) {
       assert.equal(await evalInFrame<number>('window.__detailCalls'), 1)
 
       await cdp.evaluate(`document.getElementById('f').focus()`)
-      const scrollBeforeFail = await evalInFrame<number>(`(() => {
+      const beforeFail = await evalInFrame<{ scrollTop: number; taOffset: number }>(`(() => {
         window.focus();
         const ta = document.querySelector('[data-write-field="comment"][data-key="TK-1"]');
         ta.focus();
@@ -4992,10 +4992,13 @@ window.orca.shell.openExternal = async function (url) {
         ta.setSelectionRange(6, 6);
         ta.dispatchEvent(new Event('input', { bubbles: true }));
         const db = document.querySelector('.detailbody');
-        return db.scrollTop;
+        return {
+          scrollTop: db.scrollTop,
+          taOffset: ta.getBoundingClientRect().top - db.getBoundingClientRect().top
+        };
       })()`)
 
-      // 2. Newer updatedAt arrives while reload fails -> warning line above old text, 1 request over several broadcasts, draft/focus/caret/scroll kept.
+      // 2. Newer updatedAt arrives while reload fails -> warning line above old text, 1 request over several broadcasts, draft/focus/caret kept and visible anchor stays steady.
       const t1 = t0 + 5000
       await evalInFrame(`(() => {
         window.__detailMode = 'fail';
@@ -5016,10 +5019,12 @@ window.orca.shell.openExternal = async function (url) {
         val: string
         pos: number
         scrollTop: number
+        taOffset: number
       }>(`(() => {
         const banner = document.querySelector('[data-detail-reload-error="true"]');
         const desc = document.querySelector('[data-detail-description="true"]');
         const ta = document.querySelector('[data-write-field="comment"][data-key="TK-1"]');
+        const db = document.querySelector('.detailbody');
         return {
           bannerText: banner.textContent,
           bannerBeforeDesc: Boolean(banner && desc && (banner.compareDocumentPosition(desc) & Node.DOCUMENT_POSITION_FOLLOWING)),
@@ -5029,7 +5034,8 @@ window.orca.shell.openExternal = async function (url) {
           focused: document.activeElement === ta,
           val: ta.value,
           pos: ta.selectionStart,
-          scrollTop: document.querySelector('.detailbody').scrollTop
+          scrollTop: db.scrollTop,
+          taOffset: ta.getBoundingClientRect().top - db.getBoundingClientRect().top
         };
       })()`)
       assert.match(errCheck.bannerText, /could not refresh/i)
@@ -5042,7 +5048,8 @@ window.orca.shell.openExternal = async function (url) {
       assert.equal(errCheck.focused, true)
       assert.equal(errCheck.val, 'Keep my draft')
       assert.equal(errCheck.pos, 6)
-      assert.equal(errCheck.scrollTop, scrollBeforeFail)
+      assert.ok(errCheck.scrollTop >= beforeFail.scrollTop)
+      assert.ok(Math.abs(errCheck.taOffset - beforeFail.taOffset) <= 1, `ta offset drifted: before=${beforeFail.taOffset}, after=${errCheck.taOffset}`)
       assert.equal(await evalInFrame<number>('window.__detailCalls'), 2)
 
       // 3. Several broadcasts with the same updatedAt trigger NO extra request.
@@ -5068,27 +5075,38 @@ window.orca.shell.openExternal = async function (url) {
       assert.equal(await evalInFrame<number>('window.__detailCalls'), 3)
       assert.equal(await evalInFrame<boolean>('Boolean(document.querySelector(\'[data-detail-reload-error="true"]\'))'), true)
 
-      // 5. Retry succeeds, removes the line, updates content, keeps draft/focus/caret/scroll.
-      const scrollBeforeRetry = await evalInFrame<number>(`(() => {
+      // 5. Retry succeeds, removes the line, updates content, keeps draft/focus/caret and adjusts scroll for the removed banner.
+      const beforeRetry = await evalInFrame<{ scrollTop: number; bannerHeight: number; descOffset: number }>(`(() => {
         const db = document.querySelector('.detailbody');
         db.scrollTop = 40;
-        return db.scrollTop;
+        const banner = document.querySelector('[data-detail-reload-error="true"]');
+        const desc = document.querySelector('[data-detail-description="true"]');
+        return {
+          scrollTop: db.scrollTop,
+          bannerHeight: banner.getBoundingClientRect().height,
+          descOffset: desc.getBoundingClientRect().top - db.getBoundingClientRect().top
+        };
       })()`)
       await evalInFrame(`(() => {
         window.__detailMode = 'v2';
         document.querySelector('[data-detail-reload-error="true"] [data-action="retry-ticket-detail"]').click();
       })()`)
       await waitFrame('document.querySelector(".detail").textContent.includes("REFRESHED_DESC_V2")')
-      const afterRetry = await evalInFrame<{ hasErr: boolean; val: string; hasNewComment: boolean; scrollTop: number }>(`(() => ({
-        hasErr: Boolean(document.querySelector('[data-detail-reload-error="true"]')),
-        val: document.querySelector('[data-write-field="comment"][data-key="TK-1"]').value,
-        hasNewComment: document.querySelector('.detail').textContent.includes('Refreshed comment v2'),
-        scrollTop: document.querySelector('.detailbody').scrollTop
-      }))()`)
+      const afterRetry = await evalInFrame<{ hasErr: boolean; val: string; hasNewComment: boolean; scrollTop: number; descOffset: number }>(`(() => {
+        const db = document.querySelector('.detailbody');
+        const desc = document.querySelector('[data-detail-description="true"]');
+        return {
+          hasErr: Boolean(document.querySelector('[data-detail-reload-error="true"]')),
+          val: document.querySelector('[data-write-field="comment"][data-key="TK-1"]').value,
+          hasNewComment: document.querySelector('.detail').textContent.includes('Refreshed comment v2'),
+          scrollTop: db.scrollTop,
+          descOffset: desc.getBoundingClientRect().top - db.getBoundingClientRect().top
+        };
+      })()`)
       assert.equal(afterRetry.hasErr, false)
       assert.equal(afterRetry.val, 'Keep my draft')
       assert.equal(afterRetry.hasNewComment, true)
-      assert.equal(afterRetry.scrollTop, scrollBeforeRetry)
+      assert.ok(afterRetry.scrollTop <= beforeRetry.scrollTop && afterRetry.descOffset >= 0, `unexpected retry scroll: before=${JSON.stringify(beforeRetry)} after=${JSON.stringify(afterRetry)}`)
 
       // 6. Comment sent, reload failed: confirmation says comment was sent, box empty, reload error line shown above old content.
       await evalInFrame(`(() => {
@@ -5477,6 +5495,422 @@ window.orca.shell.openExternal = async function (url) {
       const sendCalls = calls.filter((c) => c.name === 'delivery.sendToOrca')
       assert.equal(sendCalls.length, 3)
       assert.equal(sendCalls.every((c) => c.hasSignal === true && typeof c.timeoutMs === 'number'), true)
+    } finally {
+      await page.close()
+    }
+  })
+
+  function makeScrollFixture(opts?: { width?: number; height?: number }) {
+    const now = Date.now() - 60_000
+    const comments = Array.from({ length: 14 }, (_, i) => ({
+      id: `c${i + 1}`,
+      author: `Author ${i + 1}`,
+      createdAt: now - (14 - i) * 60_000,
+      body: `Comment body number ${i + 1}. ` + 'Detailed discussion line for scrolling. '.repeat(4)
+    }))
+    const tickets = Array.from({ length: 18 }, (_, i) => ({
+      key: `TK-${i + 1}`,
+      title: `Scroll ticket ${i + 1}`,
+      state: 'in_progress',
+      provider: 'kerjan' as const,
+      statusBucket: 'in_progress' as const,
+      tone: 'blue' as const,
+      repo: 'svc',
+      follow: false,
+      assignee: 'Alex',
+      correlation: { status: 'cocok' as const, reason: 'r' },
+      updatedAt: now - i * 1000
+    }))
+    const events = Array.from({ length: 18 }, (_, i) => ({
+      id: `kerjan:comment:TK-${i + 1}:e${i + 1}`,
+      provider: 'kerjan' as const,
+      ticketKey: `TK-${i + 1}`,
+      kind: 'comment' as const,
+      title: `New comment ${i + 1}`,
+      author: `User ${i + 1}`,
+      subtitle: `Sub ${i + 1}`,
+      body: `Event body ${i + 1}`,
+      stateLabel: 'In progress',
+      stateTone: 'blue' as const,
+      timestamp: now - i * 1000,
+      unread: true,
+      isBaseline: false,
+      correlation: { status: 'cocok' as const, reason: 'r' }
+    }))
+    const snap = makeSnapshot({
+      mode: 'live',
+      settings: {
+        ...makeSnapshot().settings,
+        demoMode: false,
+        allowTicketWrites: true,
+        kerjanEnabled: true,
+        kerjanUrl: 'https://kj-scroll.example.invalid/mcp'
+      },
+      secretStatus: {
+        protection: 'os-keyring',
+        configured: { kerjan: true, gitlab: false, jenkins: false, jira: false, linear: false, github: false }
+      },
+      tickets,
+      events
+    })
+    const scenario = `
+      window.__detailCalls = 0;
+      window.__detailDesc = 'Initial description line 1\\nInitial description line 2';
+      window.__detailComments = ${JSON.stringify(comments)};
+      window.__handlers['delivery.getState'] = async function () {
+        return JSON.parse(JSON.stringify(window.__snapshot));
+      };
+      window.__handlers['delivery.getTicketDetail'] = async function (input) {
+        window.__detailCalls += 1;
+        return {
+          ok: true,
+          mode: 'live',
+          ticketKey: input.ticketKey,
+          provider: 'kerjan',
+          description: window.__detailDesc,
+          comments: window.__detailComments,
+          totalComments: window.__detailComments.length,
+          updatedAt: (window.__snapshot.tickets.find((t) => t.key === input.ticketKey) || {}).updatedAt || ${now}
+        };
+      };
+      window.__handlers['delivery.getTicketWriteMeta'] = async function (input) {
+        return {
+          ok: true, binding: 'b-sc', mode: 'live',
+          canChangeStatus: false, statusOptions: [], canComment: true, canEdit: true, assignees: [],
+          ticket: { key: input.ticketKey, provider: 'kerjan', title: input.ticketKey, description: 'd', descriptionEditable: true, state: 'in_progress', estimate: null, estimateSupported: false, assigneeId: null, assigneeSupported: false, unassignAllowed: false, updatedAt: ${now} }
+        };
+      };
+      window.__handlers['delivery.getWorkView'] = async function (input) {
+        const rows = window.__snapshot.tickets.map((t) => Object.assign({}, t, { assignedToMe: true, sprintId: input.view === 'backlog' ? undefined : 'kerjan:12' }));
+        return {
+          view: input.view,
+          source: input.source,
+          assignedToMe: input.assignedToMe,
+          selectedSprintId: input.view === 'backlog' ? undefined : 'kerjan:12',
+          generatedAt: ${now},
+          sources: [{ provider: 'kerjan', status: 'ok', sprints: [{ id: 'kerjan:12', name: 'Sprint 12', state: 'active' }], tickets: rows, totalCount: rows.length, truncated: false }],
+          sprints: input.view === 'backlog' ? [] : [{ id: 'kerjan:12', name: 'Sprint 12', state: 'active' }],
+          tickets: rows,
+          totalCount: rows.length,
+          truncated: false
+        };
+      };
+    `
+    return { now, snap, scenario, width: opts?.width ?? 1000, height: opts?.height ?? 600 }
+  }
+
+  test('auto refresh v0.3.5: unchanged snapshot keeps detail scroll, comment DOM node, and text selection', async () => {
+    const fx = makeScrollFixture()
+    const page = await openPage(fx.snap, fx.scenario)
+    try {
+      await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: fx.width, height: fx.height, deviceScaleFactor: 1, mobile: false })
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\'))')
+      await click(page, '[data-action="choose-ticket"][data-key="TK-1"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-comment-id="c8"]\'))')
+
+      const before = await page.evaluate<{ scrollTop: number; selText: string }>(`(() => {
+        const body = document.querySelector('.detailbody');
+        const c8 = document.querySelector('[data-comment-id="c8"]');
+        body.scrollTop = Math.max(0, c8.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop - 120);
+        window.__savedNode = c8;
+        const textNode = c8.querySelector('.detail-text').firstChild;
+        const range = document.createRange();
+        range.setStart(textNode, 0);
+        range.setEnd(textNode, 12);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        return { scrollTop: body.scrollTop, selText: sel.toString() };
+      })()`)
+      assert.ok(before.scrollTop > 100)
+      assert.equal(before.selText.length, 12)
+
+      await page.evaluate(`window.__emitPlugin('delivery.state', JSON.parse(JSON.stringify(window.__snapshot)));`)
+      await sleep(80)
+
+      const after = await page.evaluate<{ scrollTop: number; sameNode: boolean; selText: string }>(`(() => {
+        const body = document.querySelector('.detailbody');
+        const c8 = document.querySelector('[data-comment-id="c8"]');
+        return {
+          scrollTop: body.scrollTop,
+          sameNode: c8 === window.__savedNode,
+          selText: window.getSelection().toString()
+        };
+      })()`)
+      assert.equal(after.scrollTop, before.scrollTop)
+      assert.equal(after.sameNode, true)
+      assert.equal(after.selText, before.selText)
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('auto refresh v0.3.5: new comment at end keeps scroll, shows polite "1 new comment" button, click reveals it and hides button', async () => {
+    const fx = makeScrollFixture()
+    const page = await openPage(fx.snap, fx.scenario)
+    try {
+      await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: fx.width, height: fx.height, deviceScaleFactor: 1, mobile: false })
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\'))')
+      await click(page, '[data-action="choose-ticket"][data-key="TK-1"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-comment-id="c3"]\'))')
+      const scrollBefore = await page.evaluate<number>(`(() => {
+        const body = document.querySelector('.detailbody');
+        const c3 = document.querySelector('[data-comment-id="c3"]');
+        body.scrollTop = Math.max(0, c3.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop - 80);
+        return body.scrollTop;
+      })()`)
+
+      const newer = fx.now + 10_000
+      await page.evaluate(`(() => {
+        window.__detailComments = window.__detailComments.concat([{
+          id: 'c15',
+          author: 'Late Author',
+          createdAt: ${newer},
+          body: 'Brand new trailing comment 15'
+        }]);
+        window.__snapshot = Object.assign({}, window.__snapshot, {
+          revision: 2,
+          tickets: window.__snapshot.tickets.map((t, i) => i === 0 ? Object.assign({}, t, { updatedAt: ${newer} }) : t)
+        });
+        window.__emitPlugin('delivery.state', JSON.parse(JSON.stringify(window.__snapshot)));
+      })()`)
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-comment-id="c15"]\'))')
+      await sleep(60)
+
+      const mid = await page.evaluate<{ scrollTop: number; btnText: string; ariaLive: string | null }>(`(() => {
+        const btn = document.querySelector('[data-action="scroll-new-comments"]');
+        const live = btn && btn.closest('[aria-live]');
+        return {
+          scrollTop: document.querySelector('.detailbody').scrollTop,
+          btnText: btn ? btn.textContent.trim() : '',
+          ariaLive: live ? live.getAttribute('aria-live') : null
+        };
+      })()`)
+      assert.equal(mid.scrollTop, scrollBefore)
+      assert.equal(mid.btnText, '1 new comment')
+      assert.equal(mid.ariaLive, 'polite')
+
+      await click(page, '[data-action="scroll-new-comments"]')
+      await waitFor(page, '!document.querySelector(\'[data-action="scroll-new-comments"]\')')
+      const c15Visible = await page.evaluate<boolean>(`(() => {
+        const b = document.querySelector('.detailbody').getBoundingClientRect();
+        const r = document.querySelector('[data-comment-id="c15"]').getBoundingClientRect();
+        return r.bottom > b.top && r.top < b.bottom;
+      })()`)
+      assert.equal(c15Visible, true)
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('auto refresh v0.3.5: longer description and comment inserted above keep visible comment offset within 1 px', async () => {
+    const fx = makeScrollFixture()
+    const page = await openPage(fx.snap, fx.scenario)
+    try {
+      await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: fx.width, height: fx.height, deviceScaleFactor: 1, mobile: false })
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\'))')
+      await click(page, '[data-action="choose-ticket"][data-key="TK-1"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-comment-id="c8"]\'))')
+      const offsetBefore = await page.evaluate<number>(`(() => {
+        const body = document.querySelector('.detailbody');
+        const c8 = document.querySelector('[data-comment-id="c8"]');
+        body.scrollTop = Math.max(0, c8.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop - 90);
+        return c8.getBoundingClientRect().top - body.getBoundingClientRect().top;
+      })()`)
+
+      const newer = fx.now + 10_000
+      await page.evaluate(`(() => {
+        window.__detailDesc = Array.from({ length: 18 }, (_, i) => 'Expanded description paragraph ' + (i + 1) + ' with extra text').join('\\n');
+        window.__detailComments = [{
+          id: 'c0',
+          author: 'Top Author',
+          createdAt: ${newer},
+          body: 'Inserted above visible comment\\nLine 2\\nLine 3\\nLine 4'
+        }].concat(window.__detailComments);
+        window.__snapshot = Object.assign({}, window.__snapshot, {
+          revision: 3,
+          tickets: window.__snapshot.tickets.map((t, i) => i === 0 ? Object.assign({}, t, { updatedAt: ${newer} }) : t)
+        });
+        window.__emitPlugin('delivery.state', JSON.parse(JSON.stringify(window.__snapshot)));
+      })()`)
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-comment-id="c0"]\'))')
+      const offsetAfter = await page.evaluate<number>(`(() => {
+        const body = document.querySelector('.detailbody');
+        const c8 = document.querySelector('[data-comment-id="c8"]');
+        return c8.getBoundingClientRect().top - body.getBoundingClientRect().top;
+      })()`)
+      assert.ok(Math.abs(offsetAfter - offsetBefore) <= 1, `offset drifted: before=${offsetBefore}, after=${offsetAfter}`)
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('auto refresh v0.3.5: Board, Sprint, and Backlog keep open detail anchor at 412 px width', async () => {
+    const fx = makeScrollFixture({ width: 412, height: 640 })
+    const page = await openPage(fx.snap, fx.scenario)
+    try {
+      await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: fx.width, height: fx.height, deviceScaleFactor: 1, mobile: false })
+      let tick = 1
+      for (const tab of ['board', 'sprint', 'backlog']) {
+        await click(page, `#tab-${tab}`)
+        await waitFor(page, 'Boolean(document.querySelector(\'.work-card[data-key="TK-1"]\'))')
+        await click(page, '.work-card[data-key="TK-1"]')
+        await waitFor(page, 'Boolean(document.querySelector(\'[data-comment-id="c7"]\'))')
+        const offsetBefore = await page.evaluate<number>(`(() => {
+          const body = document.querySelector('.detailbody');
+          const c7 = document.querySelector('[data-comment-id="c7"]');
+          body.scrollTop = Math.max(0, c7.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop - 80);
+          return c7.getBoundingClientRect().top - body.getBoundingClientRect().top;
+        })()`)
+        const newer = fx.now + tick * 15_000
+        tick += 1
+        await page.evaluate(`(() => {
+          window.__detailDesc += '\\nAdded line for ${tab}';
+          window.__snapshot = Object.assign({}, window.__snapshot, {
+            revision: ${tick},
+            tickets: window.__snapshot.tickets.map((t, i) => i === 0 ? Object.assign({}, t, { updatedAt: ${newer} }) : t)
+          });
+          window.__emitPlugin('delivery.state', JSON.parse(JSON.stringify(window.__snapshot)));
+        })()`)
+        await waitFor(page, `document.querySelector('.detail').textContent.includes('Added line for ${tab}')`)
+        const offsetAfter = await page.evaluate<number>(`(() => {
+          const body = document.querySelector('.detailbody');
+          const c7 = document.querySelector('[data-comment-id="c7"]');
+          return c7.getBoundingClientRect().top - body.getBoundingClientRect().top;
+        })()`)
+        assert.ok(Math.abs(offsetAfter - offsetBefore) <= 1, `${tab} offset drifted: before=${offsetBefore}, after=${offsetAfter}`)
+        assert.equal(await page.evaluate<boolean>('document.documentElement.scrollWidth <= window.innerWidth + 1'), true, `overflow on ${tab} at 412 px`)
+        await click(page, '[data-action="close-detail"]')
+      }
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('auto refresh v0.3.5: Inbox and Activity list scroll keep anchor row in place when item inserted at top', async () => {
+    const fx = makeScrollFixture()
+    const page = await openPage(fx.snap, fx.scenario)
+    try {
+      await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: fx.width, height: fx.height, deviceScaleFactor: 1, mobile: false })
+      // Inbox
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-ticket"][data-key="TK-8"]\'))')
+      const inboxBefore = await page.evaluate<number>(`(() => {
+        const list = document.getElementById('items');
+        const row = document.querySelector('[data-action="choose-ticket"][data-key="TK-8"]');
+        list.scrollTop = Math.max(0, row.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop - 80);
+        return row.getBoundingClientRect().top - list.getBoundingClientRect().top;
+      })()`)
+      const newer = fx.now + 20_000
+      await page.evaluate(`(() => {
+        const newTicket = { key: 'TK-99', title: 'Brand new top ticket', state: 'in_progress', provider: 'kerjan', statusBucket: 'in_progress', tone: 'blue', repo: 'svc', follow: false, assignee: 'Alex', correlation: { status: 'cocok', reason: 'r' }, updatedAt: ${newer} };
+        window.__snapshot = Object.assign({}, window.__snapshot, {
+          revision: 5,
+          tickets: [newTicket].concat(window.__snapshot.tickets)
+        });
+        window.__emitPlugin('delivery.state', JSON.parse(JSON.stringify(window.__snapshot)));
+      })()`)
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-ticket"][data-key="TK-99"]\'))')
+      const inboxAfter = await page.evaluate<number>(`(() => {
+        const list = document.getElementById('items');
+        const row = document.querySelector('[data-action="choose-ticket"][data-key="TK-8"]');
+        return row.getBoundingClientRect().top - list.getBoundingClientRect().top;
+      })()`)
+      assert.ok(Math.abs(inboxAfter - inboxBefore) <= 1, `Inbox anchor drifted: before=${inboxBefore}, after=${inboxAfter}`)
+
+      // Activity
+      await click(page, '#tab-activity')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-event"][data-id="kerjan:comment:TK-8:e8"]\'))')
+      const actBefore = await page.evaluate<number>(`(() => {
+        const list = document.getElementById('items');
+        const row = document.querySelector('[data-action="choose-event"][data-id="kerjan:comment:TK-8:e8"]');
+        list.scrollTop = Math.max(0, row.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop - 80);
+        return row.getBoundingClientRect().top - list.getBoundingClientRect().top;
+      })()`)
+      await page.evaluate(`(() => {
+        const newEv = { id: 'kerjan:comment:TK-99:top', provider: 'kerjan', ticketKey: 'TK-99', kind: 'comment', title: 'Top activity', author: 'Zoe', subtitle: 'New', body: 'Hello', stateLabel: 'In progress', stateTone: 'blue', timestamp: ${newer + 1000}, unread: true, isBaseline: false, correlation: { status: 'cocok', reason: 'r' } };
+        window.__snapshot = Object.assign({}, window.__snapshot, {
+          revision: 6,
+          events: [newEv].concat(window.__snapshot.events)
+        });
+        window.__emitPlugin('delivery.state', JSON.parse(JSON.stringify(window.__snapshot)));
+      })()`)
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-event"][data-id="kerjan:comment:TK-99:top"]\'))')
+      const actAfter = await page.evaluate<number>(`(() => {
+        const list = document.getElementById('items');
+        const row = document.querySelector('[data-action="choose-event"][data-id="kerjan:comment:TK-8:e8"]');
+        return row.getBoundingClientRect().top - list.getBoundingClientRect().top;
+      })()`)
+      assert.ok(Math.abs(actAfter - actBefore) <= 1, `Activity anchor drifted: before=${actBefore}, after=${actAfter}`)
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('auto refresh v0.3.5: draft, focus, and caret survive refresh with content change', async () => {
+    const fx = makeScrollFixture()
+    const page = await openPage(fx.snap, fx.scenario)
+    try {
+      await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: fx.width, height: fx.height, deviceScaleFactor: 1, mobile: false })
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\'))')
+      await click(page, '[data-action="choose-ticket"][data-key="TK-1"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-write-field="comment"][data-key="TK-1"]\'))')
+      await page.evaluate(`(() => {
+        const ta = document.querySelector('[data-write-field="comment"][data-key="TK-1"]');
+        ta.focus();
+        ta.value = 'Draft stays intact';
+        ta.setSelectionRange(5, 5);
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`)
+      const newer = fx.now + 10_000
+      await page.evaluate(`(() => {
+        window.__detailDesc = 'Updated description during typing';
+        window.__snapshot = Object.assign({}, window.__snapshot, {
+          revision: 4,
+          tickets: window.__snapshot.tickets.map((t, i) => i === 0 ? Object.assign({}, t, { updatedAt: ${newer} }) : t)
+        });
+        window.__emitPlugin('delivery.state', JSON.parse(JSON.stringify(window.__snapshot)));
+      })()`)
+      await waitFor(page, 'document.querySelector(".detail").textContent.includes("Updated description during typing")')
+      const stateAfter = await page.evaluate<{ focused: boolean; val: string; pos: number }>(`(() => {
+        const ta = document.querySelector('[data-write-field="comment"][data-key="TK-1"]');
+        return { focused: document.activeElement === ta, val: ta.value, pos: ta.selectionStart };
+      })()`)
+      assert.equal(stateAfter.focused, true)
+      assert.equal(stateAfter.val, 'Draft stays intact')
+      assert.equal(stateAfter.pos, 5)
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('auto refresh v0.3.5: new comment event with unchanged updatedAt causes exactly one detail reload', async () => {
+    const fx = makeScrollFixture()
+    const page = await openPage(fx.snap, fx.scenario)
+    try {
+      await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: fx.width, height: fx.height, deviceScaleFactor: 1, mobile: false })
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\'))')
+      await click(page, '[data-action="choose-ticket"][data-key="TK-1"]')
+      await waitFor(page, 'window.__detailCalls === 1 && Boolean(document.querySelector(\'[data-comment-id="c1"]\'))')
+
+      await page.evaluate(`(() => {
+        window.__detailComments = window.__detailComments.concat([{ id: 'c-same-ts', author: 'Peer', createdAt: ${fx.now}, body: 'Comment without updatedAt bump' }]);
+        const newEv = { id: 'kerjan:comment:TK-1:c-same-ts', provider: 'kerjan', ticketKey: 'TK-1', kind: 'comment', title: 'New comment', author: 'Peer', subtitle: 's', body: 'Comment without updatedAt bump', stateLabel: 'In progress', stateTone: 'blue', timestamp: ${fx.now}, unread: true, isBaseline: false, correlation: { status: 'cocok', reason: 'r' } };
+        window.__snapshot = Object.assign({}, window.__snapshot, {
+          revision: 9,
+          events: [newEv].concat(window.__snapshot.events)
+        });
+        window.__emitPlugin('delivery.state', JSON.parse(JSON.stringify(window.__snapshot)));
+      })()`)
+      await waitFor(page, 'window.__detailCalls === 2 && Boolean(document.querySelector(\'[data-comment-id="c-same-ts"]\'))')
+
+      // Repeated broadcasts with the same comment event ID must NOT trigger another reload.
+      await page.evaluate(`(() => {
+        for (let i = 1; i <= 3; i++) {
+          window.__emitPlugin('delivery.state', Object.assign({}, JSON.parse(JSON.stringify(window.__snapshot)), { revision: 10 + i }));
+        }
+      })()`)
+      await sleep(80)
+      assert.equal(await page.evaluate<number>('window.__detailCalls'), 2)
     } finally {
       await page.close()
     }

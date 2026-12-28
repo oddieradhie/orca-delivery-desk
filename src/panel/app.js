@@ -221,12 +221,19 @@
       loadingByKey: {},
       errorByKey: {},
       errorUpdatedAtByKey: {},
+      commentEventIdsAtFetchByKey: {},
+      pendingNewCommentIdsByKey: {},
       reqSeqByKey: {},
       editOpenByKey: {},
       targetCommentEventId: null,
       scrolledForEventId: null,
       openedFromEvent: false
     },
+    lastItemsHtml: '',
+    lastStatsHtml: '',
+    lastDetailHeadHtml: '',
+    lastDetailTimelineHtml: '',
+    lastDetailActionHtml: '',
     query: '',
     filter: 'All',
     selectedEventId: null,
@@ -612,6 +619,7 @@
     state.detailOpen = false;
     state.selectedEventId = null;
     state.selectedTicketKey = null;
+    state.ticketDetail.pendingNewCommentIdsByKey = {};
     render();
     if (nextTab === 'board' || nextTab === 'sprint' || nextTab === 'backlog') {
       void loadWorkView(nextTab, false);
@@ -631,6 +639,7 @@
     state.detailOpen = false;
     state.selectedEventId = null;
     state.selectedTicketKey = null;
+    if (prevTicketKey) delete state.ticketDetail.pendingNewCommentIdsByKey[prevTicketKey];
     render();
     let row = null;
     if (state.tab === 'activity' && prevEventId) {
@@ -1054,27 +1063,32 @@
 
     if (state.tab === 'activity') {
       const filtered = activityEventsOf(snap).filter(matchesFilter);
-      if (filtered.length === 0) {
-        container.innerHTML = renderEmptyList(snap);
-        return;
-      }
-      const activeId = (currentEvent() && currentEvent().id) || null;
-      container.innerHTML = filtered.map((e) => {
-        const focus = e.id === activeId;
-        const keyText = e.ticketKey || (e.correlation && e.correlation.status === 'ambigu' ? 'AMBIGUOUS' : 'UNLINKED');
-        return (
-          '<button type="button" class="item ' + (focus ? 'active' : '') + '" data-action="choose-event" data-id="' + esc(e.id) + '" ' +
-          'aria-label="' + esc(keyText + ' ' + displayEventTitle(e)) + '"' + (focus ? ' aria-current="true"' : '') + '>' +
-          mark(e.provider) +
-          '<span class="grow">' +
-          '<span class="spread"><span class="line"><span class="mono">' + esc(keyText) + '</span>' +
-          (e.unread ? '<span class="unread" title="Unread"></span>' : '') +
-          '</span><span class="tiny">' + esc(relTime(e.timestamp)) + '</span></span>' +
-          '<span class="cut title ' + (!e.unread && !focus ? 'read' : '') + '">' + esc(displayEventTitle(e)) + (e.ticketKey ? draftBadge(e.ticketKey) : '') + '</span>' +
-          '<span class="cut sub">' + esc(displayEventSubtitle(e)) + '</span>' +
-          '</span></button>'
-        );
-      }).join('');
+      const nextHtml = filtered.length === 0
+        ? renderEmptyList(snap)
+        : (() => {
+          const activeId = (currentEvent() && currentEvent().id) || null;
+          return filtered.map((e) => {
+            const focus = e.id === activeId;
+            const keyText = e.ticketKey || (e.correlation && e.correlation.status === 'ambigu' ? 'AMBIGUOUS' : 'UNLINKED');
+            return (
+              '<button type="button" class="item ' + (focus ? 'active' : '') + '" data-action="choose-event" data-id="' + esc(e.id) + '" ' +
+              'aria-label="' + esc(keyText + ' ' + displayEventTitle(e)) + '"' + (focus ? ' aria-current="true"' : '') + '>' +
+              mark(e.provider) +
+              '<span class="grow">' +
+              '<span class="spread"><span class="line"><span class="mono">' + esc(keyText) + '</span>' +
+              (e.unread ? '<span class="unread" title="Unread"></span>' : '') +
+              '</span><span class="tiny">' + esc(relTime(e.timestamp)) + '</span></span>' +
+              '<span class="cut title ' + (!e.unread && !focus ? 'read' : '') + '">' + esc(displayEventTitle(e)) + (e.ticketKey ? draftBadge(e.ticketKey) : '') + '</span>' +
+              '<span class="cut sub">' + esc(displayEventSubtitle(e)) + '</span>' +
+              '</span></button>'
+            );
+          }).join('');
+        })();
+      if (nextHtml === state.lastItemsHtml) return;
+      const anchor = captureListAnchor(container);
+      container.innerHTML = nextHtml;
+      state.lastItemsHtml = nextHtml;
+      restoreListAnchor(container, anchor);
       return;
     }
 
@@ -1085,7 +1099,13 @@
 
     const baseTickets = inboxEligibleTickets(snap);
     const statsEl = $('inboxStatsSlot');
-    if (statsEl) statsEl.innerHTML = renderInboxDashboard(baseTickets);
+    if (statsEl) {
+      const nextStatsHtml = renderInboxDashboard(baseTickets);
+      if (nextStatsHtml !== state.lastStatsHtml) {
+        statsEl.innerHTML = nextStatsHtml;
+        state.lastStatsHtml = nextStatsHtml;
+      }
+    }
 
     const filteredTickets = baseTickets
       .filter((t) => state.inboxStatusFilter === 'all' || ticketBucketOf(t) === state.inboxStatusFilter)
@@ -1096,41 +1116,46 @@
         return (b.updatedAt || 0) - (a.updatedAt || 0);
       });
 
-    if (filteredTickets.length === 0) {
-      container.innerHTML = renderEmptyList(snap);
-      return;
-    }
-    const activeTicket = currentTicket();
-    const writesOn = Boolean(snap.settings && snap.settings.allowTicketWrites);
-    container.innerHTML = filteredTickets.map((t) => {
-      const provider = t.provider || trackerOfKey(t.key);
-      const provName = PROVIDER_NAMES[provider] || provider;
-      const focus = activeTicket && activeTicket.key === t.key;
-      const hasUnread = snap.events.some((e) => e.ticketKey === t.key && e.unread);
-      const canQuick = writesOn && (provider === 'kerjan' || provider === 'jira' || provider === 'linear');
-      const people = [];
-      if (t.assignee) people.push('Assigned to ' + esc(t.assignee));
-      if (t.creator) people.push('Created by ' + esc(t.creator));
-      return (
-        '<div class="item-wrap">' +
-        '<button type="button" class="item ' + (focus ? 'active' : '') + '" data-action="choose-ticket" data-key="' + esc(t.key) + '" ' +
-        'aria-label="' + esc(provName + ' ' + t.key + ' ' + t.title) + '"' + (focus ? ' aria-current="true"' : '') + '>' +
-        mark(provider) +
-        '<span class="grow">' +
-        '<span class="spread"><span class="line"><span class="src-label">' + esc(provName) + '</span><span class="mono">' + esc(t.key) + '</span>' +
-        (hasUnread ? '<span class="unread" title="Has unread activity"></span>' : '') +
-        '</span><span class="tiny">' + esc(relTime(t.updatedAt)) + '</span></span>' +
-        '<span class="cut title">' + esc(t.title) + '</span>' +
-        '<span class="line">' + tag(displayStatus(t.state), t.tone) + draftBadge(t.key) + (t.follow ? icon('bell', 13) : '') + '</span>' +
-        (people.length > 0 ? '<span class="people-line">' + people.map((p) => '<span>' + p + '</span>').join('') + '</span>' : '') +
-        '</span></button>' +
-        (canQuick
-          ? '<button type="button" class="btn btn-sm quick-status-btn" data-action="open-quick-status" data-key="' + esc(t.key) + '" data-provider="' + esc(provider) + '" aria-expanded="' + (state.ticketWrite.quickMenuKey === t.key ? 'true' : 'false') + '">Status</button>'
-          : '') +
-        (canQuick && state.ticketWrite.quickMenuKey === t.key ? renderQuickStatusMenu(t.key, provider) : '') +
-        '</div>'
-      );
-    }).join('');
+    const nextHtml = filteredTickets.length === 0
+      ? renderEmptyList(snap)
+      : (() => {
+        const activeTicket = currentTicket();
+        const writesOn = Boolean(snap.settings && snap.settings.allowTicketWrites);
+        return filteredTickets.map((t) => {
+          const provider = t.provider || trackerOfKey(t.key);
+          const provName = PROVIDER_NAMES[provider] || provider;
+          const focus = activeTicket && activeTicket.key === t.key;
+          const hasUnread = snap.events.some((e) => e.ticketKey === t.key && e.unread);
+          const canQuick = writesOn && (provider === 'kerjan' || provider === 'jira' || provider === 'linear');
+          const people = [];
+          if (t.assignee) people.push('Assigned to ' + esc(t.assignee));
+          if (t.creator) people.push('Created by ' + esc(t.creator));
+          return (
+            '<div class="item-wrap">' +
+            '<button type="button" class="item ' + (focus ? 'active' : '') + '" data-action="choose-ticket" data-key="' + esc(t.key) + '" ' +
+            'aria-label="' + esc(provName + ' ' + t.key + ' ' + t.title) + '"' + (focus ? ' aria-current="true"' : '') + '>' +
+            mark(provider) +
+            '<span class="grow">' +
+            '<span class="spread"><span class="line"><span class="src-label">' + esc(provName) + '</span><span class="mono">' + esc(t.key) + '</span>' +
+            (hasUnread ? '<span class="unread" title="Has unread activity"></span>' : '') +
+            '</span><span class="tiny">' + esc(relTime(t.updatedAt)) + '</span></span>' +
+            '<span class="cut title">' + esc(t.title) + '</span>' +
+            '<span class="line">' + tag(displayStatus(t.state), t.tone) + draftBadge(t.key) + (t.follow ? icon('bell', 13) : '') + '</span>' +
+            (people.length > 0 ? '<span class="people-line">' + people.map((p) => '<span>' + p + '</span>').join('') + '</span>' : '') +
+            '</span></button>' +
+            (canQuick
+              ? '<button type="button" class="btn btn-sm quick-status-btn" data-action="open-quick-status" data-key="' + esc(t.key) + '" data-provider="' + esc(provider) + '" aria-expanded="' + (state.ticketWrite.quickMenuKey === t.key ? 'true' : 'false') + '">Status</button>'
+              : '') +
+            (canQuick && state.ticketWrite.quickMenuKey === t.key ? renderQuickStatusMenu(t.key, provider) : '') +
+            '</div>'
+          );
+        }).join('');
+      })();
+    if (nextHtml === state.lastItemsHtml) return;
+    const anchor = captureListAnchor(container);
+    container.innerHTML = nextHtml;
+    state.lastItemsHtml = nextHtml;
+    restoreListAnchor(container, anchor);
   }
 
   function renderEmptyList(snap) {
@@ -1231,12 +1256,143 @@
     );
   }
 
+  function captureListAnchor(container) {
+    if (!container) return null;
+    const prevScroll = container.scrollTop;
+    const cRect = container.getBoundingClientRect();
+    const rows = container.querySelectorAll('[data-key], [data-id]');
+    for (const el of rows) {
+      const attr = el.hasAttribute('data-key') ? 'data-key' : 'data-id';
+      const val = el.getAttribute(attr);
+      if (!val) continue;
+      const r = el.getBoundingClientRect();
+      if (r.bottom > cRect.top + 1 && r.top < cRect.bottom) {
+        return { attr, val, offset: r.top - cRect.top, scrollTop: prevScroll };
+      }
+    }
+    return { attr: null, val: null, offset: 0, scrollTop: prevScroll };
+  }
+
+  function restoreListAnchor(container, anchor) {
+    if (!container || !anchor) return;
+    if (anchor.attr && anchor.val) {
+      const el = container.querySelector('[' + anchor.attr + '="' + cssAttrVal(anchor.val) + '"]');
+      if (el) {
+        const cRect = container.getBoundingClientRect();
+        const r = el.getBoundingClientRect();
+        container.scrollTop += (r.top - cRect.top) - anchor.offset;
+        return;
+      }
+    }
+    container.scrollTop = anchor.scrollTop;
+  }
+
+  function captureDetailAnchor(bodyEl) {
+    if (!bodyEl) return null;
+    const prevScroll = bodyEl.scrollTop;
+    const bodyRect = bodyEl.getBoundingClientRect();
+    const comments = bodyEl.querySelectorAll('[data-comment-id]');
+    for (const el of comments) {
+      const r = el.getBoundingClientRect();
+      if (r.bottom > bodyRect.top + 1 && r.top < bodyRect.bottom) {
+        return { kind: 'comment', id: el.getAttribute('data-comment-id'), offset: r.top - bodyRect.top, scrollTop: prevScroll };
+      }
+    }
+    for (const attr of ['data-detail-comments', 'data-detail-description']) {
+      const el = bodyEl.querySelector('[' + attr + ']');
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      if (r.bottom > bodyRect.top + 1 && r.top < bodyRect.bottom) {
+        return { kind: 'attr', attr, offset: r.top - bodyRect.top, scrollTop: prevScroll };
+      }
+    }
+    return { kind: 'scroll', scrollTop: prevScroll };
+  }
+
+  function restoreDetailAnchor(bodyEl, anchor) {
+    if (!bodyEl || !anchor) return;
+    if (anchor.kind === 'comment' && anchor.id) {
+      const el = bodyEl.querySelector('[data-comment-id="' + cssAttrVal(anchor.id) + '"]');
+      if (el) {
+        const bodyRect = bodyEl.getBoundingClientRect();
+        const r = el.getBoundingClientRect();
+        bodyEl.scrollTop += (r.top - bodyRect.top) - anchor.offset;
+        return;
+      }
+    } else if (anchor.kind === 'attr' && anchor.attr) {
+      const el = bodyEl.querySelector('[' + anchor.attr + ']');
+      if (el) {
+        const bodyRect = bodyEl.getBoundingClientRect();
+        const r = el.getBoundingClientRect();
+        bodyEl.scrollTop += (r.top - bodyRect.top) - anchor.offset;
+        return;
+      }
+    }
+    bodyEl.scrollTop = anchor.scrollTop;
+  }
+
+  function isElementVisibleInScroll(container, el) {
+    if (!container || !el) return false;
+    const b = container.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    return r.bottom > b.top + 1 && r.top < b.bottom - 1;
+  }
+
+  function updateNewCommentsButton(key) {
+    const slot = document.getElementById('newCommentsSlot');
+    if (!slot) return;
+    const ids = (key && state.ticketDetail.pendingNewCommentIdsByKey[key]) || [];
+    if (!ids.length || !state.detailOpen || state.selectedTicketKey !== key) {
+      if (slot.innerHTML) slot.innerHTML = '';
+      return;
+    }
+    const label = ids.length === 1 ? '1 new comment' : (ids.length + ' new comments');
+    const html = '<button type="button" class="btn btn-sm primary new-comments-btn" data-action="scroll-new-comments" data-key="' + esc(key) + '">' + esc(label) + '</button>';
+    if (slot.innerHTML !== html) slot.innerHTML = html;
+  }
+
+  function pruneVisibleNewComments(key) {
+    if (!key) return;
+    const td = state.ticketDetail;
+    const ids = td.pendingNewCommentIdsByKey[key];
+    if (!ids || !ids.length) {
+      updateNewCommentsButton(key);
+      return;
+    }
+    const bodyEl = document.querySelector('.detail .detailbody');
+    if (!bodyEl) return;
+    const remaining = ids.filter((id) => {
+      const el = bodyEl.querySelector('[data-comment-id="' + cssAttrVal(id) + '"]');
+      if (!el) return false;
+      return !isElementVisibleInScroll(bodyEl, el);
+    });
+    if (remaining.length > 0) td.pendingNewCommentIdsByKey[key] = remaining;
+    else delete td.pendingNewCommentIdsByKey[key];
+    updateNewCommentsButton(key);
+  }
+
+  function scrollToNewComments(key) {
+    const td = state.ticketDetail;
+    const ids = td.pendingNewCommentIdsByKey[key];
+    if (!ids || !ids.length) return;
+    const bodyEl = document.querySelector('.detail .detailbody');
+    if (!bodyEl) return;
+    for (const id of ids) {
+      const el = bodyEl.querySelector('[data-comment-id="' + cssAttrVal(id) + '"]');
+      if (el) {
+        if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'center', behavior: 'auto' });
+        break;
+      }
+    }
+    pruneVisibleNewComments(key);
+  }
+
   function rerenderDetailPreservingTyping(targetKey) {
     if (!state.detailOpen || (targetKey && state.selectedTicketKey !== targetKey)) return;
     const detailEl = document.querySelector('.detail');
     if (!detailEl || !state.snapshot) return;
     const bodyBefore = detailEl.querySelector('.detailbody');
-    const prevScroll = bodyBefore ? bodyBefore.scrollTop : 0;
+    const anchor = captureDetailAnchor(bodyBefore);
     const active = document.activeElement;
     let focusInfo = null;
     if (active && active.closest && active.closest('.detail')) {
@@ -1253,7 +1409,8 @@
     }
     detailEl.innerHTML = renderDetail(state.snapshot);
     const bodyAfter = detailEl.querySelector('.detailbody');
-    if (bodyAfter) bodyAfter.scrollTop = prevScroll;
+    restoreDetailAnchor(bodyAfter, anchor);
+    updateNewCommentsButton(state.selectedTicketKey);
     if (focusInfo) {
       const selector = '[data-write-field="' + cssAttrVal(focusInfo.wf) + '"][data-key="' + cssAttrVal(focusInfo.wk) + '"]';
       const restored = detailEl.querySelector(selector);
@@ -1271,18 +1428,254 @@
     scrollTargetCommentOnce();
   }
 
-  function updateDetailContentSlotIfTyping(key) {
+  function patchDetailContentSlotInPlace(key) {
     const slot = document.getElementById('detailContentSlot');
     if (!slot || state.selectedTicketKey !== key || !state.snapshot) return false;
     const detailEl = document.querySelector('.detail');
-    const bodyBefore = detailEl && detailEl.querySelector('.detailbody');
-    const prevScroll = bodyBefore ? bodyBefore.scrollTop : 0;
-    const tObj = currentTicket();
-    if (!tObj) return false;
-    slot.innerHTML = renderDetailContentInner(tObj, state.snapshot);
-    if (bodyBefore) bodyBefore.scrollTop = prevScroll;
+    const bodyEl = detailEl && detailEl.querySelector('.detailbody');
+    const ticket = currentTicket();
+    if (!ticket) return false;
+    const snap = state.snapshot;
+    const provider = ticket.provider || trackerOfKey(key);
+    if (!isDetailSourceId(provider)) return false;
+    const td = state.ticketDetail;
+    const data = td.dataByKey[key];
+    const loading = Boolean(td.loadingByKey[key]);
+    const err = td.errorByKey[key];
+
+    const descSec = slot.querySelector('[data-detail-description]');
+    const commentsSec = slot.querySelector('[data-detail-comments]');
+    if (!data || !descSec || !commentsSec) {
+      const nextHtml = renderDetailContentInner(ticket, snap);
+      if (slot.__ddHtml === nextHtml) return true;
+      const anchor = captureDetailAnchor(bodyEl);
+      slot.innerHTML = nextHtml;
+      slot.__ddHtml = nextHtml;
+      restoreDetailAnchor(bodyEl, anchor);
+      scrollTargetCommentOnce();
+      updateNewCommentsButton(key);
+      return true;
+    }
+
+    const anchor = captureDetailAnchor(bodyEl);
+    let mutated = false;
+
+    // 1. Reload error line above description.
+    const nextErrHtml = renderDetailReloadErrorHtml(key, provider, data, err);
+    const curErrEl = slot.querySelector('[data-detail-reload-error]');
+    if (nextErrHtml) {
+      if (!curErrEl || curErrEl.__ddHtml !== nextErrHtml) {
+        const tmp = document.createElement('div');
+        tmp.innerHTML = nextErrHtml;
+        const newEl = tmp.firstElementChild;
+        if (newEl) {
+          newEl.__ddHtml = nextErrHtml;
+          if (curErrEl) curErrEl.replaceWith(newEl);
+          else slot.insertBefore(newEl, descSec);
+          mutated = true;
+        }
+      }
+    } else if (curErrEl) {
+      curErrEl.remove();
+      mutated = true;
+    }
+
+    // 2. Refreshing indicator toggled in place (no layout shift, no DOM replacement).
+    const refEl = descSec.querySelector('.detail-refreshing');
+    if (refEl) {
+      if (loading && !refEl.classList.contains('is-on')) {
+        refEl.classList.add('is-on');
+        refEl.removeAttribute('aria-hidden');
+      } else if (!loading && refEl.classList.contains('is-on')) {
+        refEl.classList.remove('is-on');
+        refEl.setAttribute('aria-hidden', 'true');
+      }
+    }
+
+    // 3. Description content (only update if changed).
+    const descText = typeof data.description === 'string' ? data.description : '';
+    const nextDescHtml = descText.trim()
+      ? '<div class="detail-text">' + esc(descText) + '</div>'
+      : '<div class="detail-empty tiny">No description.</div>';
+    const descHead = descSec.firstElementChild;
+    const curDescBody = descHead ? descHead.nextElementSibling : null;
+    if (!curDescBody || curDescBody.__ddHtml !== nextDescHtml) {
+      const tmp = document.createElement('div');
+      tmp.innerHTML = nextDescHtml;
+      const newDescBody = tmp.firstElementChild;
+      if (newDescBody) {
+        newDescBody.__ddHtml = nextDescHtml;
+        if (curDescBody) curDescBody.replaceWith(newDescBody);
+        else descSec.appendChild(newDescBody);
+        mutated = true;
+      }
+    }
+
+    // 4. Comments count heading.
+    const comments = Array.isArray(data.comments) ? data.comments : [];
+    const nextHeading = 'Comments (' + comments.length + ')';
+    const headEl = commentsSec.querySelector('b.section');
+    if (headEl && headEl.textContent !== nextHeading) {
+      headEl.textContent = nextHeading;
+    }
+
+    // 5. Comments list patched incrementally by data-comment-id (preserves unchanged DOM nodes, selection, <details>).
+    const targetEvId = td.targetCommentEventId;
+    const targetEv = targetEvId ? snap.events.find((e) => e.id === targetEvId && e.ticketKey === key && e.kind === 'comment') : null;
+    const targetSuffix = targetEv ? targetEv.id.split(':').pop() : null;
+    let listEl = commentsSec.querySelector('.detail-comments');
+    const emptyEl = commentsSec.querySelector('.detail-empty');
+    if (comments.length === 0) {
+      if (listEl) {
+        const tmp = document.createElement('div');
+        tmp.innerHTML = '<div class="detail-empty tiny">No comments yet.</div>';
+        listEl.replaceWith(tmp.firstElementChild);
+        mutated = true;
+      }
+    } else {
+      if (!listEl) {
+        listEl = document.createElement('div');
+        listEl.className = 'detail-comments';
+        if (emptyEl) emptyEl.replaceWith(listEl);
+        else if (headEl && headEl.nextSibling) commentsSec.insertBefore(listEl, headEl.nextSibling);
+        else commentsSec.appendChild(listEl);
+        mutated = true;
+      }
+      const existingById = new Map();
+      for (const node of Array.from(listEl.children)) {
+        const cid = node.getAttribute && node.getAttribute('data-comment-id');
+        if (cid !== null) existingById.set(cid, node);
+      }
+      const keepSet = new Set();
+      let cursor = listEl.firstElementChild;
+      for (const c of comments) {
+        const cid = String(c.id);
+        keepSet.add(cid);
+        const cHtml = renderSingleCommentHtml(c, targetSuffix, targetEv);
+        let node = existingById.get(cid);
+        if (node) {
+          const prevSig = node.__ddHtml || node.outerHTML;
+          if (prevSig !== cHtml) {
+            const tmp = document.createElement('div');
+            tmp.innerHTML = cHtml;
+            const replacement = tmp.firstElementChild;
+            if (replacement) {
+              replacement.__ddHtml = cHtml;
+              node.replaceWith(replacement);
+              node = replacement;
+              mutated = true;
+            }
+          } else {
+            node.__ddHtml = cHtml;
+          }
+        } else {
+          const tmp = document.createElement('div');
+          tmp.innerHTML = cHtml;
+          node = tmp.firstElementChild;
+          if (node) {
+            node.__ddHtml = cHtml;
+            mutated = true;
+          }
+        }
+        if (node) {
+          if (node !== cursor) {
+            listEl.insertBefore(node, cursor);
+            mutated = true;
+          } else {
+            cursor = cursor ? cursor.nextElementSibling : null;
+          }
+        }
+      }
+      for (const [cid, node] of existingById.entries()) {
+        if (!keepSet.has(cid)) {
+          node.remove();
+          mutated = true;
+        }
+      }
+    }
+
+    // 6. Truncation notice.
+    const sourceUrl = safeHref((data && data.sourceUrl) || ticket.url);
+    const sourceLabel = PROVIDER_NAMES[provider] || provider;
+    const nextTruncHtml = data && data.truncated && data.truncatedMessage
+      ? '<div class="hint-box warn" role="note" data-detail-truncated="true">' + esc(data.truncatedMessage) +
+        (sourceUrl ? ' <button type="button" class="textbtn" data-action="open-external" data-url="' + esc(sourceUrl) + '">Open in ' + esc(sourceLabel) + '</button>' : '') +
+        '</div>'
+      : '';
+    const curTruncEl = commentsSec.querySelector('[data-detail-truncated]');
+    if (nextTruncHtml) {
+      if (!curTruncEl || curTruncEl.__ddHtml !== nextTruncHtml) {
+        const tmp = document.createElement('div');
+        tmp.innerHTML = nextTruncHtml;
+        const newTrunc = tmp.firstElementChild;
+        if (newTrunc) {
+          newTrunc.__ddHtml = nextTruncHtml;
+          if (curTruncEl) curTruncEl.replaceWith(newTrunc);
+          else commentsSec.appendChild(newTrunc);
+          mutated = true;
+        }
+      }
+    } else if (curTruncEl) {
+      curTruncEl.remove();
+      mutated = true;
+    }
+
+    if (mutated) {
+      restoreDetailAnchor(bodyEl, anchor);
+    }
     scrollTargetCommentOnce();
+    updateNewCommentsButton(key);
     return true;
+  }
+
+  function updateDetailContentSlotIfTyping(key) {
+    return patchDetailContentSlotInPlace(key);
+  }
+
+  function patchDetailInPlace(snap) {
+    if (!state.detailOpen) return;
+    const detailEl = document.querySelector('.detail');
+    if (!detailEl) return;
+    const ev = currentEvent();
+    const ticket = currentTicket();
+    if (!ev && !ticket) return;
+    const headSlot = document.getElementById('detailHeadSlot');
+    const timelineSlot = document.getElementById('detailTimelineSlot');
+    const actionSlot = document.getElementById('detailActionSlot');
+    if (!headSlot || !timelineSlot || !actionSlot) {
+      rerenderDetailPreservingTyping(state.selectedTicketKey);
+      return;
+    }
+    const activeEv = ev || (ticket ? snap.events.find((x) => x.ticketKey === ticket.key) : null);
+    const bodyEl = detailEl.querySelector('.detailbody');
+    const nextHeadHtml = renderDetailHeadInnerHtml(ticket, activeEv, snap);
+    const editingInHead = Boolean(
+      document.activeElement &&
+      headSlot.contains(document.activeElement) &&
+      (document.activeElement.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/i.test(String(document.activeElement.tagName || '')))
+    );
+    if (!editingInHead && nextHeadHtml !== state.lastDetailHeadHtml) {
+      const anchor = captureDetailAnchor(bodyEl);
+      headSlot.innerHTML = nextHeadHtml;
+      state.lastDetailHeadHtml = nextHeadHtml;
+      restoreDetailAnchor(bodyEl, anchor);
+    }
+    if (ticket) {
+      patchDetailContentSlotInPlace(ticket.key);
+    }
+    const nextTimelineHtml = renderDetailTimelineHtml(ticket, snap);
+    if (nextTimelineHtml !== state.lastDetailTimelineHtml) {
+      timelineSlot.innerHTML = nextTimelineHtml;
+      state.lastDetailTimelineHtml = nextTimelineHtml;
+    }
+    const nextActionHtml = renderDetailActionHtml(ticket, activeEv, snap);
+    if (nextActionHtml !== state.lastDetailActionHtml) {
+      actionSlot.innerHTML = nextActionHtml;
+      state.lastDetailActionHtml = nextActionHtml;
+    }
+    if (ticket) {
+      updateNewCommentsButton(ticket.key);
+    }
   }
 
   function scrollTargetCommentOnce() {
@@ -1319,9 +1712,16 @@
         typeof ticket.updatedAt === 'number' &&
         ticket.updatedAt > (loaded.fetchedForUpdatedAt || 0)
       );
+      const seenEvIds = td.commentEventIdsAtFetchByKey[key];
+      const hasNewCommentEvent = Boolean(
+        loaded &&
+        seenEvIds &&
+        snap.events.some((e) => e.ticketKey === key && e.kind === 'comment' && !seenEvIds.has(e.id))
+      );
       const retryBlockedByError = Boolean(hasDetailErr && (failedAt === null || ticketUpdatedAt <= failedAt));
-      if ((!loaded && !isLoadingDetail && !hasDetailErr) || (staleDetail && !isLoadingDetail && !retryBlockedByError)) {
-        void loadTicketDetail(key, prov, (staleDetail || forceDetail) ? { force: true } : undefined);
+      const needReload = Boolean((staleDetail && !retryBlockedByError) || hasNewCommentEvent);
+      if ((!loaded && !isLoadingDetail && !hasDetailErr) || (needReload && !isLoadingDetail)) {
+        void loadTicketDetail(key, prov, (needReload || forceDetail) ? { force: true } : undefined);
       }
     }
 
@@ -1354,6 +1754,12 @@
     for (const k of Object.keys(td.errorUpdatedAtByKey)) {
       if (trackerOfKey(k) === provider) delete td.errorUpdatedAtByKey[k];
     }
+    for (const k of Object.keys(td.commentEventIdsAtFetchByKey)) {
+      if (trackerOfKey(k) === provider) delete td.commentEventIdsAtFetchByKey[k];
+    }
+    for (const k of Object.keys(td.pendingNewCommentIdsByKey)) {
+      if (trackerOfKey(k) === provider) delete td.pendingNewCommentIdsByKey[k];
+    }
     for (const k of Object.keys(tw.metaByKey)) {
       if (trackerOfKey(k) === provider) delete tw.metaByKey[k];
     }
@@ -1381,21 +1787,39 @@
     const provEpoch = td.epochByProvider[provider] || 0;
     const tObj = (state.snapshot && state.snapshot.tickets.find((t) => t.key === key)) || state.workTicketsByKey[key];
     const baseUpdatedAt = (tObj && typeof tObj.updatedAt === 'number') ? tObj.updatedAt : 0;
+    const prevCommentEvIds = (state.snapshot && Array.isArray(state.snapshot.events) ? state.snapshot.events : [])
+      .filter((e) => e.ticketKey === key && e.kind === 'comment')
+      .map((e) => e.id);
+    td.commentEventIdsAtFetchByKey[key] = new Set(prevCommentEvIds);
     td.loadingByKey[key] = true;
     delete td.errorByKey[key];
     delete td.errorUpdatedAtByKey[key];
     if (state.detailOpen && state.selectedTicketKey === key) {
-      if (isFieldFocusedInDetail()) updateDetailContentSlotIfTyping(key);
-      else rerenderDetailPreservingTyping(key);
+      patchDetailContentSlotInPlace(key);
     }
     try {
       const res = await req('delivery.getTicketDetail', { ticketKey: key, provider, ...(force ? { force: true } : {}) });
       if (td.epoch !== epoch || (td.epochByProvider[provider] || 0) !== provEpoch || td.reqSeqByKey[key] !== seq) return;
       if (res && res.ok) {
+        const prevLoaded = td.dataByKey[key];
+        const prevIds = prevLoaded && Array.isArray(prevLoaded.comments)
+          ? new Set(prevLoaded.comments.map((c) => String(c.id)))
+          : null;
+        const addedIds = prevIds && Array.isArray(res.comments)
+          ? res.comments.map((c) => String(c.id)).filter((id) => !prevIds.has(id))
+          : [];
         td.dataByKey[key] = {
           ...res,
           fetchedForUpdatedAt: Math.max(baseUpdatedAt, (typeof res.updatedAt === 'number' ? res.updatedAt : 0))
         };
+        if (addedIds.length > 0 && state.detailOpen && state.selectedTicketKey === key) {
+          const curPending = td.pendingNewCommentIdsByKey[key] || [];
+          const merged = curPending.slice();
+          for (const id of addedIds) {
+            if (!merged.includes(id)) merged.push(id);
+          }
+          td.pendingNewCommentIdsByKey[key] = merged;
+        }
         delete td.errorByKey[key];
         delete td.errorUpdatedAtByKey[key];
       } else {
@@ -1410,8 +1834,8 @@
       if (td.epoch === epoch && (td.epochByProvider[provider] || 0) === provEpoch && td.reqSeqByKey[key] === seq) {
         td.loadingByKey[key] = false;
         if (state.detailOpen && state.selectedTicketKey === key) {
-          if (isFieldFocusedInDetail()) updateDetailContentSlotIfTyping(key);
-          else rerenderDetailPreservingTyping(key);
+          patchDetailInPlace(state.snapshot);
+          pruneVisibleNewComments(key);
         }
       }
     }
@@ -1659,6 +2083,29 @@
     );
   }
 
+  function renderSingleCommentHtml(c, targetSuffix, targetEv) {
+    const isTarget = Boolean(targetSuffix && (c.id === targetSuffix || (targetEv && targetEv.id.endsWith(':' + c.id))));
+    const when = formatDateTime(c.createdAt);
+    return (
+      '<article class="detail-comment' + (isTarget ? ' is-target' : '') + '"' + (isTarget ? ' data-comment-target="true"' : '') + ' data-comment-id="' + esc(c.id) + '">' +
+      '<div class="spread detail-comment-head">' +
+      '<strong class="detail-comment-author">' + esc(c.author || 'Unknown') + '</strong>' +
+      (when ? '<span class="tiny">' + esc(when) + '</span>' : '') +
+      '</div>' +
+      '<div class="detail-text">' + esc(c.body || '') + '</div>' +
+      '</article>'
+    );
+  }
+
+  function renderDetailReloadErrorHtml(key, provider, data, err) {
+    return data && err
+      ? '<div class="hint-box warn detail-reload-error" role="alert" data-detail-reload-error="true">' +
+        '<span>Could not refresh this ticket; details below may be out of date (' + esc(err) + ').</span> ' +
+        '<button type="button" class="textbtn" data-action="retry-ticket-detail" data-key="' + esc(key) + '" data-provider="' + esc(provider) + '">Retry</button>' +
+        '</div>'
+      : '';
+  }
+
   function renderDetailContentInner(ticket, snap) {
     const key = ticket.key;
     const provider = ticket.provider || trackerOfKey(key);
@@ -1695,19 +2142,7 @@
 
     const commentsHtml = comments.length === 0
       ? '<div class="detail-empty tiny">No comments yet.</div>'
-      : '<div class="detail-comments">' + comments.map((c) => {
-        const isTarget = Boolean(targetSuffix && (c.id === targetSuffix || (targetEv && targetEv.id.endsWith(':' + c.id))));
-        const when = formatDateTime(c.createdAt);
-        return (
-          '<article class="detail-comment' + (isTarget ? ' is-target' : '') + '"' + (isTarget ? ' data-comment-target="true"' : '') + ' data-comment-id="' + esc(c.id) + '">' +
-          '<div class="spread detail-comment-head">' +
-          '<strong class="detail-comment-author">' + esc(c.author || 'Unknown') + '</strong>' +
-          (when ? '<span class="tiny">' + esc(when) + '</span>' : '') +
-          '</div>' +
-          '<div class="detail-text">' + esc(c.body || '') + '</div>' +
-          '</article>'
-        );
-      }).join('') + '</div>';
+      : '<div class="detail-comments">' + comments.map((c) => renderSingleCommentHtml(c, targetSuffix, targetEv)).join('') + '</div>';
 
     const truncHtml = data && data.truncated && data.truncatedMessage
       ? '<div class="hint-box warn" role="note" data-detail-truncated="true">' + esc(data.truncatedMessage) +
@@ -1715,17 +2150,12 @@
         '</div>'
       : '';
 
-    const reloadErrHtml = data && err
-      ? '<div class="hint-box warn detail-reload-error" role="alert" data-detail-reload-error="true">' +
-        '<span>Could not refresh this ticket; details below may be out of date (' + esc(err) + ').</span> ' +
-        '<button type="button" class="textbtn" data-action="retry-ticket-detail" data-key="' + esc(key) + '" data-provider="' + esc(provider) + '">Retry</button>' +
-        '</div>'
-      : '';
+    const reloadErrHtml = renderDetailReloadErrorHtml(key, provider, data, err);
 
     return (
       reloadErrHtml +
       '<div class="detail-section" data-detail-description="true">' +
-      '<div class="spread"><b class="section">Description</b>' + (loading ? '<span class="tiny">Refreshing…</span>' : '') + '</div>' +
+      '<div class="spread"><b class="section">Description</b><span class="tiny detail-refreshing' + (loading ? ' is-on' : '') + '"' + (loading ? '' : ' aria-hidden="true"') + '>Refreshing…</span></div>' +
       (descText.trim()
         ? '<div class="detail-text">' + esc(descText) + '</div>'
         : '<div class="detail-empty tiny">No description.</div>') +
@@ -1806,88 +2236,20 @@
     );
   }
 
-  function renderDetail(snap) {
-    const ev = currentEvent();
-    const ticket = currentTicket();
-    if (!ev && !ticket) {
-      return (
-        '<div class="detailbody">' +
-        '<div class="detail-top"><span class="grow"></span>' +
-        '<button type="button" class="icon detail-close" data-action="close-detail" title="Close details" aria-label="Close details">' + icon('close', 16) + '</button>' +
-        '</div>' +
-        '<div class="empty" style="padding-top:70px">' +
-        icon('inbox', 30) +
-        '<h3 style="margin:12px 0 6px">' + esc(snap.brand + ' ' + snap.versionLabel) + '</h3>' +
-        '<p class="note">Select an activity on the left, connect a data source, or turn on the synthetic demo data.</p>' +
-        '<div class="empty-actions">' +
-        '<button type="button" class="btn primary" data-action="open-settings">Settings</button>' +
-        (snap.mode === 'live' ? '<button type="button" class="btn" data-action="enable-demo">Demo mode</button>' : '') +
-        '</div></div></div>'
-      );
-    }
-
-    const activeEv = ev || (ticket ? snap.events.find((x) => x.ticketKey === ticket.key) : null);
+  function renderDetailHeadInnerHtml(ticket, activeEv, snap) {
     const keyLabel = ticket ? ticket.key : (activeEv && activeEv.ticketKey ? activeEv.ticketKey : 'Not linked');
     const title = ticket ? ticket.title : (activeEv ? displayEventTitle(activeEv) : 'Activity');
     const stateBadge = ticket ? tag(displayStatus(ticket.state), ticket.tone) : (activeEv && activeEv.stateLabel ? tag(displayStatus(activeEv.stateLabel), activeEv.stateTone) : '');
     const corr = (ticket && ticket.correlation) || (activeEv && activeEv.correlation) || { status: 'belum_terhubung', reason: '' };
     const corrMeta = CORR_META[corr.status] || CORR_META.belum_terhubung;
-    const ticketLinks = ticket ? (snap.links[ticket.key] || []) : [];
     const primaryTracker = ticket ? trackerOfKey(ticket.key) : 'kerjan';
-    const loadedDetail = ticket ? state.ticketDetail.dataByKey[ticket.key] : null;
-    const loadedCommentTotal = loadedDetail && loadedDetail.ok
-      ? (typeof loadedDetail.totalComments === 'number'
-        ? loadedDetail.totalComments
-        : (Array.isArray(loadedDetail.comments) ? loadedDetail.comments.length : null))
-      : null;
-    const primaryKeyText = ticket ? ticket.key.replace(/^(JIRA|LINEAR|GH):/, '') : '';
-    const primaryStepSub = loadedCommentTotal !== null
-      ? (primaryKeyText + ' · ' + loadedCommentTotal + (loadedCommentTotal === 1 ? ' comment' : ' comments'))
-      : primaryKeyText;
-    const lastLink = ticketLinks.length > 0 ? ticketLinks[ticketLinks.length - 1] : null;
-    const linkLabel = lastLink
-      ? (lastLink.targetName + ' / ' + (lastLink.kind === 'bot' ? (lastLink.chatTitle || lastLink.chatId || 'Chat') : (lastLink.workspaceName || 'Workspace')))
-      : 'Related chat';
-
     const corrWarning =
       corr.status === 'tidak_cocok'
         ? '<div class="corr-banner danger">' + icon('warn', 16) + '<span><b>Correlation mismatch:</b> ' + esc(corr.reason) + '</span></div>'
         : corr.status === 'ambigu'
           ? '<div class="corr-banner">' + icon('warn', 16) + '<span><b>Correlation ambiguous:</b> ' + esc(corr.reason) + '</span></div>'
           : '';
-
-    const mrProvider = ticket && ticket.mr ? (ticket.mr.provider || 'gitlab') : 'gitlab';
-    const mrIsGitHub = mrProvider === 'github';
-    const buildProvider = ticket && ticket.build ? (ticket.build.provider || 'jenkins') : 'jenkins';
-    const buildIsGitHub = buildProvider === 'github';
-    const timeline = ticket
-      ? (
-        '<div class="spread"><b class="section">Ticket activity</b>' +
-        '<button type="button" class="textbtn" data-action="open-history">History ' + icon('arrow', 13) + '</button></div>' +
-        '<div class="track">' +
-        renderStep(primaryTracker, PROVIDER_NAMES[primaryTracker], primaryStepSub, tag(displayStatus(ticket.state), ticket.tone), ticket.url) +
-        renderStep(
-          mrProvider,
-          (mrIsGitHub ? 'GitHub PR' : 'GitLab') + (ticket.mr ? (mrIsGitHub ? ' · #' : ' · !') + ticket.mr.iid : ''),
-          ticket.mr ? ticket.mr.repo + ' → ' + ticket.mr.targetBranch : 'No merge request yet',
-          ticket.mr ? tag(displayStatus(ticket.mr.reviewLabel), ticket.mr.reviewTone) : '',
-          ticket.mr && ticket.mr.url
-        ) +
-        renderStep(
-          buildProvider,
-          (buildIsGitHub ? 'GitHub Actions' : 'Jenkins') + (ticket.build ? ' · #' + ticket.build.number : ''),
-          ticket.build
-            ? (ticket.build.jobName + (ticket.build.branch && !ticket.build.jobName.includes(ticket.build.branch) ? ' · ' + ticket.build.branch : ''))
-            : 'No build yet',
-          ticket.build ? tag(displayStatus(ticket.build.resultLabel), ticket.build.resultTone) : '',
-          ticket.build && ticket.build.url
-        ) +
-        '</div>'
-      )
-      : '';
-
     return (
-      '<div class="detailbody">' +
       '<button type="button" class="back" data-action="go-back">' + icon('back', 14) + 'Back to ' + esc(tabLabelOf(state.tab)) + '</button>' +
       '<div class="detail-top">' +
       '<div class="line" style="flex-wrap:wrap"><span class="mono">' + esc(keyLabel) + '</span>' + stateBadge + tag(corrMeta.label, corrMeta.cls) + '</div>' +
@@ -1908,19 +2270,111 @@
       (snap.truncated && snap.truncatedNotice ? '<div class="hint-box warn">' + esc(snap.truncatedNotice) + '</div>' : '') +
       corrWarning +
       renderTicketEditPanel(ticket, snap) +
-      (activeEv && state.ticketDetail.openedFromEvent && activeEv.kind !== 'ticket' && activeEv.kind !== 'comment' ? renderEventCard(activeEv) : '') +
-      (ticket && isDetailSourceId(primaryTracker)
-        ? '<div id="detailContentSlot">' + renderDetailContentInner(ticket, snap) + '</div>' + renderCommentComposer(ticket, snap)
-        : (activeEv && (!state.ticketDetail.openedFromEvent || activeEv.kind === 'ticket' || activeEv.kind === 'comment') ? renderEventCard(activeEv) : '')) +
-      timeline +
-      '</div>' +
-      '<div class="action">' +
+      (activeEv && state.ticketDetail.openedFromEvent && activeEv.kind !== 'ticket' && activeEv.kind !== 'comment' ? renderEventCard(activeEv) : '')
+    );
+  }
+
+  function renderDetailTimelineHtml(ticket, snap) {
+    if (!ticket) return '';
+    const primaryTracker = trackerOfKey(ticket.key);
+    const loadedDetail = state.ticketDetail.dataByKey[ticket.key];
+    const loadedCommentTotal = loadedDetail && loadedDetail.ok
+      ? (typeof loadedDetail.totalComments === 'number'
+        ? loadedDetail.totalComments
+        : (Array.isArray(loadedDetail.comments) ? loadedDetail.comments.length : null))
+      : null;
+    const primaryKeyText = ticket.key.replace(/^(JIRA|LINEAR|GH):/, '');
+    const primaryStepSub = loadedCommentTotal !== null
+      ? (primaryKeyText + ' · ' + loadedCommentTotal + (loadedCommentTotal === 1 ? ' comment' : ' comments'))
+      : primaryKeyText;
+    const mrProvider = ticket.mr ? (ticket.mr.provider || 'gitlab') : 'gitlab';
+    const mrIsGitHub = mrProvider === 'github';
+    const buildProvider = ticket.build ? (ticket.build.provider || 'jenkins') : 'jenkins';
+    const buildIsGitHub = buildProvider === 'github';
+    return (
+      '<div class="spread"><b class="section">Ticket activity</b>' +
+      '<button type="button" class="textbtn" data-action="open-history">History ' + icon('arrow', 13) + '</button></div>' +
+      '<div class="track">' +
+      renderStep(primaryTracker, PROVIDER_NAMES[primaryTracker], primaryStepSub, tag(displayStatus(ticket.state), ticket.tone), ticket.url) +
+      renderStep(
+        mrProvider,
+        (mrIsGitHub ? 'GitHub PR' : 'GitLab') + (ticket.mr ? (mrIsGitHub ? ' · #' : ' · !') + ticket.mr.iid : ''),
+        ticket.mr ? ticket.mr.repo + ' → ' + ticket.mr.targetBranch : 'No merge request yet',
+        ticket.mr ? tag(displayStatus(ticket.mr.reviewLabel), ticket.mr.reviewTone) : '',
+        ticket.mr && ticket.mr.url
+      ) +
+      renderStep(
+        buildProvider,
+        (buildIsGitHub ? 'GitHub Actions' : 'Jenkins') + (ticket.build ? ' · #' + ticket.build.number : ''),
+        ticket.build
+          ? (ticket.build.jobName + (ticket.build.branch && !ticket.build.jobName.includes(ticket.build.branch) ? ' · ' + ticket.build.branch : ''))
+          : 'No build yet',
+        ticket.build ? tag(displayStatus(ticket.build.resultLabel), ticket.build.resultTone) : '',
+        ticket.build && ticket.build.url
+      ) +
+      '</div>'
+    );
+  }
+
+  function renderDetailActionHtml(ticket, activeEv, snap) {
+    const ticketLinks = ticket ? (snap.links[ticket.key] || []) : [];
+    const lastLink = ticketLinks.length > 0 ? ticketLinks[ticketLinks.length - 1] : null;
+    const linkLabel = lastLink
+      ? (lastLink.targetName + ' / ' + (lastLink.kind === 'bot' ? (lastLink.chatTitle || lastLink.chatId || 'Chat') : (lastLink.workspaceName || 'Workspace')))
+      : 'Related chat';
+    return (
       '<button type="button" class="link" data-action="open-links" title="Related chat"' + (ticket ? '' : ' disabled') + '>' +
       icon('chat', 17) + '<span class="cut">' + esc(linkLabel) + (ticketLinks.length > 1 ? ' +' + (ticketLinks.length - 1) : '') + '</span>' + icon('arrow', 13) +
       '</button>' +
       '<button type="button" class="btn primary" data-action="open-compose"' + (activeEv ? '' : ' disabled') + '>' +
-      icon('send', 15) + 'Send to Orca</button>' +
-      '</div>'
+      icon('send', 15) + 'Send to Orca</button>'
+    );
+  }
+
+  function renderDetail(snap) {
+    const ev = currentEvent();
+    const ticket = currentTicket();
+    if (!ev && !ticket) {
+      state.lastDetailHeadHtml = '';
+      state.lastDetailTimelineHtml = '';
+      state.lastDetailActionHtml = '';
+      return (
+        '<div class="detailbody">' +
+        '<div class="detail-top"><span class="grow"></span>' +
+        '<button type="button" class="icon detail-close" data-action="close-detail" title="Close details" aria-label="Close details">' + icon('close', 16) + '</button>' +
+        '</div>' +
+        '<div class="empty" style="padding-top:70px">' +
+        icon('inbox', 30) +
+        '<h3 style="margin:12px 0 6px">' + esc(snap.brand + ' ' + snap.versionLabel) + '</h3>' +
+        '<p class="note">Select an activity on the left, connect a data source, or turn on the synthetic demo data.</p>' +
+        '<div class="empty-actions">' +
+        '<button type="button" class="btn primary" data-action="open-settings">Settings</button>' +
+        (snap.mode === 'live' ? '<button type="button" class="btn" data-action="enable-demo">Demo mode</button>' : '') +
+        '</div></div></div>'
+      );
+    }
+
+    const activeEv = ev || (ticket ? snap.events.find((x) => x.ticketKey === ticket.key) : null);
+    const primaryTracker = ticket ? trackerOfKey(ticket.key) : 'kerjan';
+    const headHtml = renderDetailHeadInnerHtml(ticket, activeEv, snap);
+    const timelineHtml = renderDetailTimelineHtml(ticket, snap);
+    const actionHtml = renderDetailActionHtml(ticket, activeEv, snap);
+    state.lastDetailHeadHtml = headHtml;
+    state.lastDetailTimelineHtml = timelineHtml;
+    state.lastDetailActionHtml = actionHtml;
+
+    return (
+      '<div class="detail-body-wrap">' +
+      '<div class="detailbody">' +
+      '<div id="detailHeadSlot">' + headHtml + '</div>' +
+      (ticket && isDetailSourceId(primaryTracker)
+        ? '<div id="detailContentSlot">' + renderDetailContentInner(ticket, snap) + '</div><div id="detailComposerSlot">' + renderCommentComposer(ticket, snap) + '</div>'
+        : (activeEv && (!state.ticketDetail.openedFromEvent || activeEv.kind === 'ticket' || activeEv.kind === 'comment') ? renderEventCard(activeEv) : '')) +
+      '<div id="detailTimelineSlot">' + timelineHtml + '</div>' +
+      '</div>' +
+      '<div class="new-comments-live" id="newCommentsSlot" aria-live="polite"></div>' +
+      '</div>' +
+      '<div class="action" id="detailActionSlot">' + actionHtml + '</div>'
     );
   }
 
@@ -2045,6 +2499,8 @@
     if (state.tab === 'board' || state.tab === 'sprint' || state.tab === 'backlog') {
       renderWorkView();
     } else {
+      state.lastItemsHtml = '';
+      state.lastStatsHtml = '';
       renderItems();
       const listEl = $('items');
       if (listEl) {
@@ -2053,6 +2509,9 @@
       }
     }
     updateCountdown();
+    if (state.detailOpen && state.selectedTicketKey) {
+      updateNewCommentsButton(state.selectedTicketKey);
+    }
   }
 
   function updateCountdown() {
@@ -3469,6 +3928,7 @@
     if (action === 'close-layer') { closeLayer(); return; }
     if (action === 'retry-load') { await loadInitial(); return; }
     if (action === 'go-back' || action === 'close-detail') { closeDetailPane(); return; }
+    if (action === 'scroll-new-comments') { scrollToNewComments(el.getAttribute('data-key')); return; }
 
     if (action === 'tab') {
       switchTab(el.getAttribute('data-tab'));
@@ -3613,8 +4073,13 @@
       if (curList) state.scrollByTab[state.tab] = curList.scrollTop;
       const id = el.getAttribute('data-id');
       state.selectedEventId = id;
+      const prevKey = state.selectedTicketKey;
       const ev = state.snapshot && state.snapshot.events.find((e) => e.id === id);
       if (ev && ev.ticketKey) state.selectedTicketKey = ev.ticketKey;
+      if (state.selectedTicketKey !== prevKey) {
+        if (prevKey) delete state.ticketDetail.pendingNewCommentIdsByKey[prevKey];
+        if (state.selectedTicketKey) delete state.ticketDetail.pendingNewCommentIdsByKey[state.selectedTicketKey];
+      }
       state.ticketDetail.openedFromEvent = true;
       state.ticketDetail.targetCommentEventId = ev && ev.kind === 'comment' ? id : null;
       state.ticketDetail.scrolledForEventId = null;
@@ -3632,9 +4097,7 @@
         try {
           const snap = await req('delivery.markRead', { eventId: id });
           if (snap && Array.isArray(snap.events)) {
-            state.snapshot = snap;
-            if (isFieldFocusedInDetail()) updateCountdown();
-            else render();
+            applyIncomingSnapshot(snap);
           }
         } catch {
           // Keep the detail pane open even if markRead fails.
@@ -3645,6 +4108,11 @@
 
     if (action === 'choose-ticket') {
       const key = el.getAttribute('data-key');
+      const prevKey = state.selectedTicketKey;
+      if (key !== prevKey) {
+        if (prevKey) delete state.ticketDetail.pendingNewCommentIdsByKey[prevKey];
+        if (key) delete state.ticketDetail.pendingNewCommentIdsByKey[key];
+      }
       const curList = $('items');
       if (curList) state.scrollByTab[state.tab] = curList.scrollTop;
       saveWorkViewScroll();
@@ -4542,6 +5010,13 @@
       }
     });
 
+    document.addEventListener('scroll', (e) => {
+      const t = e.target;
+      if (t && t.classList && t.classList.contains('detailbody') && state.detailOpen && state.selectedTicketKey) {
+        pruneVisibleNewComments(state.selectedTicketKey);
+      }
+    }, true);
+
     app.addEventListener('input', (e) => {
       const el = e.target;
       if (el.id === 'searchInput') {
@@ -4773,8 +5248,81 @@
     }
   }
 
+  function patchShellInPlace(snap) {
+    const hasErr = PROVIDER_IDS.some((p) => {
+      const st = snap.providers[p].state;
+      return st === 'error' || st === 'backoff';
+    });
+    const syncDot = snap.polling ? 'info' : snap.paused ? 'off' : hasErr ? 'warn' : '';
+    const syncText = snap.polling
+      ? 'Checking…'
+      : snap.paused
+        ? 'Paused'
+        : '<span class="hide">Polling </span>' + snap.settings.pollIntervalSec + ' s';
+    const syncEl = document.querySelector('.bar .sync');
+    if (syncEl) {
+      const dotEl = syncEl.querySelector('.dot');
+      const nextDotCls = 'dot ' + syncDot;
+      if (dotEl && dotEl.className !== nextDotCls) dotEl.className = nextDotCls;
+      const txtEl = syncEl.lastElementChild;
+      if (txtEl && txtEl.innerHTML !== syncText) txtEl.innerHTML = syncText;
+    }
+    const pollBtn = document.querySelector('[data-action="poll-now"]');
+    if (pollBtn) {
+      if (Boolean(pollBtn.disabled) !== Boolean(snap.polling)) pollBtn.disabled = Boolean(snap.polling);
+      const sp = pollBtn.firstElementChild;
+      const nextSpCls = snap.polling ? 'spin' : '';
+      if (sp && sp.className !== nextSpCls) sp.className = nextSpCls;
+    }
+    const upd = visibleUpdateInfo(snap);
+    const settingsBtn = document.querySelector('[data-action="open-settings"]');
+    if (settingsBtn && settingsBtn.classList.contains('icon-settings')) {
+      const settingsAria = upd ? 'Settings (update available: ' + upd.tag + ')' : 'Settings';
+      const settingsTitle = upd ? 'Settings — Update available: ' + upd.tag : 'Settings';
+      if (settingsBtn.getAttribute('aria-label') !== settingsAria) settingsBtn.setAttribute('aria-label', settingsAria);
+      if (settingsBtn.getAttribute('title') !== settingsTitle) settingsBtn.setAttribute('title', settingsTitle);
+      const dot = settingsBtn.querySelector('[data-update-dot]');
+      if (upd && !dot) settingsBtn.insertAdjacentHTML('beforeend', '<span class="settings-dot" data-update-dot="true" aria-hidden="true"></span>');
+      else if (!upd && dot) dot.remove();
+    }
+    const actTab = $('tab-activity');
+    if (actTab) {
+      const badge = actTab.querySelector('.num');
+      const unread = activityEventsOf(snap).filter((e) => e.unread).length;
+      if (unread > 0) {
+        if (badge) {
+          if (badge.textContent !== String(unread)) badge.textContent = String(unread);
+        } else {
+          actTab.insertAdjacentHTML('beforeend', ' <span class="num" data-activity-unread="true">' + unread + '</span>');
+        }
+      } else if (badge) {
+        badge.remove();
+      }
+    }
+    for (const p of PROVIDER_IDS) {
+      const el = document.querySelector('[data-footer-provider="' + p + '"]');
+      if (!el) continue;
+      const h = snap.providers[p];
+      const m = HEALTH_META[h.state] || HEALTH_META.disabled;
+      const tip = PROVIDER_NAMES[p] + ': ' + m.label + (h.lastError ? ' — ' + h.lastError : (h.notice ? ' — ' + h.notice : ''));
+      if (el.getAttribute('title') !== tip) el.setAttribute('title', tip);
+      const d = el.querySelector('.dot');
+      const nextCls = 'dot ' + m.dot;
+      if (d && d.className !== nextCls) d.className = nextCls;
+    }
+    const nextTick = $('nextTick');
+    if (nextTick && nextTick.previousElementSibling) {
+      const nextLabel = snap.paused ? 'Polling paused' : 'Next check';
+      if (nextTick.previousElementSibling.textContent !== nextLabel) {
+        nextTick.previousElementSibling.textContent = nextLabel;
+      }
+    }
+    updateCountdown();
+  }
+
   function applyIncomingSnapshot(snap) {
     if (!snap) return;
+    const prevMode = state.snapshot && state.snapshot.mode;
     const prevProt = state.snapshot && state.snapshot.secretStatus && state.snapshot.secretStatus.protection;
     const prevNextPoll = state.snapshot && state.snapshot.nextPollAt;
     const nextProt = snap.secretStatus && snap.secretStatus.protection;
@@ -4784,6 +5332,7 @@
     const prevWritesOn = Boolean(state.snapshot && state.snapshot.settings && state.snapshot.settings.allowTicketWrites);
     const nextWritesOn = Boolean(snap.settings && snap.settings.allowTicketWrites);
     const sigChanged = Boolean(prevSig && nextSig && prevSig !== nextSig);
+    const modeChanged = Boolean(prevMode && snap.mode && prevMode !== snap.mode);
     state.snapshot = snap;
     if (sigChanged) {
       state.ticketDetail.epoch += 1;
@@ -4791,6 +5340,8 @@
       state.ticketDetail.loadingByKey = {};
       state.ticketDetail.errorByKey = {};
       state.ticketDetail.errorUpdatedAtByKey = {};
+      state.ticketDetail.commentEventIdsAtFetchByKey = {};
+      state.ticketDetail.pendingNewCommentIdsByKey = {};
       state.ticketWrite.epoch += 1;
       state.ticketWrite.metaByKey = {};
       state.ticketWrite.loadingByKey = {};
@@ -4806,46 +5357,22 @@
         state.countdownRefetchedFor = null;
       }
     }
-    const active = document.activeElement;
-    const inWriteForm = Boolean(
-      active &&
-      active.closest &&
-      (active.closest('[data-write-panel]') || active.closest('[data-comment-box]')) &&
-      (active.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/i.test(String(active.tagName || '')))
-    );
-    const updateActivityBadge = () => {
-      const badge = document.querySelector('#tab-activity .num');
-      const unread = activityEventsOf(snap).filter((e) => e.unread).length;
-      if (badge) badge.textContent = unread > 0 ? String(unread) : '';
-      else if (unread > 0) {
-        const actTab = $('tab-activity');
-        if (actTab) actTab.insertAdjacentHTML('beforeend', ' <span class="num" data-activity-unread="true">' + unread + '</span>');
-      }
-    };
+    const pageEl = document.querySelector('#base .page');
     const isWorkTab = state.tab === 'board' || state.tab === 'sprint' || state.tab === 'backlog';
-    if (isWorkTab && !state.detailOpen) {
-      updateCountdown();
-      updateActivityBadge();
-    } else if (inWriteForm && prevWritesOn === nextWritesOn && !sigChanged) {
-      // Preserve focus, caret, selection, text composition, and open selects inside the comment/edit forms.
-      updateCountdown();
-      updateActivityBadge();
-      const listEl = $('items');
-      if (listEl) {
-        const savedScroll = listEl.scrollTop;
-        renderItems();
-        listEl.scrollTop = savedScroll;
+    if (!pageEl || modeChanged || prevWritesOn !== nextWritesOn || sigChanged) {
+      const detailBody = document.querySelector('.detail .detailbody');
+      const anchor = detailBody ? captureDetailAnchor(detailBody) : null;
+      render();
+      if (anchor) {
+        restoreDetailAnchor(document.querySelector('.detail .detailbody'), anchor);
       }
     } else {
-      const focusedSearch = active && active.id === 'searchInput';
-      const selStart = focusedSearch ? active.selectionStart : null;
-      render();
-      if (focusedSearch) {
-        const inp = $('searchInput');
-        if (inp) {
-          inp.focus();
-          if (selStart !== null) inp.setSelectionRange(selStart, selStart);
-        }
+      patchShellInPlace(snap);
+      if (!isWorkTab) {
+        renderItems();
+      }
+      if (state.detailOpen) {
+        patchDetailInPlace(snap);
       }
     }
     ensureOpenTicketLoaded();
