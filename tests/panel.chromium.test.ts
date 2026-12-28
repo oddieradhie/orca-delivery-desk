@@ -6440,4 +6440,410 @@ window.orca.shell.openExternal = async function (url) {
       await page.close()
     }
   })
+
+  test('ticket search v0.3.5: all four tabs search, Activity filters locally only, stale answer dropped, focus/caret/scroll kept, HTML escaped, clear restores Board, open searched ticket survives refresh', async () => {
+    const now = Date.now() - 30_000
+    const snap = makeSnapshot({
+      mode: 'live',
+      settings: {
+        ...DEFAULT_SETTINGS,
+        demoMode: false,
+        kerjanEnabled: true,
+        kerjanUrl: 'https://kerjan.example.invalid/mcp',
+        kerjanProject: 'SYN'
+      },
+      secretStatus: {
+        protection: 'os-keyring',
+        configured: { kerjan: true, gitlab: false, jenkins: false, jira: false, linear: false, github: false }
+      },
+      tickets: [
+        {
+          key: 'SYN-1',
+          title: 'Loaded billing ticket',
+          state: 'in_progress',
+          provider: 'kerjan',
+          statusBucket: 'in_progress',
+          tone: 'blue',
+          repo: 'svc',
+          follow: false,
+          assignee: 'Me',
+          correlation: { status: 'cocok', reason: 'r' },
+          updatedAt: now
+        }
+      ],
+      events: [
+        {
+          id: 'kerjan:comment:SYN-1:e1',
+          provider: 'kerjan',
+          ticketKey: 'SYN-1',
+          kind: 'comment',
+          title: 'Loaded comment',
+          author: 'Me',
+          subtitle: 'Sub',
+          body: 'Body',
+          stateLabel: 'In progress',
+          stateTone: 'blue',
+          timestamp: now,
+          unread: true,
+          isBaseline: false,
+          correlation: { status: 'cocok', reason: 'r' }
+        }
+      ]
+    })
+    const scenario = `
+      window.__xss = 0;
+      window.__searchCalls = [];
+      window.__releaseSlow = null;
+      window.__handlers['delivery.getState'] = async function () { return JSON.parse(JSON.stringify(window.__snapshot)); };
+      window.__handlers['delivery.getWorkView'] = async function (input) {
+        const rows = Array.from({ length: 18 }, (_, i) => ({
+          key: 'SYN-' + (i + 1),
+          title: 'Board card ' + (i + 1),
+          state: 'todo',
+          statusBucket: 'todo',
+          tone: 'gray',
+          provider: 'kerjan',
+          assignedToMe: true,
+          updatedAt: ${now} - i * 1000
+        }));
+        return {
+          view: input.view,
+          source: input.source,
+          assignedToMe: true,
+          generatedAt: ${now},
+          sources: [{ provider: 'kerjan', status: 'ok', sprints: [], tickets: rows, totalCount: rows.length, truncated: false }],
+          sprints: [],
+          tickets: rows,
+          totalCount: rows.length,
+          truncated: false
+        };
+      };
+      window.__handlers['delivery.searchTickets'] = async function (input) {
+        window.__searchCalls.push(input.query);
+        if (input.query === 'slowold') {
+          await new Promise((r) => { window.__releaseSlow = r; });
+          return {
+            query: 'slowold',
+            mode: 'live',
+            generatedAt: ${now},
+            sources: [{ provider: 'kerjan', status: 'ok', truncated: false }],
+            tickets: [{ key: 'SYN-999', displayKey: 'SYN-999', title: 'STALE OLD RESULT', state: 'done', statusBucket: 'done', tone: 'green', provider: 'kerjan', updatedAt: ${now} }],
+            totalCount: 1,
+            truncated: false
+          };
+        }
+        return {
+          query: input.query,
+          mode: 'live',
+          generatedAt: ${now},
+          sources: [{ provider: 'kerjan', status: 'ok', notice: 'Searches key and title only, not description or comments.', truncated: false }],
+          tickets: [
+            { key: 'SYN-1', displayKey: 'SYN-1', title: 'Loaded billing ticket', state: 'in_progress', statusBucket: 'in_progress', tone: 'blue', provider: 'kerjan', updatedAt: ${now} },
+            { key: 'SYN-40', displayKey: 'SYN-40', title: 'Billing <img src=x onerror="window.__xss=1"> old done', state: 'done', statusBucket: 'done', tone: 'green', provider: 'kerjan', assignee: 'Maya', updatedAt: ${now - 86400_000} }
+          ],
+          totalCount: 2,
+          truncated: false
+        };
+      };
+      window.__handlers['delivery.getTicketDetail'] = async function (input) {
+        return {
+          ok: true,
+          mode: 'live',
+          ticketKey: input.ticketKey,
+          provider: 'kerjan',
+          description: 'Full description for ' + input.ticketKey,
+          comments: [{ id: 'sc1', author: 'Maya', createdAt: ${now}, body: 'Full comment for ' + input.ticketKey }],
+          totalComments: 1,
+          updatedAt: ${now}
+        };
+      };
+    `
+    const page = await openPage(snap, scenario)
+    try {
+      // 1. Inbox at 1280 px: loaded match + All tickets group without duplicate SYN-1, HTML escaped, focus & caret kept.
+      await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false })
+      await waitFor(page, 'Boolean(document.getElementById("searchInput"))')
+      await page.evaluate(`(() => {
+        const inp = document.getElementById('searchInput');
+        inp.focus();
+        inp.value = 'billing';
+        inp.setSelectionRange(4, 4);
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`)
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-searched-ticket"][data-key="SYN-40"]\'))')
+      const inboxCheck = await page.evaluate<{
+        allHead: boolean
+        dupCount: number
+        xss: number
+        focused: boolean
+        caret: number
+        noOverflow: boolean
+        hasImg: boolean
+      }>(`(() => {
+        const inp = document.getElementById('searchInput');
+        return {
+          allHead: Boolean(document.querySelector('[data-search-all-head="true"]')),
+          dupCount: document.querySelectorAll('[data-action="choose-searched-ticket"][data-key="SYN-1"]').length,
+          xss: window.__xss,
+          focused: document.activeElement === inp,
+          caret: inp.selectionStart,
+          noOverflow: document.documentElement.scrollWidth <= window.innerWidth + 1,
+          hasImg: Boolean(document.querySelector('[data-key="SYN-40"] img'))
+        };
+      })()`)
+      assert.equal(inboxCheck.allHead, true)
+      assert.equal(inboxCheck.dupCount, 0, 'SYN-1 already in loaded matches must not duplicate under All tickets')
+      assert.equal(inboxCheck.xss, 0)
+      assert.equal(inboxCheck.hasImg, false)
+      assert.equal(inboxCheck.focused, true)
+      assert.equal(inboxCheck.caret, 4)
+      assert.equal(inboxCheck.noOverflow, true)
+
+      // 2. Open searched ticket SYN-40 -> full description + comment shown, survives auto refresh even though not in snapshot.
+      await click(page, '[data-action="choose-searched-ticket"][data-key="SYN-40"]')
+      await waitFor(page, `document.querySelector('.detail').textContent.includes('Full comment for SYN-40')`)
+      await page.evaluate(`(() => {
+        window.__snapshot = Object.assign({}, window.__snapshot, { revision: 2 });
+        window.__emitPlugin('delivery.state', JSON.parse(JSON.stringify(window.__snapshot)));
+      })()`)
+      await sleep(100)
+      assert.equal(await page.evaluate<boolean>(`document.querySelector('.detail').textContent.includes('Full description for SYN-40')`), true)
+      assert.equal(await page.evaluate<boolean>(`window.__snapshot.tickets.some((t) => t.key === 'SYN-40')`), false)
+
+      // 3. Stale response for older query is ignored.
+      await page.evaluate(`(() => {
+        const inp = document.getElementById('searchInput');
+        inp.value = 'slowold';
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`)
+      await waitFor(page, 'typeof window.__releaseSlow === "function"')
+      await page.evaluate(`(() => {
+        const inp = document.getElementById('searchInput');
+        inp.value = 'billing';
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`)
+      await waitFor(page, 'window.__searchCalls.filter((x) => x === "billing").length >= 2')
+      await page.evaluate('window.__releaseSlow()')
+      await sleep(120)
+      assert.equal(await page.evaluate<boolean>(`document.body.textContent.includes('STALE OLD RESULT')`), false)
+
+      // 4. Activity tab keeps filtering activity only (no new searchTickets calls).
+      const callsBeforeAct = await page.evaluate<number>('window.__searchCalls.length')
+      await click(page, '#tab-activity')
+      await waitFor(page, 'Boolean(document.getElementById("searchInput"))')
+      await page.evaluate(`(() => {
+        const inp = document.getElementById('searchInput');
+        inp.value = 'actonly';
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`)
+      await sleep(450)
+      assert.equal(await page.evaluate<number>('window.__searchCalls.length'), callsBeforeAct)
+
+      // 5. Board, Sprint, Backlog have search boxes; clearing restores Board view with saved scroll; 340 px no overflow.
+      await click(page, '[data-action="clear-search"]')
+      await click(page, '#tab-board')
+      await waitFor(page, 'Boolean(document.querySelector(\'.board-col[data-board-col="todo"] .board-col-body\'))')
+      const boardScrollBefore = await page.evaluate<number>(`(() => {
+        const b = document.querySelector('.board-col[data-board-col="todo"] .board-col-body');
+        b.scrollTop = 180;
+        return b.scrollTop;
+      })()`)
+      await page.evaluate(`(() => {
+        const inp = document.getElementById('searchInput');
+        inp.value = 'billing';
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`)
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-work-search-results="true"] [data-key="SYN-40"]\'))')
+      // Check 340 px horizontal overflow on search results.
+      await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: 340, height: 700, deviceScaleFactor: 1, mobile: false })
+      await sleep(50)
+      assert.equal(await page.evaluate<boolean>('document.documentElement.scrollWidth <= window.innerWidth + 1'), true, 'overflow at 340 px')
+
+      // Clear via Escape -> Board returns with scroll position restored.
+      await page.evaluate(`(() => {
+        const inp = document.getElementById('searchInput');
+        inp.focus();
+        inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      })()`)
+      await waitFor(page, 'Boolean(document.querySelector(\'.board-col[data-board-col="todo"] .board-col-body\'))')
+      assert.equal(await page.evaluate<number>(`document.querySelector('.board-col[data-board-col="todo"] .board-col-body').scrollTop`), boardScrollBefore)
+
+      for (const tab of ['sprint', 'backlog']) {
+        await click(page, `#tab-${tab}`)
+        await waitFor(page, 'Boolean(document.getElementById("searchInput"))')
+      }
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('ticket search v0.3.5 part 3 fix: mode or connection change with active query re-runs search instead of showing false empty state', async () => {
+    const now = Date.now() - 30_000
+    const snap = makeSnapshot({
+      mode: 'live',
+      settings: { ...DEFAULT_SETTINGS, demoMode: false, kerjanEnabled: true, kerjanUrl: 'https://kerjan.example.invalid/mcp' },
+      secretStatus: { protection: 'os-keyring', configured: { kerjan: true, gitlab: false, jenkins: false, jira: false, linear: false, github: false } },
+      tickets: [],
+      events: []
+    })
+    const scenario = `
+      window.__searchModes = [];
+      window.__handlers['delivery.getState'] = async function () { return JSON.parse(JSON.stringify(window.__snapshot)); };
+      window.__handlers['delivery.searchTickets'] = async function (input) {
+        window.__searchModes.push(window.__snapshot.mode);
+        return {
+          query: input.query,
+          mode: window.__snapshot.mode,
+          generatedAt: ${now},
+          sources: [{ provider: 'kerjan', status: 'ok', truncated: false }],
+          tickets: [{
+            key: window.__snapshot.mode === 'demo' ? 'DEMO-101' : 'SYN-1',
+            displayKey: window.__snapshot.mode === 'demo' ? 'DEMO-101' : 'SYN-1',
+            title: window.__snapshot.mode === 'demo' ? 'Demo match result' : 'Live match result',
+            state: 'todo',
+            statusBucket: 'todo',
+            tone: 'gray',
+            provider: 'kerjan',
+            updatedAt: ${now}
+          }],
+          totalCount: 1,
+          truncated: false
+        };
+      };
+    `
+    const page = await openPage(snap, scenario)
+    try {
+      await waitFor(page, 'Boolean(document.getElementById("searchInput"))')
+      await page.evaluate(`(() => {
+        const inp = document.getElementById('searchInput');
+        inp.value = 'match';
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`)
+      await waitFor(page, `document.body.textContent.includes('Live match result')`)
+
+      // Switch mode to demo while query stays in the box.
+      await page.evaluate(`(() => {
+        window.__snapshot = Object.assign({}, window.__snapshot, { mode: 'demo', revision: 2 });
+        window.__emitPlugin('delivery.state', JSON.parse(JSON.stringify(window.__snapshot)));
+      })()`)
+      await waitFor(page, `document.body.textContent.includes('Demo match result')`)
+      assert.equal(await page.evaluate<boolean>(`Boolean(document.querySelector('[data-search-empty="true"]'))`), false)
+      assert.deepEqual(await page.evaluate<string[]>('window.__searchModes'), ['live', 'demo'])
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('ticket search v0.3.5 cleanup: native search clear hidden, no repeated source prefix in notice, Follow hidden outside Inbox snapshot and kept for Inbox', async () => {
+    const now = Date.now() - 30_000
+    const snap = makeSnapshot({
+      mode: 'live',
+      settings: { ...DEFAULT_SETTINGS, demoMode: false, kerjanEnabled: true, kerjanUrl: 'https://kerjan.example.invalid/mcp', kerjanProject: 'SYN' },
+      secretStatus: { protection: 'os-keyring', configured: { kerjan: true, gitlab: false, jenkins: false, jira: false, linear: false, github: false } },
+      tickets: [
+        {
+          key: 'SYN-1',
+          title: 'Inbox ticket',
+          state: 'in_progress',
+          provider: 'kerjan',
+          statusBucket: 'in_progress',
+          tone: 'blue',
+          repo: 'svc',
+          follow: false,
+          assignee: 'Me',
+          correlation: { status: 'cocok', reason: 'r' },
+          updatedAt: now
+        }
+      ],
+      events: []
+    })
+    const scenario = `
+      window.__followCalls = [];
+      window.__handlers['delivery.getState'] = async function () { return JSON.parse(JSON.stringify(window.__snapshot)); };
+      window.__handlers['delivery.toggleFollow'] = async function (input) {
+        window.__followCalls.push(input.ticketKey);
+        window.__snapshot = Object.assign({}, window.__snapshot, {
+          tickets: window.__snapshot.tickets.map((t) => t.key === input.ticketKey ? Object.assign({}, t, { follow: !t.follow }) : t)
+        });
+        return JSON.parse(JSON.stringify(window.__snapshot));
+      };
+      window.__handlers['delivery.getWorkView'] = async function (input) {
+        const rows = [{ key: 'SYN-90', title: 'Board only ticket', state: 'todo', statusBucket: 'todo', tone: 'gray', provider: 'kerjan', assignedToMe: true, updatedAt: ${now} }];
+        return {
+          view: input.view,
+          source: input.source,
+          assignedToMe: true,
+          generatedAt: ${now},
+          sources: [{ provider: 'kerjan', status: 'ok', sprints: [], tickets: rows, totalCount: 1, truncated: false }],
+          sprints: [],
+          tickets: rows,
+          totalCount: 1,
+          truncated: false
+        };
+      };
+      window.__handlers['delivery.searchTickets'] = async function (input) {
+        return {
+          query: input.query,
+          mode: 'live',
+          generatedAt: ${now},
+          sources: [{ provider: 'kerjan', status: 'ok', notice: 'Searches key and title only, not description or comments.', truncated: false }],
+          tickets: [{ key: 'SYN-77', displayKey: 'SYN-77', title: 'Search only ticket', state: 'done', statusBucket: 'done', tone: 'green', provider: 'kerjan', updatedAt: ${now} }],
+          totalCount: 1,
+          truncated: false
+        };
+      };
+      window.__handlers['delivery.getTicketDetail'] = async function (input) {
+        return { ok: true, mode: 'live', ticketKey: input.ticketKey, provider: 'kerjan', description: 'desc', comments: [], totalComments: 0, updatedAt: ${now} };
+      };
+    `
+    const page = await openPage(snap, scenario)
+    try {
+      await waitFor(page, 'Boolean(document.getElementById("searchInput"))')
+
+      // Item 2: stylesheet hides the browser's native ::-webkit-search-cancel-button (Blink does not expose UA shadow pseudos via getComputedStyle).
+      const hasNativeCancelRule = await page.evaluate<boolean>(`(() => {
+        for (const sheet of Array.from(document.styleSheets)) {
+          let rules = [];
+          try { rules = Array.from(sheet.cssRules || []); } catch { continue; }
+          for (const rule of rules) {
+            if (rule.selectorText && rule.selectorText.includes('::-webkit-search-cancel-button') &&
+              (rule.style.display === 'none' || rule.style.getPropertyValue('-webkit-appearance') === 'none')) {
+              return true;
+            }
+          }
+        }
+        return false;
+      })()`)
+      assert.equal(hasNativeCancelRule, true, 'missing CSS rule hiding ::-webkit-search-cancel-button')
+
+      // Item 4a: Inbox ticket STILL shows Follow and works.
+      await click(page, '[data-action="choose-ticket"][data-key="SYN-1"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'.detail [data-action="toggle-follow"][data-key="SYN-1"]\'))')
+      await click(page, '.detail [data-action="toggle-follow"][data-key="SYN-1"]')
+      await waitFor(page, 'window.__followCalls.length === 1 && window.__followCalls[0] === "SYN-1"')
+
+      // Item 3 & 4b: searched ticket not in snapshot shows NO repeated "Kerjan: Kerjan" and hides Follow.
+      await page.evaluate(`(() => {
+        const inp = document.getElementById('searchInput');
+        inp.value = 'only';
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`)
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-searched-ticket"][data-key="SYN-77"]\'))')
+      const noticeText = await page.evaluate<string>(`(document.querySelector('[data-search-notice="true"]') || {}).textContent || ''`)
+      assert.equal(/Kerjan:\s*Kerjan/i.test(noticeText), false, `repeated provider name in notice: ${noticeText}`)
+      await click(page, '[data-action="choose-searched-ticket"][data-key="SYN-77"]')
+      await waitFor(page, `document.querySelector('.detail h2').textContent.includes('Search only ticket')`)
+      assert.equal(await page.evaluate<boolean>(`Boolean(document.querySelector('.detail [data-action="toggle-follow"]'))`), false, 'Follow must be hidden for searched ticket not in snapshot')
+
+      // Item 4c: Board ticket not in snapshot also hides Follow.
+      await click(page, '[data-action="clear-search"]')
+      await click(page, '#tab-board')
+      await waitFor(page, 'Boolean(document.querySelector(\'.work-card[data-key="SYN-90"]\'))')
+      await click(page, '.work-card[data-key="SYN-90"]')
+      await waitFor(page, `document.querySelector('.detail h2').textContent.includes('Board only ticket')`)
+      assert.equal(await page.evaluate<boolean>(`Boolean(document.querySelector('.detail [data-action="toggle-follow"]'))`), false, 'Follow must be hidden for Board ticket not in snapshot')
+    } finally {
+      await page.close()
+    }
+  })
 })

@@ -7128,4 +7128,25 @@ describe('worker integration', () => {
       await h.deactivate()
     }
   })
+
+  test('delivery.searchTickets leaves unread count, events, Inbox, and stored state unchanged', async () => {
+    const h = await mountTestWorker(workerModule, {
+      settings: { ...DEFAULT_SETTINGS, demoMode: true, checkForUpdates: false }
+    })
+    try {
+      const before = await h.request<AppSnapshot>('delivery.getState')
+      const beforeUnread = before.events.filter((e) => e.unread).length
+      const beforeStorage = JSON.stringify(h.data().storage)
+      const res = await h.request<{ query: string; mode: string; tickets: Array<{ key: string }> }>('delivery.searchTickets', { query: 'DEMO-101' })
+      assert.equal(res.mode, 'demo')
+      assert.equal(res.tickets[0].key, 'DEMO-101')
+      const after = await h.request<AppSnapshot>('delivery.getState')
+      assert.equal(after.events.length, before.events.length)
+      assert.equal(after.events.filter((e) => e.unread).length, beforeUnread)
+      assert.equal(after.tickets.length, before.tickets.length)
+      assert.equal(JSON.stringify(h.data().storage), beforeStorage)
+    } finally {
+      await h.deactivate()
+    }
+  })
 })

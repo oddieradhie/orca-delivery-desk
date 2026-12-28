@@ -343,7 +343,7 @@ function classifyGitHubError(err: unknown, extraSecrets: readonly string[]): {
   return { code: 'failed', message: sanitizeErrorMessage(err, extraSecrets) }
 }
 
-async function resolveGitHubRepos(options: {
+export async function resolveGitHubRepos(options: {
   token: string
   headers: Record<string, string>
   scopeRaw: string

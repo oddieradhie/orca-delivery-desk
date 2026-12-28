@@ -17,7 +17,9 @@ import type {
   SendToOrcaResult,
   SettingsUpdateResult,
   StateChangedSignal,
-  TicketOrcaLink
+  TicketOrcaLink,
+  TicketSearchRequest,
+  TicketSearchResponse
 } from './protocol'
 import {
   ALLOWED_INTERVALS,
@@ -75,6 +77,7 @@ import {
   fetchLiveTicketDetail,
   inferDetailSourceFromKey
 } from './core/ticketDetail'
+import { KerjanSearchIndex, searchTicketsDemo, searchTicketsLive } from './core/ticketSearch'
 import {
   DemoTicketWriteStore,
   addLiveTicketComment,
@@ -219,6 +222,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   const gitlabCache = new GitLabProjectCache()
   const githubCache = new GitHubRepoCache()
   const kerjanAssigneeCache = new KerjanAssigneeCache()
+  const kerjanSearchIndex = new KerjanSearchIndex()
   const jiraAccountCache = new JiraAccountCache()
   const workViewCache = new WorkViewCache()
   const ticketDetailCache = new TicketDetailCache()
@@ -967,7 +971,10 @@ export default function activate(orca: OrcaWorkerApi): void {
       } else {
         poller.resetProvider(p)
         if (p === 'gitlab') gitlabCache.clear()
-        if (p === 'kerjan') kerjanAssigneeCache.clear()
+        if (p === 'kerjan') {
+          kerjanAssigneeCache.clear()
+          kerjanSearchIndex.clear()
+        }
         if (p === 'jira') jiraAccountCache.clear()
       }
       markProviderNeedsCheck(p)
@@ -980,7 +987,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     ticketDetailCache.clearProvider(p)
     if (p === 'gitlab') gitlabCache.clear()
     if (p === 'github') githubCache.clear()
-    if (p === 'kerjan') kerjanAssigneeCache.clear()
+    if (p === 'kerjan') {
+      kerjanAssigneeCache.clear()
+      kerjanSearchIndex.clear()
+    }
     if (p === 'jira') jiraAccountCache.clear()
     liveState.events = liveState.events.filter((e) => e.provider !== p)
     liveState.tickets = liveState.tickets.filter((t) => providerOfTicketKey(t.key) !== p)
@@ -2145,6 +2155,37 @@ export default function activate(orca: OrcaWorkerApi): void {
       cache: ticketDetailCache,
       kerjanAssigneeCache
     })
+  })
+
+  handlePanel('delivery.searchTickets', async (input: TicketSearchRequest): Promise<TicketSearchResponse> => {
+    await ensureReady()
+    const query = String(input?.query ?? '')
+    if (settings.demoMode) {
+      return toJsonSafe(searchTicketsDemo(query, currentModeState().tickets))
+    }
+    const enabledSearchProviders: ProviderId[] = []
+    if (settings.kerjanEnabled) enabledSearchProviders.push('kerjan')
+    if (settings.jiraEnabled) enabledSearchProviders.push('jira')
+    if (settings.linearEnabled) enabledSearchProviders.push('linear')
+    if (settings.githubEnabled) enabledSearchProviders.push('github')
+    if (enabledSearchProviders.length > 0) {
+      await retryUnreadSecrets(enabledSearchProviders)
+    }
+    const bindingErrors: Partial<Record<ProviderId, string>> = {}
+    for (const p of ['kerjan', 'jira'] as const) {
+      const err = getTokenBindingError(p, settings)
+      if (err) bindingErrors[p] = err
+    }
+    const res = await searchTicketsLive({
+      request: { query, force: Boolean(input?.force) },
+      settings,
+      secrets: secretCache,
+      bindingErrors,
+      kerjanIndex: kerjanSearchIndex,
+      kerjanAssigneeCache,
+      githubCache
+    })
+    return toJsonSafe(res)
   })
 
   handlePanel('delivery.getTicketWriteMeta', async (input): Promise<TicketWriteMeta> => {

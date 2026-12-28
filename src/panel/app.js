@@ -234,6 +234,16 @@
     lastDetailHeadHtml: '',
     lastDetailTimelineHtml: '',
     lastDetailActionHtml: '',
+    ticketSearch: {
+      epoch: 0,
+      timer: null,
+      query: '',
+      loading: false,
+      error: '',
+      data: null,
+      byKey: {}
+    },
+    searchedTicketsByKey: {},
     query: '',
     filter: 'All',
     selectedEventId: null,
@@ -600,12 +610,46 @@
           updatedAt: wv.updatedAt
         };
       }
+      const sr = state.searchedTicketsByKey[state.selectedTicketKey];
+      if (sr) {
+        return {
+          key: sr.key,
+          title: sr.title,
+          state: sr.state,
+          statusBucket: sr.statusBucket,
+          provider: sr.provider,
+          tone: sr.tone,
+          repo: sr.repo || '',
+          url: sr.url,
+          assignee: sr.assignee,
+          follow: false,
+          correlation: { status: 'belum_terhubung', reason: 'Loaded from ticket search.' },
+          updatedAt: sr.updatedAt
+        };
+      }
     }
     const ev = currentEvent();
     const key = ev ? ev.ticketKey : state.selectedTicketKey;
     if (key) {
       const hit = snap.tickets.find((t) => t.key === key);
       if (hit) return hit;
+      const sr = state.searchedTicketsByKey[key];
+      if (sr) {
+        return {
+          key: sr.key,
+          title: sr.title,
+          state: sr.state,
+          statusBucket: sr.statusBucket,
+          provider: sr.provider,
+          tone: sr.tone,
+          repo: sr.repo || '',
+          url: sr.url,
+          assignee: sr.assignee,
+          follow: false,
+          correlation: { status: 'belum_terhubung', reason: 'Loaded from ticket search.' },
+          updatedAt: sr.updatedAt
+        };
+      }
     }
     return null;
   }
@@ -614,7 +658,13 @@
     const nextTab = normalizeTab(nextId);
     const curList = $('items');
     if (curList) state.scrollByTab[state.tab] = curList.scrollTop;
-    if (!state.detailOpen) saveWorkViewScroll();
+    if (!state.detailOpen && !state.query.trim()) saveWorkViewScroll();
+    if (state.ticketSearch.timer) {
+      clearTimeout(state.ticketSearch.timer);
+      state.ticketSearch.timer = null;
+    }
+    state.ticketSearch.epoch += 1;
+    state.ticketSearch.loading = false;
     state.tab = nextTab;
     state.detailOpen = false;
     state.selectedEventId = null;
@@ -622,7 +672,13 @@
     state.ticketDetail.pendingNewCommentIdsByKey = {};
     render();
     if (nextTab === 'board' || nextTab === 'sprint' || nextTab === 'backlog') {
-      void loadWorkView(nextTab, false);
+      if (state.query.trim() && canRunTicketSearch(state.query)) {
+        scheduleTicketSearch(state.query, { immediate: true });
+      } else {
+        void loadWorkView(nextTab, false);
+      }
+    } else if (nextTab === 'inbox' && state.query.trim() && canRunTicketSearch(state.query)) {
+      scheduleTicketSearch(state.query, { immediate: true });
     }
     if (opts && opts.focusTab) {
       const focused = $('tab-' + state.tab);
@@ -876,10 +932,214 @@
     }).join('');
   }
 
+  function normalizeSearchQueryClient(raw) {
+    return String(raw || '').trim().replace(/\s+/g, ' ').slice(0, 200);
+  }
+
+  function canRunTicketSearch(raw) {
+    const q = normalizeSearchQueryClient(raw);
+    if (!q) return false;
+    if (q.length >= 2) return true;
+    return /^\d{1,10}$/.test(q) || /^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(q);
+  }
+
+  function renderSearchClearButtonState() {
+    const btn = document.querySelector('[data-action="clear-search"]');
+    if (!btn) return;
+    btn.hidden = !state.query;
+  }
+
+  function updateTicketSearchUi() {
+    if (state.tab === 'inbox') {
+      renderItems();
+    } else if (state.tab === 'board' || state.tab === 'sprint' || state.tab === 'backlog') {
+      renderWorkView();
+    }
+  }
+
+  function scheduleTicketSearch(raw, opts) {
+    const ts = state.ticketSearch;
+    if (ts.timer) {
+      clearTimeout(ts.timer);
+      ts.timer = null;
+    }
+    if (state.tab === 'activity') {
+      ts.epoch += 1;
+      ts.loading = false;
+      ts.error = '';
+      ts.data = null;
+      return;
+    }
+    const q = normalizeSearchQueryClient(raw);
+    if (!q) {
+      ts.epoch += 1;
+      ts.query = '';
+      ts.loading = false;
+      ts.error = '';
+      ts.data = null;
+      ts.byKey = {};
+      updateTicketSearchUi();
+      if ((state.tab === 'board' || state.tab === 'sprint' || state.tab === 'backlog') && state.workViews[state.tab] && !state.workViews[state.tab].data && !state.workViews[state.tab].loading) {
+        void loadWorkView(state.tab, false);
+      }
+      return;
+    }
+    if (!canRunTicketSearch(q)) {
+      ts.epoch += 1;
+      ts.query = q;
+      ts.loading = false;
+      ts.error = '';
+      ts.data = null;
+      ts.byKey = {};
+      updateTicketSearchUi();
+      return;
+    }
+    const run = async () => {
+      ts.timer = null;
+      const myEpoch = ++ts.epoch;
+      const myTab = state.tab;
+      const mySig = state.ticketDetail.sourceSig || (state.snapshot ? detailSourceSig(state.snapshot) : '');
+      const myMode = state.snapshot && state.snapshot.mode;
+      ts.query = q;
+      ts.loading = true;
+      ts.error = '';
+      updateTicketSearchUi();
+      try {
+        const res = await req('delivery.searchTickets', {
+          query: q,
+          ...(opts && opts.force ? { force: true } : {})
+        });
+        const curSig = state.ticketDetail.sourceSig || (state.snapshot ? detailSourceSig(state.snapshot) : '');
+        const curMode = state.snapshot && state.snapshot.mode;
+        if (ts.epoch !== myEpoch || state.tab !== myTab || curSig !== mySig || curMode !== myMode || normalizeSearchQueryClient(state.query) !== q) {
+          return;
+        }
+        ts.loading = false;
+        ts.data = res;
+        const map = {};
+        if (res && Array.isArray(res.tickets)) {
+          for (const row of res.tickets) {
+            if (row && row.key) map[row.key] = row;
+          }
+        }
+        ts.byKey = map;
+      } catch (err) {
+        const curSig = state.ticketDetail.sourceSig || (state.snapshot ? detailSourceSig(state.snapshot) : '');
+        const curMode = state.snapshot && state.snapshot.mode;
+        if (ts.epoch !== myEpoch || state.tab !== myTab || curSig !== mySig || curMode !== myMode || normalizeSearchQueryClient(state.query) !== q) {
+          return;
+        }
+        ts.loading = false;
+        ts.error = safeErrText(err);
+      }
+      updateTicketSearchUi();
+    };
+    if (opts && opts.immediate) {
+      void run();
+    } else {
+      ts.timer = setTimeout(() => { void run(); }, 350);
+    }
+  }
+
+  function renderSearchResultRow(row) {
+    const provName = PROVIDER_NAMES[row.provider] || row.provider;
+    const active = state.detailOpen && state.selectedTicketKey === row.key;
+    const dispKey = row.displayKey || row.key;
+    return (
+      '<button type="button" class="item search-row' + (active ? ' active' : '') + '" data-action="choose-searched-ticket" ' +
+      'data-key="' + esc(row.key) + '" data-provider="' + esc(row.provider) + '" ' +
+      'aria-label="' + esc(provName + ' ' + dispKey + ' ' + row.title) + '"' + (active ? ' aria-current="true"' : '') + '>' +
+      mark(row.provider) +
+      '<span class="grow" style="min-width:0">' +
+      '<span class="spread"><span class="line search-row-meta"><span class="src-label">' + esc(provName) + '</span>' +
+      '<span class="mono">' + esc(dispKey) + '</span></span>' +
+      (row.updatedAt ? '<span class="tiny">' + esc(relTime(row.updatedAt)) + '</span>' : '') +
+      '</span>' +
+      '<span class="cut title">' + esc(row.title) + '</span>' +
+      '<span class="line search-row-meta">' + tag(displayStatus(row.state), row.tone) + draftBadge(row.key) +
+      (row.assignee ? '<span class="tiny">Assigned to ' + esc(row.assignee) + '</span>' : '') +
+      '</span>' +
+      '</span></button>'
+    );
+  }
+
+  function renderAllTicketsSearchBlock(excludeKeys) {
+    const q = normalizeSearchQueryClient(state.query);
+    if (!q) return '';
+    if (!canRunTicketSearch(q)) {
+      return '<div class="search-hint" data-search-hint="true">Type at least 2 characters, a ticket key, or a number to search all tickets.</div>';
+    }
+    const ts = state.ticketSearch;
+    const parts = [];
+    parts.push('<div class="search-section-head" data-search-all-head="true">All tickets</div>');
+    const data = ts.data && ts.data.query === q ? ts.data : null;
+    if (ts.loading && !data) {
+      parts.push('<div class="search-status" role="status" data-search-loading="true">Searching all tickets…</div>');
+      return parts.join('');
+    }
+    if (ts.loading && data) {
+      parts.push('<div class="search-status" role="status" data-search-loading="true">Searching all tickets…</div>');
+    }
+    if (ts.error) {
+      parts.push(
+        '<div class="work-banner err search-banner" role="alert" data-search-error="true">' +
+        '<span>Failed to search tickets: ' + esc(ts.error) + '</span>' +
+        '<button type="button" class="btn btn-sm" data-action="retry-search">Retry</button></div>'
+      );
+    }
+    if (data && Array.isArray(data.sources)) {
+      const notes = [];
+      for (const s of data.sources) {
+        const sName = PROVIDER_NAMES[s.provider] || s.provider;
+        if (s.status === 'error' || s.status === 'rate_limited') {
+          parts.push(
+            '<div class="work-banner err search-banner" role="alert">' +
+            '<span><b>' + esc(sName) + ':</b> ' + esc(s.message || 'Search failed.') + '</span>' +
+            '<button type="button" class="btn btn-sm" data-action="retry-search">Retry</button></div>'
+          );
+        } else if (s.status === 'ok' && s.notice) {
+          notes.push(sName + ': ' + s.notice);
+        }
+      }
+      if (notes.length > 0) {
+        parts.push('<div class="search-hint" role="note" data-search-notice="true">' + esc(notes.join(' ')) + '</div>');
+      }
+    }
+    const rows = data && Array.isArray(data.tickets)
+      ? data.tickets.filter((r) => !(excludeKeys && excludeKeys.has(r.key)))
+      : [];
+    if (rows.length > 0) {
+      parts.push(rows.map(renderSearchResultRow).join(''));
+    } else if (!ts.loading && !ts.error) {
+      const anyErr = data && Array.isArray(data.sources) && data.sources.some((s) => s.status === 'error' || s.status === 'rate_limited');
+      if (!anyErr && (!excludeKeys || excludeKeys.size === 0)) {
+        parts.push('<div class="empty" data-search-empty="true">No tickets match “' + esc(q) + '”.</div>');
+      }
+    }
+    if (data && data.notice) {
+      parts.push('<div class="search-hint" role="note">' + esc(data.notice) + '</div>');
+    } else if (data && data.truncated && typeof data.totalCount === 'number' && data.totalCount > (data.tickets || []).length) {
+      parts.push('<div class="search-hint" role="note">Showing ' + (data.tickets || []).length + ' of ' + data.totalCount + '. Type more to narrow it down.</div>');
+    }
+    return parts.join('');
+  }
+
   function renderWorkView() {
     const slot = $('workViewSlot');
     if (!slot) return;
     const view = state.tab;
+    if (state.query.trim()) {
+      const prevScrollEl = slot.querySelector('.search-results-scroll');
+      const prevResScroll = prevScrollEl ? prevScrollEl.scrollTop : 0;
+      const html = '<div class="search-results-scroll" data-work-search-results="true">' + renderAllTicketsSearchBlock(null) + '</div>';
+      if (slot.__ddSearchHtml === html) return;
+      slot.innerHTML = html;
+      slot.__ddSearchHtml = html;
+      const nextScrollEl = slot.querySelector('.search-results-scroll');
+      if (nextScrollEl) nextScrollEl.scrollTop = prevResScroll;
+      return;
+    }
+    slot.__ddSearchHtml = '';
     const v = state.workViews[view];
     if (!v) return;
 
@@ -1116,8 +1376,8 @@
         return (b.updatedAt || 0) - (a.updatedAt || 0);
       });
 
-    const nextHtml = filteredTickets.length === 0
-      ? renderEmptyList(snap)
+    const loadedMatchesHtml = filteredTickets.length === 0
+      ? (state.query.trim() ? '' : renderEmptyList(snap))
       : (() => {
         const activeTicket = currentTicket();
         const writesOn = Boolean(snap.settings && snap.settings.allowTicketWrites);
@@ -1151,6 +1411,9 @@
           );
         }).join('');
       })();
+    const loadedKeys = state.query.trim() ? new Set(filteredTickets.map((t) => t.key)) : null;
+    const allSearchHtml = state.query.trim() ? renderAllTicketsSearchBlock(loadedKeys) : '';
+    const nextHtml = loadedMatchesHtml + allSearchHtml;
     if (nextHtml === state.lastItemsHtml) return;
     const anchor = captureListAnchor(container);
     container.innerHTML = nextHtml;
@@ -2296,7 +2559,7 @@
       '<div class="detail-top">' +
       '<div class="line" style="flex-wrap:wrap"><span class="mono">' + esc(keyLabel) + '</span>' + stateBadge + tag(corrMeta.label, corrMeta.cls) + '</div>' +
       '<div class="detail-top-actions">' +
-      (ticket
+      (ticket && snap.tickets.some((t) => t.key === ticket.key)
         ? '<button type="button" class="follow ' + (ticket.follow ? 'on' : '') + '" data-action="toggle-follow" data-key="' + esc(ticket.key) + '" aria-pressed="' + ticket.follow + '">' +
           icon('bell', 15) + (ticket.follow ? 'Following' : 'Follow') + '</button>'
         : '') +
@@ -2514,12 +2777,23 @@
       '<aside>' +
       '<div id="view-panel" role="tabpanel" aria-labelledby="tab-' + esc(state.tab) + '" style="display:flex;flex-direction:column;flex:1;min-height:0">' +
       ((state.tab === 'board' || state.tab === 'sprint' || state.tab === 'backlog')
-        ? '<div class="work-shell" id="workViewSlot"></div>'
+        ? (
+          '<div class="search">' +
+          '<label class="grow">' + icon('search', 15) +
+          '<input type="search" id="searchInput" placeholder="Search all tickets (key or title)" ' +
+          'aria-label="Search all tickets" value="' + esc(state.query) + '"></label>' +
+          '<button type="button" class="icon search-clear" title="Clear search" aria-label="Clear search" data-action="clear-search"' + (state.query ? '' : ' hidden') + '>' +
+          icon('close', 15) + '</button>' +
+          '</div>' +
+          '<div class="work-shell" id="workViewSlot"></div>'
+        )
         : (
           '<div class="search">' +
           '<label class="grow">' + icon('search', 15) +
-          '<input type="search" id="searchInput" placeholder="' + esc(state.filter === 'All' ? 'Search tickets or activity' : state.filter) + '" ' +
-          'aria-label="Search tickets or activity" value="' + esc(state.query) + '"></label>' +
+          '<input type="search" id="searchInput" placeholder="' + esc(state.tab === 'activity' ? (state.filter === 'All' ? 'Filter activity' : state.filter) : (state.filter === 'All' ? 'Search all tickets (key or title)' : state.filter)) + '" ' +
+          'aria-label="' + esc(state.tab === 'activity' ? 'Filter activity' : 'Search all tickets') + '" value="' + esc(state.query) + '"></label>' +
+          '<button type="button" class="icon search-clear" title="Clear search" aria-label="Clear search" data-action="clear-search"' + (state.query ? '' : ' hidden') + '>' +
+          icon('close', 15) + '</button>' +
           '<button type="button" class="icon ' + (state.filter === 'All' ? '' : 'on') + '" title="Filter activity" aria-label="Filter activity" data-action="open-filters">' +
           icon('filter', 16) + '</button>' +
           (state.tab === 'activity'
@@ -4148,6 +4422,50 @@
       return;
     }
 
+    if (action === 'clear-search') {
+      state.query = '';
+      const inp = $('searchInput');
+      if (inp) inp.value = '';
+      renderSearchClearButtonState();
+      scheduleTicketSearch('');
+      if (state.tab === 'activity') renderItems();
+      if (inp) inp.focus();
+      return;
+    }
+
+    if (action === 'retry-search') {
+      scheduleTicketSearch(state.query, { immediate: true, force: true });
+      return;
+    }
+
+    if (action === 'choose-searched-ticket') {
+      const key = el.getAttribute('data-key');
+      const row = state.ticketSearch.byKey[key] || state.searchedTicketsByKey[key];
+      if (row) state.searchedTicketsByKey[key] = row;
+      const prevKey = state.selectedTicketKey;
+      if (key !== prevKey) {
+        if (prevKey) delete state.ticketDetail.pendingNewCommentIdsByKey[prevKey];
+        if (key) delete state.ticketDetail.pendingNewCommentIdsByKey[key];
+      }
+      const curList = $('items');
+      if (curList) state.scrollByTab[state.tab] = curList.scrollTop;
+      state.selectedTicketKey = key;
+      state.selectedEventId = null;
+      state.ticketDetail.openedFromEvent = false;
+      state.ticketDetail.targetCommentEventId = null;
+      state.ticketDetail.scrolledForEventId = null;
+      state.detailOpen = true;
+      render();
+      const prov = (row && row.provider) || el.getAttribute('data-provider') || trackerOfKey(key);
+      if (isDetailSourceId(prov)) {
+        void loadTicketDetail(key, prov);
+      }
+      if (state.snapshot && state.snapshot.settings && state.snapshot.settings.allowTicketWrites && isWritableProviderId(prov)) {
+        void loadTicketWriteMeta(key, prov);
+      }
+      return;
+    }
+
     if (action === 'choose-ticket') {
       const key = el.getAttribute('data-key');
       const prevKey = state.selectedTicketKey;
@@ -5062,8 +5380,19 @@
     app.addEventListener('input', (e) => {
       const el = e.target;
       if (el.id === 'searchInput') {
+        const wasEmpty = !state.query.trim();
+        const isWorkTab = state.tab === 'board' || state.tab === 'sprint' || state.tab === 'backlog';
+        if (wasEmpty && el.value.trim() && isWorkTab) {
+          saveWorkViewScroll();
+        }
         state.query = el.value;
-        renderItems();
+        renderSearchClearButtonState();
+        if (state.tab === 'activity') {
+          renderItems();
+        } else {
+          if (state.tab === 'inbox') renderItems();
+          scheduleTicketSearch(el.value);
+        }
         return;
       }
       const settingKey = el.getAttribute && el.getAttribute('data-setting');
@@ -5233,6 +5562,37 @@
     });
 
     document.addEventListener('keydown', (e) => {
+      if (e.target && e.target.id === 'searchInput') {
+        if (e.key === 'Escape' && state.query) {
+          e.preventDefault();
+          state.query = '';
+          e.target.value = '';
+          renderSearchClearButtonState();
+          scheduleTicketSearch('');
+          if (state.tab === 'activity') renderItems();
+          return;
+        }
+        if (e.key === 'ArrowDown') {
+          const firstRow = document.querySelector('.search-row, #items .item');
+          if (firstRow) {
+            e.preventDefault();
+            firstRow.focus();
+          }
+          return;
+        }
+      }
+      const searchRow = e.target && e.target.closest ? e.target.closest('.search-row') : null;
+      if (searchRow && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+        const rows = Array.from(document.querySelectorAll('.search-row'));
+        const idx = rows.indexOf(searchRow);
+        if (idx >= 0) {
+          e.preventDefault();
+          const next = e.key === 'ArrowDown' ? rows[idx + 1] : rows[idx - 1];
+          if (next) next.focus();
+          else if (e.key === 'ArrowUp' && $('searchInput')) $('searchInput').focus();
+          return;
+        }
+      }
       if (e.key === 'Escape') {
         if ($('layer') && $('layer').firstChild) {
           closeLayer();
@@ -5387,6 +5747,19 @@
       state.ticketWrite.epoch += 1;
       state.ticketWrite.metaByKey = {};
       state.ticketWrite.loadingByKey = {};
+      state.ticketSearch.epoch += 1;
+      state.ticketSearch.data = null;
+      state.ticketSearch.byKey = {};
+      state.ticketSearch.loading = false;
+      state.ticketSearch.error = '';
+      state.searchedTicketsByKey = {};
+    } else if (modeChanged) {
+      state.ticketSearch.epoch += 1;
+      state.ticketSearch.data = null;
+      state.ticketSearch.byKey = {};
+      state.ticketSearch.loading = false;
+      state.ticketSearch.error = '';
+      state.searchedTicketsByKey = {};
     } else if (prevWritesOn && !nextWritesOn) {
       state.ticketWrite.epoch += 1;
       state.ticketWrite.metaByKey = {};
@@ -5407,6 +5780,9 @@
       render();
       if (anchor) {
         restoreDetailAnchor(document.querySelector('.detail .detailbody'), anchor);
+      }
+      if ((sigChanged || modeChanged) && state.tab !== 'activity' && state.query.trim() && canRunTicketSearch(state.query)) {
+        scheduleTicketSearch(state.query, { immediate: true });
       }
     } else {
       patchShellInPlace(snap);

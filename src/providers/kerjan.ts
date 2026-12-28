@@ -84,7 +84,7 @@ export interface KerjanProviderOptions {
   maxResponseBytes?: number
 }
 
-interface KerjanToolSchema {
+export interface KerjanToolSchema {
   name: string
   properties: RawRecord | null
   additionalProperties: boolean | undefined
@@ -98,7 +98,7 @@ function formatByteLimit(bytes: number): string {
   return `${bytes} bytes`
 }
 
-function schemaHasType(prop: RawRecord, target: 'string' | 'integer' | 'number'): boolean {
+export function schemaHasType(prop: RawRecord, target: 'string' | 'integer' | 'number'): boolean {
   const t = prop.type
   if (t === target) return true
   if (target === 'number' && t === 'integer') return true
@@ -108,7 +108,7 @@ function schemaHasType(prop: RawRecord, target: 'string' | 'integer' | 'number')
   return false
 }
 
-function extractToolSchemas(toolsListRes: unknown): Map<string, KerjanToolSchema> {
+export function extractToolSchemas(toolsListRes: unknown): Map<string, KerjanToolSchema> {
   const map = new Map<string, KerjanToolSchema>()
   if (!toolsListRes || typeof toolsListRes !== 'object') return map
   const result = ((toolsListRes as RawRecord).result ?? toolsListRes) as RawRecord
@@ -144,7 +144,7 @@ function pickLimitArgFromSchema(schema: KerjanToolSchema | undefined): Record<st
   return null
 }
 
-function pickProjectArgFromSchema(schema: KerjanToolSchema | undefined, project: string): Record<string, string> | null {
+export function pickProjectArgFromSchema(schema: KerjanToolSchema | undefined, project: string): Record<string, string> | null {
   const props = schema?.properties
   if (!props) return null
   for (const key of LIST_PROJECT_CANDIDATES) {
@@ -280,7 +280,7 @@ function filterAndSortKerjanTickets(list: readonly RawRecord[]): RawRecord[] {
     })
 }
 
-function pickGetTicketKeyArgName(schema: KerjanToolSchema | undefined): string | null {
+export function pickGetTicketKeyArgName(schema: KerjanToolSchema | undefined): string | null {
   if (!schema) return 'key'
   if (!schema.properties) {
     return schema.additionalProperties === false ? null : 'key'
@@ -311,13 +311,13 @@ function extractItemProjectValues(item: RawRecord): string[] {
   return out
 }
 
-function itemHasDeterminableProject(item: RawRecord): boolean {
+export function itemHasDeterminableProject(item: RawRecord): boolean {
   if (extractItemProjectValues(item).length > 0) return true
   const baseKey = pickString(item, ['key', 'ticket_key', 'id', 'code']).toUpperCase()
   return /^[A-Z0-9_]+-\d+$/.test(baseKey)
 }
 
-function itemMatchesProjectScope(item: RawRecord, projectUpper: string): boolean {
+export function itemMatchesProjectScope(item: RawRecord, projectUpper: string): boolean {
   const values = extractItemProjectValues(item)
   if (values.includes(projectUpper)) return true
   const baseKey = pickString(item, ['key', 'ticket_key', 'id', 'code']).toUpperCase()

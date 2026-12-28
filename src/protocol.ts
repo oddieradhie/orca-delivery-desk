@@ -662,6 +662,51 @@ export interface TicketDetailResponse {
   message?: string
 }
 
+// --- Read-only cross-source ticket search (v0.3.5) ---
+
+export type TicketSearchSourceId = 'kerjan' | 'jira' | 'linear' | 'github'
+export const TICKET_SEARCH_SOURCE_IDS: readonly TicketSearchSourceId[] = ['kerjan', 'jira', 'linear', 'github']
+
+export interface TicketSearchRequest {
+  query: string
+  force?: boolean
+}
+
+export interface TicketSearchRow {
+  key: string
+  displayKey: string
+  title: string
+  state: string
+  statusBucket: TicketStatusBucket
+  tone: BadgeTone
+  provider: TicketSearchSourceId
+  kind?: string
+  repo?: string
+  assignee?: string
+  url?: string
+  updatedAt: number
+}
+
+export interface TicketSearchSourceResult {
+  provider: TicketSearchSourceId
+  status: 'ok' | 'disabled' | 'unconfigured' | 'error' | 'rate_limited'
+  message?: string
+  notice?: string
+  totalCount?: number
+  truncated: boolean
+}
+
+export interface TicketSearchResponse {
+  query: string
+  mode: 'live' | 'demo'
+  generatedAt: number
+  sources: TicketSearchSourceResult[]
+  tickets: TicketSearchRow[]
+  totalCount?: number
+  truncated: boolean
+  notice?: string
+}
+
 declare module 'orca' {
   interface PluginRequests {
     'delivery.getState': { input?: undefined; output: AppSnapshot }
@@ -688,6 +733,7 @@ declare module 'orca' {
     'delivery.removeLink': { input: { ticketKey: string; linkId: string }; output: AppSnapshot }
     'delivery.getWorkView': { input: WorkViewRequest; output: WorkViewResponse }
     'delivery.getTicketDetail': { input: TicketDetailRequest; output: TicketDetailResponse }
+    'delivery.searchTickets': { input: TicketSearchRequest; output: TicketSearchResponse }
     'delivery.getTicketWriteMeta': { input: { ticketKey: string; provider?: ProviderId }; output: TicketWriteMeta }
     'delivery.updateTicketStatus': { input: TicketStatusInput; output: TicketWriteResult }
     'delivery.addTicketComment': { input: TicketCommentInput; output: TicketWriteResult }
