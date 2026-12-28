@@ -6,6 +6,7 @@ import { homedir, tmpdir } from 'node:os'
 import { extname, join, resolve } from 'node:path'
 import { after, before, describe, test } from 'node:test'
 import { DEFAULT_SETTINGS, type AppSnapshot, type OrcaDestinations } from '../src/protocol'
+import { findNonJsonPath } from './helpers/mockWorker'
 
 const ROOT = resolve(import.meta.dirname ?? '.', '..')
 
@@ -131,8 +132,8 @@ function makeSnapshot(overrides: Partial<AppSnapshot> = {}): AppSnapshot {
     updatedAt: now
   }
   return {
-    version: '0.3.4',
-    versionLabel: 'v0.3.4',
+    version: '0.3.5',
+    versionLabel: 'v0.3.5',
     brand: 'Delivery Desk',
     mode: 'live',
     revision: 1,
@@ -264,11 +265,26 @@ window.__snapshot = ${JSON.stringify(snapshot)};
 window.__emitPlugin = function (event, payload) {
   (window.__pluginListeners[event] || []).forEach(function (fn) { fn(payload); });
 };
+${findNonJsonPath.toString()}
 window.orca = {
   api: { major: 1, minor: 10 },
   on: function () { return { dispose: function () {} }; },
   plugin: {
     request: async function (name, input, options) {
+      if (input !== undefined) {
+        var badInput = findNonJsonPath(input);
+        if (badInput) {
+          window.__calls.push({
+            name: name,
+            input: null,
+            invalidInput: badInput,
+            timeoutMs: options && typeof options.timeoutMs === 'number' ? options.timeoutMs : null,
+            hasSignal: Boolean(options && options.signal),
+            signalAborted: options && options.signal ? Boolean(options.signal.aborted) : null
+          });
+          throw new Error('input: Invalid input');
+        }
+      }
       window.__calls.push({
         name: name,
         input: input === undefined ? null : JSON.parse(JSON.stringify(input)),
@@ -4011,8 +4027,8 @@ window.orca.shell.openExternal = async function (url) {
       mode: 'live',
       settings: { ...makeSnapshot().settings, demoMode: false, checkForUpdates: true },
       updateAvailable: {
-        version: '0.3.4',
-        tag: 'v0.3.4',
+        version: '0.3.6',
+        tag: 'v0.3.6',
         url: 'https://evil.example.invalid/should-not-be-used'
       }
     })
@@ -4082,7 +4098,7 @@ window.orca.shell.openExternal = async function (url) {
         };
       })()`)
       assert.equal(headerState.hasDot, true)
-      assert.equal(headerState.aria, 'Settings (update available: v0.3.4)')
+      assert.equal(headerState.aria, 'Settings (update available: v0.3.6)')
       assert.equal(headerState.overflow, false)
 
       await evalInFrame('document.querySelector(\'[data-action="open-settings"]\').click()')
@@ -4112,9 +4128,9 @@ window.orca.shell.openExternal = async function (url) {
             hasCheckbox: Boolean(document.querySelector('input[data-setting="checkForUpdates"]'))
           };
         })()`)
-        assert.equal(check.mark, 'Update available: v0.3.4')
+        assert.equal(check.mark, 'Update available: v0.3.6')
         assert.ok(check.notice.includes('Orca installs updates from its catalog. To update now: Orca Settings > Plugins > Delivery Desk > Check for update. A new version can take a while to appear there.'))
-        assert.equal(check.linkUrl, 'https://github.com/oddieradhie/orca-delivery-desk/releases/tag/v0.3.4')
+        assert.equal(check.linkUrl, 'https://github.com/oddieradhie/orca-delivery-desk/releases/tag/v0.3.6')
         assert.equal(check.overflow, false, `horizontal overflow at ${width}px`)
         assert.equal(check.drawerOverflow, false, `drawer overflow at ${width}px`)
         assert.equal(check.hasCheckbox, true)
@@ -4124,7 +4140,7 @@ window.orca.shell.openExternal = async function (url) {
       await evalInFrame('document.querySelector(\'[data-update-notice="true"] [data-action="open-external"]\').click()')
       await waitFrame('window.__openedUrls.length === 1')
       const opened = await evalInFrame<string[]>('window.__openedUrls')
-      assert.deepEqual(opened, ['https://github.com/oddieradhie/orca-delivery-desk/releases/tag/v0.3.4'])
+      assert.deepEqual(opened, ['https://github.com/oddieradhie/orca-delivery-desk/releases/tag/v0.3.6'])
     } finally {
       cdp.close()
       await fetch(`http://127.0.0.1:${debugPort}/json/close/${info.id}`).catch(() => undefined)
@@ -5291,6 +5307,176 @@ window.orca.shell.openExternal = async function (url) {
       assert.equal(waitCols.length, 1, 'duplicate Waiting for customer columns: ' + JSON.stringify(boardInfo.colHeads))
       assert.ok(waitCols[0].includes('2'))
       assert.equal(boardInfo.colHeads.some((h) => h.includes('waiting_for_customer')), false)
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('strict JSON request bridge: Board/Sprint/Backlog load (no sprint and selected sprint) and Send to Orca works in bot (new/existing) and agent modes', async () => {
+    const now = Date.now()
+    const snap = makeSnapshot({
+      mode: 'live',
+      settings: { ...makeSnapshot().settings, demoMode: false, kerjanEnabled: true, kerjanUrl: 'https://kj.example.invalid/mcp' },
+      tickets: [
+        { key: 'TK-1', title: 'Strict JSON check', state: 'in_progress', provider: 'kerjan', statusBucket: 'in_progress', tone: 'blue', repo: 'svc', follow: false, assignee: 'Alex', correlation: { status: 'cocok', reason: 'r' }, updatedAt: now }
+      ],
+      events: [
+        {
+          id: 'kerjan:status:TK-1:h1',
+          provider: 'kerjan',
+          ticketKey: 'TK-1',
+          kind: 'status',
+          title: 'Status: In progress',
+          author: 'Sarah',
+          subtitle: 'To do → In progress',
+          body: 'Moved to In progress.',
+          stateLabel: 'In progress',
+          stateTone: 'blue',
+          timestamp: now,
+          unread: true,
+          isBaseline: false,
+          correlation: { status: 'cocok', reason: 'r' }
+        }
+      ]
+    })
+    const scenario = `
+      window.__workCalls = [];
+      window.__sendCalls = [];
+      window.__handlers['delivery.getWorkView'] = async function (input) {
+        window.__workCalls.push(input);
+        const rows = window.__snapshot.tickets.map((t) => Object.assign({}, t, { assignedToMe: true, sprintId: 'kerjan:12' }));
+        return {
+          view: input.view,
+          source: input.source,
+          assignedToMe: input.assignedToMe,
+          selectedSprintId: input.sprintId || 'kerjan:12',
+          generatedAt: ${now},
+          sources: [{ provider: 'kerjan', status: 'ok', sprints: [{ id: 'kerjan:12', name: 'Sprint 12', state: 'active' }, { id: 'kerjan:13', name: 'Sprint 13', state: 'future' }], tickets: rows, totalCount: rows.length, truncated: false }],
+          sprints: [{ id: 'kerjan:12', name: 'Sprint 12', state: 'active' }, { id: 'kerjan:13', name: 'Sprint 13', state: 'future' }],
+          tickets: rows,
+          totalCount: rows.length,
+          truncated: false
+        };
+      };
+      window.__handlers['delivery.listDestinations'] = async function () {
+        return {
+          bots: [{ id: 'bot-1', name: 'Delivery', agent: 'a1', paused: false, hasHome: true }],
+          agents: [{ id: 'agent-1', name: 'Test Agent' }],
+          workspaces: [{ id: 'ws-1', name: 'svc', kind: 'worktree', hostId: 'local', path: '/tmp/svc', branch: 'main' }],
+          capabilities: {
+            orcaVersion: '1.4.316',
+            botListAvailable: true,
+            botChatsAvailable: true,
+            botChatsNewAvailable: true,
+            orchestrationSendAvailable: true,
+            sendNewChatRequiresSenderIdentity: true,
+            hasSenderIdentity: true,
+            workspaceListAvailable: true,
+            agentLaunchAvailable: true,
+            agentInstalledAvailable: true,
+            notes: []
+          },
+          warnings: []
+        };
+      };
+      window.__handlers['delivery.listBotChats'] = async function () {
+        return {
+          ok: true,
+          chats: [{ id: 'chat-existing', title: 'Existing Thread', lastActivityAt: ${now}, home: false, closed: false }],
+          canCreateNew: true,
+          newChatReason: ''
+        };
+      };
+      window.__handlers['delivery.sendToOrca'] = async function (input) {
+        window.__sendCalls.push(input);
+        return {
+          ok: true,
+          status: 'sent',
+          targetConfirmed: true,
+          messageId: 'msg-ok-' + window.__sendCalls.length,
+          copyPrompt: input.message
+        };
+      };
+    `
+    const page = await openPage(snap, scenario)
+    try {
+      // 1. Board, Sprint, Backlog with NO sprint selected.
+      await waitFor(page, 'Boolean(document.querySelector("#tab-board"))')
+      await click(page, '#tab-board')
+      await waitFor(page, 'Boolean(document.querySelector(\'.work-card[data-key="TK-1"]\'))')
+      await click(page, '#tab-sprint')
+      await waitFor(page, 'window.__workCalls.some((c) => c.view === "sprint") && Boolean(document.querySelector(".work-card[data-key=\\"TK-1\\"]"))')
+      await click(page, '#tab-backlog')
+      await waitFor(page, 'window.__workCalls.some((c) => c.view === "backlog") && Boolean(document.querySelector("#workViewSlot"))')
+      assert.equal(await page.evaluate<string>('document.querySelector("#workViewSlot").textContent').then((t) => t.includes('Invalid input')), false)
+
+      // 2. Board and Sprint WITH a sprint selected.
+      await click(page, '#tab-sprint')
+      await waitFor(page, 'Boolean(document.querySelector("#workSprintSel option[value=\\"kerjan:13\\"]"))')
+      await page.evaluate(`(() => {
+        const sel = document.querySelector('#workSprintSel');
+        sel.value = 'kerjan:13';
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`)
+      await waitFor(page, 'window.__workCalls.some((c) => c.view === "sprint" && c.sprintId === "kerjan:13")')
+      await click(page, '#tab-board')
+      await waitFor(page, 'Boolean(document.querySelector("#workSprintSel option[value=\\"kerjan:13\\"]"))')
+      await page.evaluate(`(() => {
+        const sel = document.querySelector('#workSprintSel');
+        sel.value = 'kerjan:13';
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`)
+      await waitFor(page, 'window.__workCalls.some((c) => c.view === "board" && c.sprintId === "kerjan:13")')
+
+      // 3. Send to Orca: bot mode (new chat).
+      await click(page, '#tab-inbox')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\'))')
+      await click(page, '[data-action="choose-ticket"][data-key="TK-1"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="open-compose"]:not([disabled])\'))')
+      await click(page, '[data-action="open-compose"]')
+      await waitFor(page, 'Boolean(document.querySelector("#composeBot option[value=\\"Delivery\\"]"))')
+      await selectValue(page, 'composeBot', 'Delivery')
+      await waitFor(page, 'Boolean(document.querySelector("#composeChat option[value=\\"__new__\\"]"))')
+      await selectValue(page, 'composeChat', '__new__')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="compose-preview"]:not([disabled])\'))')
+      await click(page, '[data-action="compose-preview"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="send-confirm"]:not([disabled])\'))')
+      await click(page, '[data-action="send-confirm"]')
+      await waitFor(page, 'window.__sendCalls.length === 1 && document.body.textContent.includes("Sent successfully")')
+      await click(page, '[data-action="close-layer"]')
+
+      // 4. Send to Orca: bot mode (existing chat).
+      await click(page, '[data-action="open-compose"]')
+      await waitFor(page, 'Boolean(document.querySelector("#composeBot option[value=\\"Delivery\\"]"))')
+      await selectValue(page, 'composeBot', 'Delivery')
+      await waitFor(page, 'Boolean(document.querySelector("#composeChat option[value=\\"chat-existing\\"]"))')
+      await selectValue(page, 'composeChat', 'chat-existing')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="compose-preview"]:not([disabled])\'))')
+      await click(page, '[data-action="compose-preview"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="send-confirm"]:not([disabled])\'))')
+      await click(page, '[data-action="send-confirm"]')
+      await waitFor(page, 'window.__sendCalls.length === 2 && document.body.textContent.includes("Sent successfully")')
+      await click(page, '[data-action="close-layer"]')
+
+      // 5. Send to Orca: agent mode.
+      await click(page, '[data-action="open-compose"]')
+      await click(page, '[data-action="compose-mode"][data-mode="agent"]')
+      await waitFor(page, 'Boolean(document.querySelector("#composeAgent option[value=\\"agent-1\\"]"))')
+      await selectValue(page, 'composeAgent', 'agent-1')
+      await selectValue(page, 'composeWorkspace', 'ws-1')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="compose-preview"]:not([disabled])\'))')
+      await click(page, '[data-action="compose-preview"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="send-confirm"]:not([disabled])\'))')
+      await click(page, '[data-action="send-confirm"]')
+      await waitFor(page, 'window.__sendCalls.length === 3 && document.body.textContent.includes("Sent successfully")')
+
+      const calls = await page.evaluate<Array<{ name: string; invalidInput?: string; hasSignal?: boolean; timeoutMs?: number | null }>>(
+        'window.__calls'
+      )
+      assert.equal(calls.some((c) => Boolean(c.invalidInput)), false, 'unexpected invalid inputs: ' + JSON.stringify(calls.filter((c) => c.invalidInput)))
+      const sendCalls = calls.filter((c) => c.name === 'delivery.sendToOrca')
+      assert.equal(sendCalls.length, 3)
+      assert.equal(sendCalls.every((c) => c.hasSignal === true && typeof c.timeoutMs === 'number'), true)
     } finally {
       await page.close()
     }

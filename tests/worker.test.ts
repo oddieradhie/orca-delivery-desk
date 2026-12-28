@@ -70,12 +70,12 @@ describe('worker integration', () => {
     await second.deactivate()
   })
 
-  test('enforces version v0.3.4, live/demo isolation, and statusBar updates', async () => {
+  test('enforces version v0.3.5, live/demo isolation, and statusBar updates', async () => {
     const worker = await mountTestWorker(workerModule, { secretProtection: 'os-keyring' })
 
     const liveSnap = await worker.request<AppSnapshot>('delivery.getState')
-    assert.equal(liveSnap.version, '0.3.4')
-    assert.equal(liveSnap.versionLabel, 'v0.3.4')
+    assert.equal(liveSnap.version, '0.3.5')
+    assert.equal(liveSnap.versionLabel, 'v0.3.5')
     assert.equal(liveSnap.mode, 'live')
     assert.equal(liveSnap.events.length, 0)
 
@@ -149,7 +149,7 @@ describe('worker integration', () => {
     assert.ok(toggleOut.includes('paused'))
 
     const statusOut = await worker.command<string>('delivery-desk.status')
-    assert.ok(statusOut.includes('v0.3.4'))
+    assert.ok(statusOut.includes('v0.3.5'))
 
     assert.deepEqual(worker.refusals, [])
     await worker.deactivate()
@@ -1764,10 +1764,10 @@ describe('worker integration', () => {
       // Case 1: emitNotifications throws while Check Kerjan finishes with a queued timer poll.
       gitlabCalls = 0
       kerjanSeq = 2
-      throwOnNotify = true
       holdKerjan = true
       const checkP = worker.request<{ ok: boolean }>('delivery.pollProvider', { provider: 'kerjan' })
       await new Promise((r) => origSetTimeout(r, 20))
+      throwOnNotify = true
       timers[timers.length - 1].fn()
       await new Promise((r) => origSetTimeout(r, 20))
       kerjanGate.release?.()
@@ -6737,7 +6737,7 @@ describe('worker integration', () => {
         seenAuth = h.get('authorization')
         seenUa = h.get('user-agent')
         if (mode === 'fail') return new Response('rate limit', { status: 429 })
-        const tag = mode === 'newer' ? 'v0.3.5' : mode === 'same' ? 'v0.3.4' : 'v0.3.3'
+        const tag = mode === 'newer' ? 'v0.3.6' : mode === 'same' ? 'v0.3.5' : 'v0.3.4'
         return new Response(
           JSON.stringify({
             tag_name: tag,
@@ -6774,15 +6774,15 @@ describe('worker integration', () => {
       assert.equal(seenUa, 'delivery-desk')
       const snap = await h.request<AppSnapshot>('delivery.getState')
       assert.deepEqual(snap.updateAvailable, {
-        version: '0.3.5',
-        tag: 'v0.3.5',
-        url: 'https://github.com/oddieradhie/orca-delivery-desk/releases/tag/v0.3.5'
+        version: '0.3.6',
+        tag: 'v0.3.6',
+        url: 'https://github.com/oddieradhie/orca-delivery-desk/releases/tag/v0.3.6'
       })
       assert.equal(snap.unreadCount, 0)
       assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 0)
       const stored = h.data().storage['deliveryDesk.updateCheck.v1'] as Record<string, unknown>
       assert.deepEqual(Object.keys(stored).sort(), ['lastCheckAt', 'latestVersion'])
-      assert.equal(stored.latestVersion, '0.3.5')
+      assert.equal(stored.latestVersion, '0.3.6')
       assert.equal(typeof stored.lastCheckAt, 'number')
       assert.equal(JSON.stringify(stored).includes(ghToken), false)
 
@@ -6792,9 +6792,9 @@ describe('worker integration', () => {
       h = await mountTestWorker(workerModule, savedRecent)
       await new Promise((r) => setTimeout(r, 50))
       assert.equal(calls, 1)
-      assert.equal((await h.request<AppSnapshot>('delivery.getState')).updateAvailable?.tag, 'v0.3.5')
+      assert.equal((await h.request<AppSnapshot>('delivery.getState')).updateAvailable?.tag, 'v0.3.6')
 
-      // 3. Restart after 24 hours with HTTP 429 failure: silent, keeps last known v0.3.5, updates lastCheckAt.
+      // 3. Restart after 24 hours with HTTP 429 failure: silent, keeps last known v0.3.6, updates lastCheckAt.
       const savedStaleFail = JSON.parse(JSON.stringify(h.data()))
       const oldTs = Date.now() - 25 * 60 * 60 * 1000
       savedStaleFail.storage['deliveryDesk.updateCheck.v1'].lastCheckAt = oldTs
@@ -6804,11 +6804,11 @@ describe('worker integration', () => {
       await waitFor(() => calls === 2)
       await new Promise((r) => setTimeout(r, 25))
       const afterFail = await h.request<AppSnapshot>('delivery.getState')
-      assert.equal(afterFail.updateAvailable?.tag, 'v0.3.5')
+      assert.equal(afterFail.updateAvailable?.tag, 'v0.3.6')
       assert.equal(afterFail.providers.github.state, 'disabled')
       assert.ok((h.data().storage['deliveryDesk.updateCheck.v1'] as { lastCheckAt: number }).lastCheckAt > oldTs)
 
-      // 4. Restart after 24 hours returning same version (v0.3.4): mark clears.
+      // 4. Restart after 24 hours returning same version (v0.3.5): mark clears.
       const savedStaleSame = JSON.parse(JSON.stringify(h.data()))
       savedStaleSame.storage['deliveryDesk.updateCheck.v1'].lastCheckAt = oldTs
       mode = 'same'
@@ -6818,7 +6818,7 @@ describe('worker integration', () => {
       await new Promise((r) => setTimeout(r, 25))
       assert.equal((await h.request<AppSnapshot>('delivery.getState')).updateAvailable, undefined)
 
-      // 5. Restart after 24 hours returning older version (v0.3.3): mark stays absent.
+      // 5. Restart after 24 hours returning older version (v0.3.4): mark stays absent.
       const savedStaleOld = JSON.parse(JSON.stringify(h.data()))
       savedStaleOld.storage['deliveryDesk.updateCheck.v1'].lastCheckAt = oldTs
       mode = 'older'
@@ -6831,7 +6831,7 @@ describe('worker integration', () => {
       // 6. Setting off: no request and no mark even with stored newer version.
       const savedOff = JSON.parse(JSON.stringify(h.data()))
       savedOff.settings = { ...savedOff.settings, checkForUpdates: false }
-      savedOff.storage['deliveryDesk.updateCheck.v1'] = { lastCheckAt: oldTs, latestVersion: '0.3.4' }
+      savedOff.storage['deliveryDesk.updateCheck.v1'] = { lastCheckAt: oldTs, latestVersion: '0.3.5' }
       await h.deactivate()
       h = await mountTestWorker(workerModule, savedOff)
       await new Promise((r) => setTimeout(r, 50))
@@ -6841,7 +6841,7 @@ describe('worker integration', () => {
       // 7. Demo mode: no request and no mark even with checkForUpdates on and stored newer version.
       const savedDemo = JSON.parse(JSON.stringify(h.data()))
       savedDemo.settings = { ...savedDemo.settings, demoMode: true, checkForUpdates: true }
-      savedDemo.storage['deliveryDesk.updateCheck.v1'] = { lastCheckAt: oldTs, latestVersion: '0.3.4' }
+      savedDemo.storage['deliveryDesk.updateCheck.v1'] = { lastCheckAt: oldTs, latestVersion: '0.3.5' }
       await h.deactivate()
       h = await mountTestWorker(workerModule, savedDemo)
       await new Promise((r) => setTimeout(r, 50))
@@ -7109,6 +7109,23 @@ describe('worker integration', () => {
     } finally {
       await h.deactivate()
       globalThis.fetch = origFetch
+    }
+  })
+
+  test('mockWorker.request rejects non-JSON inputs with "input: Invalid input"', async () => {
+    const h = await mountTestWorker(workerModule, { settings: { ...DEFAULT_SETTINGS, checkForUpdates: false } })
+    try {
+      await assert.rejects(
+        () => h.request('delivery.getWorkView', { view: 'board', source: 'all', sprintId: undefined, assignedToMe: true, force: false }),
+        { message: 'input: Invalid input' }
+      )
+      await assert.rejects(
+        () => h.request('delivery.setInterval', { intervalSec: Number.NaN }),
+        { message: 'input: Invalid input' }
+      )
+      assert.equal((await h.request<AppSnapshot>('delivery.getState')).version, '0.3.5')
+    } finally {
+      await h.deactivate()
     }
   })
 })

@@ -508,9 +508,10 @@
     if (!orca || !orca.plugin || typeof orca.plugin.request !== 'function') {
       throw new Error('The Orca worker bridge is not available in this view.');
     }
+    const cleanInput = input === undefined ? undefined : JSON.parse(JSON.stringify(input));
     const res = options
-      ? await orca.plugin.request(name, input, options)
-      : await orca.plugin.request(name, input);
+      ? await orca.plugin.request(name, cleanInput, options)
+      : await orca.plugin.request(name, cleanInput);
     if (res && typeof res === 'object' && 'output' in res) return res.output;
     return res;
   }
@@ -1941,7 +1942,7 @@
     if (state.loading && !state.snapshot) {
       base.innerHTML =
         '<div class="empty" style="padding-top:90px">' + icon('refresh', 26) +
-        '<p style="margin-top:12px">Loading Delivery Desk v0.3.4…</p></div>';
+        '<p style="margin-top:12px">Loading Delivery Desk v0.3.5…</p></div>';
       return;
     }
     if (state.loadError && !state.snapshot) {

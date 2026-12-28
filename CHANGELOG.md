@@ -3,6 +3,15 @@
 All notable changes to **Delivery Desk** are recorded in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.3.5] - 2026-12-28
+
+### Fixed
+- **Board, Sprint, Backlog, and Send to Orca rejected with `"input: Invalid input"`**: normalized panel request payloads to strict plain JSON inside the shared `req()` helper in `src/panel/app.js` (dropping `undefined` object properties, leaving `input` undefined when omitted, and leaving `options` with `AbortSignal` untouched). Previously `delivery.getWorkView` sent `sprintId: undefined` and `delivery.sendToOrca` sent several `undefined` fields, which Orca's strict `z.json()` validator rejected before reaching the worker.
+- **Strict JSON request validation in tests**: reused `findNonJsonPath` from `tests/helpers/mockWorker.ts` in both `mockWorker.request()` and the Chromium test bridge (`makeInjection`) to reject non-JSON request inputs with `"input: Invalid input"` before serialization.
+
+### Changed
+- Bumped version to **0.3.5** across `orca-plugin.json`, `package.json`, `src/protocol.ts`, `src/core/ticketDetail.ts`, `src/core/ticketWrites.ts`, `src/core/workViews.ts`, `src/panel/index.html`, `src/panel/app.js`, `README.md`, and tests. No new manifest capabilities; grants are unchanged from v0.3.4.
+
 ## [0.3.4] - 2026-12-26
 
 ### Changed

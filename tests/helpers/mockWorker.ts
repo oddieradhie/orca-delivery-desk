@@ -15,7 +15,7 @@ function tooLargeError(method: string, detail: string): Error {
 // Mirrors Orca's Zod v4 z.json() validation: rejects undefined object properties,
 // non-finite numbers, sparse/undefined array items, functions, symbols, bigints,
 // non-plain objects (Date, Map, Set, class instances, etc.), and cycles.
-function findNonJsonPath(value: unknown, path = '$', seen = new WeakSet<object>()): string | null {
+export function findNonJsonPath(value: unknown, path = '$', seen = new WeakSet<object>()): string | null {
   if (value === null) return null
   const t = typeof value
   if (t === 'boolean' || t === 'string') return null
@@ -323,6 +323,13 @@ export async function mountTestWorker(
     request: async <T = unknown>(name: string, input?: unknown, options?: { signal?: AbortSignal; timeoutMs?: number }): Promise<T> => {
       const fn = handlers.get(name)
       if (!fn) throw Object.assign(new Error(`Unknown handler ${name}`), { code: 'unknown_method' })
+      if (input !== undefined) {
+        const badInput = findNonJsonPath(input)
+        if (badInput) {
+          refusals.push({ method: 'request', code: 'invalid_input' })
+          throw Object.assign(new Error('input: Invalid input'), { code: 'invalid_input' })
+        }
+      }
       const result = (await fn(input, {
         panel: { id: 'inbox' },
         signal: options?.signal ?? new AbortController().signal
