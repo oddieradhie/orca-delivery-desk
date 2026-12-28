@@ -1259,6 +1259,7 @@
   function captureListAnchor(container) {
     if (!container) return null;
     const prevScroll = container.scrollTop;
+    if (prevScroll <= 1) return { attr: null, val: null, offset: 0, scrollTop: 0 };
     const cRect = container.getBoundingClientRect();
     const rows = container.querySelectorAll('[data-key], [data-id]');
     for (const el of rows) {
@@ -1290,6 +1291,7 @@
   function captureDetailAnchor(bodyEl) {
     if (!bodyEl) return null;
     const prevScroll = bodyEl.scrollTop;
+    if (prevScroll <= 1) return { kind: 'scroll', scrollTop: 0 };
     const bodyRect = bodyEl.getBoundingClientRect();
     const comments = bodyEl.querySelectorAll('[data-comment-id]');
     for (const el of comments) {
@@ -1387,12 +1389,12 @@
     pruneVisibleNewComments(key);
   }
 
-  function rerenderDetailPreservingTyping(targetKey) {
+  function rerenderDetailPreservingTyping(targetKey, anchorOverride) {
     if (!state.detailOpen || (targetKey && state.selectedTicketKey !== targetKey)) return;
     const detailEl = document.querySelector('.detail');
     if (!detailEl || !state.snapshot) return;
     const bodyBefore = detailEl.querySelector('.detailbody');
-    const anchor = captureDetailAnchor(bodyBefore);
+    const anchor = anchorOverride || captureDetailAnchor(bodyBefore);
     const active = document.activeElement;
     let focusInfo = null;
     if (active && active.closest && active.closest('.detail')) {
@@ -1459,6 +1461,7 @@
 
     const anchor = captureDetailAnchor(bodyEl);
     let mutated = false;
+    try {
 
     // 1. Reload error line above description.
     const nextErrHtml = renderDetailReloadErrorHtml(key, provider, data, err);
@@ -1561,6 +1564,7 @@
             const replacement = tmp.firstElementChild;
             if (replacement) {
               replacement.__ddHtml = cHtml;
+              if (cursor === node) cursor = replacement;
               node.replaceWith(replacement);
               node = replacement;
               mutated = true;
@@ -1626,6 +1630,10 @@
     scrollTargetCommentOnce();
     updateNewCommentsButton(key);
     return true;
+    } catch {
+      rerenderDetailPreservingTyping(key, anchor);
+      return true;
+    }
   }
 
   function updateDetailContentSlotIfTyping(key) {
@@ -1648,33 +1656,37 @@
     }
     const activeEv = ev || (ticket ? snap.events.find((x) => x.ticketKey === ticket.key) : null);
     const bodyEl = detailEl.querySelector('.detailbody');
-    const nextHeadHtml = renderDetailHeadInnerHtml(ticket, activeEv, snap);
-    const editingInHead = Boolean(
-      document.activeElement &&
-      headSlot.contains(document.activeElement) &&
-      (document.activeElement.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/i.test(String(document.activeElement.tagName || '')))
-    );
-    if (!editingInHead && nextHeadHtml !== state.lastDetailHeadHtml) {
-      const anchor = captureDetailAnchor(bodyEl);
-      headSlot.innerHTML = nextHeadHtml;
-      state.lastDetailHeadHtml = nextHeadHtml;
-      restoreDetailAnchor(bodyEl, anchor);
-    }
-    if (ticket) {
-      patchDetailContentSlotInPlace(ticket.key);
-    }
-    const nextTimelineHtml = renderDetailTimelineHtml(ticket, snap);
-    if (nextTimelineHtml !== state.lastDetailTimelineHtml) {
-      timelineSlot.innerHTML = nextTimelineHtml;
-      state.lastDetailTimelineHtml = nextTimelineHtml;
-    }
-    const nextActionHtml = renderDetailActionHtml(ticket, activeEv, snap);
-    if (nextActionHtml !== state.lastDetailActionHtml) {
-      actionSlot.innerHTML = nextActionHtml;
-      state.lastDetailActionHtml = nextActionHtml;
-    }
-    if (ticket) {
-      updateNewCommentsButton(ticket.key);
+    const headAnchor = captureDetailAnchor(bodyEl);
+    try {
+      const nextHeadHtml = renderDetailHeadInnerHtml(ticket, activeEv, snap);
+      const editingInHead = Boolean(
+        document.activeElement &&
+        headSlot.contains(document.activeElement) &&
+        (document.activeElement.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/i.test(String(document.activeElement.tagName || '')))
+      );
+      if (!editingInHead && nextHeadHtml !== state.lastDetailHeadHtml) {
+        headSlot.innerHTML = nextHeadHtml;
+        state.lastDetailHeadHtml = nextHeadHtml;
+        restoreDetailAnchor(bodyEl, headAnchor);
+      }
+      if (ticket) {
+        patchDetailContentSlotInPlace(ticket.key);
+      }
+      const nextTimelineHtml = renderDetailTimelineHtml(ticket, snap);
+      if (nextTimelineHtml !== state.lastDetailTimelineHtml) {
+        timelineSlot.innerHTML = nextTimelineHtml;
+        state.lastDetailTimelineHtml = nextTimelineHtml;
+      }
+      const nextActionHtml = renderDetailActionHtml(ticket, activeEv, snap);
+      if (nextActionHtml !== state.lastDetailActionHtml) {
+        actionSlot.innerHTML = nextActionHtml;
+        state.lastDetailActionHtml = nextActionHtml;
+      }
+      if (ticket) {
+        updateNewCommentsButton(ticket.key);
+      }
+    } catch {
+      rerenderDetailPreservingTyping(state.selectedTicketKey, headAnchor);
     }
   }
 

@@ -5915,4 +5915,264 @@ window.orca.shell.openExternal = async function (url) {
       await page.close()
     }
   })
+
+  test('auto refresh v0.3.5b: edited comment (middle, anchor, first, last) plus appended comment keep order, text, scroll anchor, and zero errors', async () => {
+    const cases: Array<{ label: string; editId: string; anchorId: string }> = [
+      { label: 'middle', editId: 'c2', anchorId: 'c8' },
+      { label: 'anchor', editId: 'c8', anchorId: 'c8' },
+      { label: 'first', editId: 'c1', anchorId: 'c8' },
+      { label: 'last', editId: 'c14', anchorId: 'c8' }
+    ]
+    for (const tc of cases) {
+      const fx = makeScrollFixture()
+      const page = await openPage(fx.snap, fx.scenario)
+      try {
+        await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: fx.width, height: fx.height, deviceScaleFactor: 1, mobile: false })
+        await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\'))')
+        await click(page, '[data-action="choose-ticket"][data-key="TK-1"]')
+        await waitFor(page, 'Boolean(document.querySelector(\'[data-comment-id="c14"]\'))')
+        await page.evaluate(`window.__errs=[];window.addEventListener('unhandledrejection',e=>window.__errs.push(String(e.reason)));window.addEventListener('error',e=>window.__errs.push(e.message));`)
+        const offsetBefore = await page.evaluate<number>(`(() => {
+          const body = document.querySelector('.detailbody');
+          const el = document.querySelector('[data-comment-id="${tc.anchorId}"]');
+          body.scrollTop = Math.max(0, el.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop - 90);
+          return el.getBoundingClientRect().top - body.getBoundingClientRect().top;
+        })()`)
+
+        const marker = `EDITED_${tc.label.toUpperCase()}_BODY`
+        const newer = fx.now + 10_000
+        await page.evaluate(`(() => {
+          window.__detailComments = window.__detailComments
+            .map((c) => c.id === '${tc.editId}' ? Object.assign({}, c, { body: '${marker}\\nExtra edited line' }) : c)
+            .concat([{ id: 'c15', author: 'Late', createdAt: ${newer}, body: 'Appended last comment' }]);
+          window.__snapshot = Object.assign({}, window.__snapshot, {
+            revision: 9,
+            tickets: window.__snapshot.tickets.map((t, i) => i === 0 ? Object.assign({}, t, { updatedAt: ${newer} }) : t)
+          });
+          window.__emitPlugin('delivery.state', JSON.parse(JSON.stringify(window.__snapshot)));
+        })()`)
+        await sleep(250)
+        const r = await page.evaluate<{ errs: string[]; ids: string; want: string; body: string; offsetAfter: number }>(`(() => {
+          const body = document.querySelector('.detailbody');
+          const el = document.querySelector('[data-comment-id="${tc.anchorId}"]');
+          return {
+            errs: window.__errs,
+            ids: Array.from(document.querySelectorAll('[data-comment-id]')).map((e) => e.getAttribute('data-comment-id')).join(','),
+            want: window.__detailComments.map((c) => c.id).join(','),
+            body: document.querySelector('.detail-comments').textContent,
+            offsetAfter: el ? el.getBoundingClientRect().top - body.getBoundingClientRect().top : -9999
+          };
+        })()`)
+        assert.deepEqual(r.errs, [], `${tc.label}: unexpected errors`)
+        assert.equal(r.ids, r.want, `${tc.label}: ids mismatch`)
+        assert.ok(r.body.includes(marker), `${tc.label}: edited body missing`)
+        assert.ok(Math.abs(r.offsetAfter - offsetBefore) <= 1, `${tc.label}: offset drifted before=${offsetBefore} after=${r.offsetAfter}`)
+      } finally {
+        await page.close()
+      }
+    }
+  })
+
+  test('auto refresh v0.3.5b: deleted and reordered comments update cleanly without errors', async () => {
+    const fx = makeScrollFixture()
+    const page = await openPage(fx.snap, fx.scenario)
+    try {
+      await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: fx.width, height: fx.height, deviceScaleFactor: 1, mobile: false })
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\'))')
+      await click(page, '[data-action="choose-ticket"][data-key="TK-1"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-comment-id="c8"]\'))')
+      await page.evaluate(`window.__errs=[];window.addEventListener('unhandledrejection',e=>window.__errs.push(String(e.reason)));window.addEventListener('error',e=>window.__errs.push(e.message));`)
+      const newer = fx.now + 10_000
+      await page.evaluate(`(() => {
+        window.__detailComments = window.__detailComments
+          .filter((c) => c.id !== 'c3' && c.id !== 'c10')
+          .map((c) => c.id === 'c5' ? Object.assign({}, c, { body: 'Edited while reordered' }) : c)
+          .reverse();
+        window.__snapshot = Object.assign({}, window.__snapshot, {
+          revision: 9,
+          tickets: window.__snapshot.tickets.map((t, i) => i === 0 ? Object.assign({}, t, { updatedAt: ${newer} }) : t)
+        });
+        window.__emitPlugin('delivery.state', JSON.parse(JSON.stringify(window.__snapshot)));
+      })()`)
+      await sleep(250)
+      const r = await page.evaluate<{ errs: string[]; ids: string; want: string; body: string }>(`({
+        errs: window.__errs,
+        ids: Array.from(document.querySelectorAll('[data-comment-id]')).map((e) => e.getAttribute('data-comment-id')).join(','),
+        want: window.__detailComments.map((c) => c.id).join(','),
+        body: document.querySelector('.detail-comments').textContent
+      })`)
+      assert.deepEqual(r.errs, [])
+      assert.equal(r.ids, r.want)
+      assert.ok(r.body.includes('Edited while reordered'))
+      assert.equal(r.body.includes('Comment body number 3.'), false)
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('auto refresh v0.3.5b: Inbox and Activity at scrollTop 0 stay at top and show new top item', async () => {
+    const fx = makeScrollFixture()
+    const page = await openPage(fx.snap, fx.scenario)
+    try {
+      await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: fx.width, height: fx.height, deviceScaleFactor: 1, mobile: false })
+      // Inbox
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\'))')
+      const newer = fx.now + 20_000
+      await page.evaluate(`(() => {
+        const list = document.getElementById('items');
+        list.scrollTop = 0;
+        const nt = Object.assign({}, window.__snapshot.tickets[0], { key: 'TK-99', title: 'New top ticket', updatedAt: ${newer} });
+        window.__snapshot = Object.assign({}, window.__snapshot, { revision: 5, tickets: [nt].concat(window.__snapshot.tickets) });
+        window.__emitPlugin('delivery.state', JSON.parse(JSON.stringify(window.__snapshot)));
+      })()`)
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-ticket"][data-key="TK-99"]\'))')
+      const inboxRes = await page.evaluate<{ scrollTop: number; visible: boolean }>(`(() => {
+        const list = document.getElementById('items');
+        const row = document.querySelector('[data-action="choose-ticket"][data-key="TK-99"]');
+        const lr = list.getBoundingClientRect();
+        const rr = row.getBoundingClientRect();
+        return { scrollTop: list.scrollTop, visible: rr.top >= lr.top - 1 && rr.bottom <= lr.bottom + 1 };
+      })()`)
+      assert.equal(inboxRes.scrollTop, 0)
+      assert.equal(inboxRes.visible, true)
+
+      // Activity
+      await click(page, '#tab-activity')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-event"][data-id="kerjan:comment:TK-1:e1"]\'))')
+      await page.evaluate(`(() => {
+        const list = document.getElementById('items');
+        list.scrollTop = 0;
+        const ev = { id: 'kerjan:comment:TK-99:top', provider: 'kerjan', ticketKey: 'TK-99', kind: 'comment', title: 'New top activity', author: 'Zoe', subtitle: 'New', body: 'Hello', stateLabel: 'In progress', stateTone: 'blue', timestamp: ${newer + 1000}, unread: true, isBaseline: false, correlation: { status: 'cocok', reason: 'r' } };
+        window.__snapshot = Object.assign({}, window.__snapshot, { revision: 6, events: [ev].concat(window.__snapshot.events) });
+        window.__emitPlugin('delivery.state', JSON.parse(JSON.stringify(window.__snapshot)));
+      })()`)
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-event"][data-id="kerjan:comment:TK-99:top"]\'))')
+      const actRes = await page.evaluate<{ scrollTop: number; visible: boolean }>(`(() => {
+        const list = document.getElementById('items');
+        const row = document.querySelector('[data-action="choose-event"][data-id="kerjan:comment:TK-99:top"]');
+        const lr = list.getBoundingClientRect();
+        const rr = row.getBoundingClientRect();
+        return { scrollTop: list.scrollTop, visible: rr.top >= lr.top - 1 && rr.bottom <= lr.bottom + 1 };
+      })()`)
+      assert.equal(actRes.scrollTop, 0)
+      assert.equal(actRes.visible, true)
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('auto refresh v0.3.5b: detail at scrollTop 0 stays at 0 with longer title and with reload error banner', async () => {
+    const fx = makeScrollFixture()
+    const scenario = fx.scenario + `
+      window.__failDetail = false;
+      const origDetail = window.__handlers['delivery.getTicketDetail'];
+      window.__handlers['delivery.getTicketDetail'] = async function (input) {
+        if (window.__failDetail) return { ok: false, error: 'Upstream HTTP 503' };
+        return origDetail(input);
+      };
+    `
+    const page = await openPage(fx.snap, scenario)
+    try {
+      await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: fx.width, height: fx.height, deviceScaleFactor: 1, mobile: false })
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\'))')
+      await click(page, '[data-action="choose-ticket"][data-key="TK-1"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-comment-id="c8"]\'))')
+      await page.evaluate(`document.querySelector('.detailbody').scrollTop = 0`)
+
+      // Longer title at top
+      const t1 = fx.now + 10_000
+      await page.evaluate(`(() => {
+        window.__snapshot = Object.assign({}, window.__snapshot, {
+          revision: 9,
+          tickets: window.__snapshot.tickets.map((t, i) => i === 0 ? Object.assign({}, t, { title: 'A much longer title '.repeat(20), updatedAt: ${t1} }) : t)
+        });
+        window.__emitPlugin('delivery.state', JSON.parse(JSON.stringify(window.__snapshot)));
+      })()`)
+      await waitFor(page, `document.querySelector('#detailHeadSlot').textContent.includes('A much longer title')`)
+      await sleep(80)
+      assert.equal(await page.evaluate<number>(`document.querySelector('.detailbody').scrollTop`), 0)
+
+      // Reload error banner at top
+      const t2 = fx.now + 20_000
+      await page.evaluate(`(() => {
+        window.__failDetail = true;
+        window.__snapshot = Object.assign({}, window.__snapshot, {
+          revision: 10,
+          tickets: window.__snapshot.tickets.map((t, i) => i === 0 ? Object.assign({}, t, { updatedAt: ${t2} }) : t)
+        });
+        window.__emitPlugin('delivery.state', JSON.parse(JSON.stringify(window.__snapshot)));
+      })()`)
+      await waitFor(page, `Boolean(document.querySelector('[data-detail-reload-error="true"]'))`)
+      await sleep(80)
+      const afterBanner = await page.evaluate<{ scrollTop: number; visible: boolean }>(`(() => {
+        const body = document.querySelector('.detailbody');
+        const banner = document.querySelector('[data-detail-reload-error="true"]');
+        const br = body.getBoundingClientRect();
+        const er = banner.getBoundingClientRect();
+        return { scrollTop: body.scrollTop, visible: er.top >= br.top - 1 && er.bottom <= br.bottom + 1 };
+      })()`)
+      assert.equal(afterBanner.scrollTop, 0)
+      assert.equal(afterBanner.visible, true)
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('auto refresh v0.3.5b: throw inside in-place comment patch falls back to full detail render keeping scroll anchor', async () => {
+    const fx = makeScrollFixture()
+    const page = await openPage(fx.snap, fx.scenario)
+    try {
+      await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: fx.width, height: fx.height, deviceScaleFactor: 1, mobile: false })
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-ticket"][data-key="TK-1"]\'))')
+      await click(page, '[data-action="choose-ticket"][data-key="TK-1"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-comment-id="c14"]\'))')
+      await page.evaluate(`(() => {
+        window.__errs = [];
+        window.addEventListener('unhandledrejection', (e) => window.__errs.push(String(e.reason)));
+        window.addEventListener('error', (e) => window.__errs.push(e.message));
+        const origInsertBefore = Node.prototype.insertBefore;
+        window.__injectedThrow = false;
+        Node.prototype.insertBefore = function (newNode, refNode) {
+          if (!window.__injectedThrow && this.classList && this.classList.contains('detail-comments')) {
+            window.__injectedThrow = true;
+            throw new Error('simulated DOM error');
+          }
+          return origInsertBefore.call(this, newNode, refNode);
+        };
+      })()`)
+      const offsetBefore = await page.evaluate<number>(`(() => {
+        const body = document.querySelector('.detailbody');
+        const c8 = document.querySelector('[data-comment-id="c8"]');
+        body.scrollTop = Math.max(0, c8.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop - 90);
+        return c8.getBoundingClientRect().top - body.getBoundingClientRect().top;
+      })()`)
+      const newer = fx.now + 10_000
+      await page.evaluate(`(() => {
+        window.__detailComments = window.__detailComments.concat([{ id: 'c15', author: 'Fallback', createdAt: ${newer}, body: 'Recovered via fallback' }]);
+        window.__snapshot = Object.assign({}, window.__snapshot, {
+          revision: 9,
+          tickets: window.__snapshot.tickets.map((t, i) => i === 0 ? Object.assign({}, t, { updatedAt: ${newer} }) : t)
+        });
+        window.__emitPlugin('delivery.state', JSON.parse(JSON.stringify(window.__snapshot)));
+      })()`)
+      await sleep(250)
+      const r = await page.evaluate<{ threw: boolean; errs: string[]; ids: string; want: string; offsetAfter: number }>(`(() => {
+        const body = document.querySelector('.detailbody');
+        const c8 = document.querySelector('[data-comment-id="c8"]');
+        return {
+          threw: window.__injectedThrow,
+          errs: window.__errs,
+          ids: Array.from(document.querySelectorAll('[data-comment-id]')).map((e) => e.getAttribute('data-comment-id')).join(','),
+          want: window.__detailComments.map((c) => c.id).join(','),
+          offsetAfter: c8 ? c8.getBoundingClientRect().top - body.getBoundingClientRect().top : -9999
+        };
+      })()`)
+      assert.equal(r.threw, true)
+      assert.deepEqual(r.errs, [])
+      assert.equal(r.ids, r.want)
+      assert.ok(Math.abs(r.offsetAfter - offsetBefore) <= 1, `offset drifted: before=${offsetBefore} after=${r.offsetAfter}`)
+    } finally {
+      await page.close()
+    }
+  })
 })
