@@ -65,9 +65,7 @@ interface JenkinsJobNode {
 
 interface CandidateBuild {
   fullName: string
-  scopePaths: Set<string>
   build: JenkinsBuild
-  isMultibranchLeaf: boolean
   timestamp: number
 }
 
@@ -78,7 +76,7 @@ const NODE_TREE = `_class,name,fullName,url,jobs[_class,name,fullName,url,${BUIL
 export function normalizeJenkinsJobPath(rawPath: string): string | null {
   const raw = String(rawPath ?? '').trim()
   if (!raw) return null
-  if (raw.includes('\\') || raw.includes('?') || raw.includes('#')) return null
+  if (raw.includes('\\')) return null
   const segments = raw
     .split('/')
     .map((s) => s.trim())
@@ -90,7 +88,7 @@ export function normalizeJenkinsJobPath(rawPath: string): string | null {
     try {
       const decoded = decodeURIComponent(seg)
       if (decoded === '.' || decoded === '..') return null
-      if (decoded.includes('\\') || decoded.includes('?') || decoded.includes('#')) return null
+      if (decoded.includes('\\')) return null
       if (/[\u0000-\u001f\u007f]/.test(decoded)) return null
       if (decoded.split('/').some((p) => p === '.' || p === '..')) return null
     } catch {
@@ -226,7 +224,7 @@ function deriveRepoAndBranch(fullName: string, explicitBranch?: string): { repo:
 }
 
 function isFatalJenkinsError(err: unknown): boolean {
-  return err instanceof ProviderHttpError && (err.status === 401 || err.status === 403 || err.status === 429)
+  return err instanceof ProviderHttpError && (err.status === 401 || err.status === 429)
 }
 
 async function runWithConcurrency<T>(items: readonly T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
@@ -277,10 +275,10 @@ export async function fetchJenkins(options: JenkinsProviderOptions): Promise<Pro
   let requestCount = 0
   let requestCapHit = false
   const visitedContainers = new Set<string>()
+  const completedFolders = new Set<string>()
+  const unreachedFolders = new Set<string>()
   const candidates = new Map<string, CandidateBuild>()
   const failedFolders: Array<{ path: string; reason: string; rootScope: string }> = []
-  const completedScopes: string[] = []
-  const scopeHasBuilds = new Map<string, boolean>()
 
   interface QueueItem {
     path: string
@@ -307,6 +305,7 @@ export async function fetchJenkins(options: JenkinsProviderOptions): Promise<Pro
       if (depth >= maxDepth) return
       if (Array.isArray(node.jobs)) {
         visitedContainers.add(fullName)
+        completedFolders.add(fullName.toLowerCase())
         for (const child of node.jobs) {
           if (!child || typeof child !== 'object') continue
           const rawChildPath = child.fullName || (child.name ? `${fullName}/${child.name}` : '')
@@ -328,25 +327,18 @@ export async function fetchJenkins(options: JenkinsProviderOptions): Promise<Pro
 
     const build = node.lastBuild
     if (!build || typeof build.number !== 'number') return
-    scopeHasBuilds.set(rootScope, true)
-    const existing = candidates.get(fullName)
-    if (existing) {
-      existing.scopePaths.add(rootScope)
-      return
-    }
+    if (candidates.has(fullName)) return
     const ts = typeof build.timestamp === 'number' && Number.isFinite(build.timestamp) ? build.timestamp : Date.now()
     candidates.set(fullName, {
       fullName,
-      scopePaths: new Set([rootScope]),
       build,
-      isMultibranchLeaf: depth > 0,
       timestamp: ts
     })
   }
 
   let fatalError: unknown = null
   let currentLevel: QueueItem[] = nextLevel
-  while (currentLevel.length > 0 && !fatalError) {
+  while (currentLevel.length > 0 && !fatalError && !requestCapHit) {
     const batch: QueueItem[] = []
     for (const item of currentLevel) {
       if (!item.isRoot && visitedContainers.has(item.path)) continue
@@ -358,6 +350,9 @@ export async function fetchJenkins(options: JenkinsProviderOptions): Promise<Pro
       if (!item.isRoot && visitedContainers.has(item.path)) return
       if (requestCount >= maxRequests) {
         requestCapHit = true
+        if (!completedFolders.has(item.path.toLowerCase())) {
+          unreachedFolders.add(item.path)
+        }
         return
       }
       requestCount += 1
@@ -382,14 +377,12 @@ export async function fetchJenkins(options: JenkinsProviderOptions): Promise<Pro
         failedFolders.push({ path: item.path, reason, rootScope: item.rootScope })
         return
       }
-      if (item.isRoot) {
-        completedScopes.push(`jenkins:scope:${item.path}`)
-      }
       // Always process inline children or leaf build using the safe normalized path.
       if (Array.isArray(parsed.jobs)) {
+        const baseFull = parsed.fullName ? normalizeJenkinsJobPath(parsed.fullName) : item.path
+        if (baseFull) completedFolders.add(baseFull.toLowerCase())
         for (const child of parsed.jobs) {
           if (!child || typeof child !== 'object') continue
-          const baseFull = parsed.fullName ? normalizeJenkinsJobPath(parsed.fullName) : item.path
           if (!baseFull) continue
           const rawChildPath = child.fullName || (child.name ? `${baseFull}/${child.name}` : '')
           const childPath = normalizeJenkinsJobPath(rawChildPath)
@@ -405,10 +398,21 @@ export async function fetchJenkins(options: JenkinsProviderOptions): Promise<Pro
       } else {
         const baseFull = parsed.fullName ? normalizeJenkinsJobPath(parsed.fullName) : item.path
         if (baseFull && !isContainerJob(parsed)) {
+          const parts = baseFull.split('/').map((p) => p.trim()).filter(Boolean)
+          const folderKey = parts.length >= 2 ? parts.slice(0, -1).join('/').toLowerCase() : baseFull.toLowerCase()
+          completedFolders.add(folderKey)
           processNode(parsed, baseFull, item.depth, item.rootScope, upcoming)
         }
       }
     })
+    if (requestCapHit) {
+      for (const item of upcoming) {
+        if (!completedFolders.has(item.path.toLowerCase())) {
+          unreachedFolders.add(item.path)
+        }
+      }
+      break
+    }
     currentLevel = upcoming
   }
 
@@ -455,7 +459,8 @@ export async function fetchJenkins(options: JenkinsProviderOptions): Promise<Pro
     const fullName = c.fullName
     const status = mapBuildResult(build)
     const meta = extractBuildShaAndBranch(build)
-    const derived = c.isMultibranchLeaf ? deriveRepoAndBranch(fullName, meta.branch) : { repo: fullName, branch: meta.branch }
+    const parts = fullName.split('/').map((p) => p.trim()).filter(Boolean)
+    const derived = parts.length >= 2 ? deriveRepoAndBranch(fullName, meta.branch) : { repo: fullName, branch: meta.branch }
     const commits = build.changeSets?.flatMap((cs) => cs.items ?? []) ?? []
     const commitMsgs = commits.map((cm) => cm.msg ?? '').filter(Boolean).join(' | ')
     const commitAuthor = commits[0]?.author?.fullName
@@ -498,7 +503,14 @@ export async function fetchJenkins(options: JenkinsProviderOptions): Promise<Pro
   })
 
   const notices: string[] = []
-  const failedFolderSet = new Set(failedFolders.map((f) => f.rootScope))
+  const failedOrUnreachedPaths = new Map<string, string>()
+  for (const ff of failedFolders) {
+    failedOrUnreachedPaths.set(ff.path.toLowerCase(), ff.path)
+  }
+  for (const uf of unreachedFolders) {
+    const key = uf.toLowerCase()
+    if (!failedOrUnreachedPaths.has(key)) failedOrUnreachedPaths.set(key, uf)
+  }
   for (const ff of failedFolders.slice(0, 3)) {
     notices.push(`Could not read Jenkins folder "${ff.path}": ${ff.reason}`)
   }
@@ -511,19 +523,29 @@ export async function fetchJenkins(options: JenkinsProviderOptions): Promise<Pro
   if (jobCapHit) {
     notices.push(`Showing the ${maxJobs} most recent of ${sortedCandidates.length} Jenkins builds.`)
   }
+  const candidateKeysLower = Array.from(candidates.keys()).map((k) => k.toLowerCase())
+  const incompleteKeysLower = Array.from(failedOrUnreachedPaths.keys())
   for (const scope of normalizedScopes) {
-    if (!scopeHasBuilds.get(scope) && !failedFolderSet.has(scope) && !requestCapHit) {
+    const scopeLower = scope.toLowerCase()
+    const hasBuild = candidateKeysLower.some((k) => k === scopeLower || k.startsWith(`${scopeLower}/`))
+    const hasIncomplete = incompleteKeysLower.some((k) => k === scopeLower || k.startsWith(`${scopeLower}/`))
+    if (!hasBuild && !hasIncomplete && !requestCapHit) {
       notices.push(`No builds found in ${scope}. Check the job or folder path.`)
     }
   }
 
+  const completedScopes = Array.from(completedFolders).map((f) => `jenkins:folder:${f}`)
+  const failedFeatures = Array.from(failedOrUnreachedPaths.values()).map((repo) => ({
+    repo,
+    kinds: ['build' as const]
+  }))
+
   return {
     tickets: [],
     events,
+    activeRepos: normalizedScopes.map((s) => s.toLowerCase()),
     completedScopes,
-    ...(failedFolders.length > 0
-      ? { failedFeatures: failedFolders.map((f) => ({ repo: f.path, kinds: ['build' as const] })) }
-      : {}),
+    ...(failedFeatures.length > 0 ? { failedFeatures } : {}),
     ...(notices.length > 0 ? { notice: notices.join(' ') } : {})
   }
 }

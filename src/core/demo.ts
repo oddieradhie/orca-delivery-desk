@@ -408,7 +408,6 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
       url: 'https://github.example.invalid/example/synthetic-service/actions/runs/55',
       repo: 'example/synthetic-service',
       branch: 'main',
-      sourceBranch: 'feature/streaming-csv-upload',
       sha: 'd4e5f6a7b8c9',
       buildNumber: 55,
       stateLabel: 'Failed',

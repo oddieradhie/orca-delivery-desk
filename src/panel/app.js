@@ -426,6 +426,44 @@
     return title;
   }
 
+  function safeDecodeSegment(seg) {
+    try {
+      return decodeURIComponent(String(seg || ''));
+    } catch {
+      return String(seg || '');
+    }
+  }
+
+  function decodeJenkinsPath(rawPath) {
+    const raw = String(rawPath || '').trim();
+    if (!raw) return '';
+    return raw.split('/').filter(Boolean).map(safeDecodeSegment).join('/');
+  }
+
+  function shortJenkinsJobName(rawPath, branch) {
+    const raw = String(rawPath || '').trim();
+    if (!raw) return '';
+    const parts = raw.split('/').map((s) => s.trim()).filter(Boolean);
+    if (parts.length === 0) return '';
+    const branchNorm = String(branch || '').trim();
+    let seg = safeDecodeSegment(parts[parts.length - 1]);
+    if (parts.length >= 2 && branchNorm && seg === branchNorm) {
+      seg = safeDecodeSegment(parts[parts.length - 2]);
+    }
+    const slashIdx = seg.lastIndexOf('/');
+    return slashIdx >= 0 ? seg.slice(slashIdx + 1) : seg;
+  }
+
+  function formatJenkinsBuildSubtitle(ev) {
+    const shortName = shortJenkinsJobName(ev.repo || ev.subtitle, ev.branch);
+    const durMatch = /·\s*(\d+\s*s)$/.exec(String(ev.subtitle || ''));
+    const parts = [];
+    if (shortName) parts.push(shortName);
+    if (ev.branch && ev.branch !== shortName) parts.push(ev.branch);
+    if (durMatch) parts.push(durMatch[1]);
+    return parts.join(' · ') || displayEventSubtitle(ev);
+  }
+
   function displayEventSubtitle(ev) {
     const sub = String((ev && ev.subtitle) || '');
     if (!sub || !ev || ev.kind !== 'status') return sub;
@@ -728,6 +766,7 @@
         displayEventSubtitle(ev),
         ev.sourceBranch || '',
         ev.branch || '',
+        ev.provider === 'jenkins' && ev.repo ? decodeJenkinsPath(ev.repo) : '',
         ev.author,
         PROVIDER_NAMES[ev.provider] || ''
       ].join(' ').toLowerCase();
@@ -1348,7 +1387,9 @@
                     : (e.repo ? '<span class="cut">' + esc(e.repo) + '</span>' : '')) +
                   renderBranchPairHtml(e.sourceBranch, e.branch, false) +
                   '</span>'
-                : '<span class="cut sub">' + esc(displayEventSubtitle(e)) + '</span>') +
+                : (e.provider === 'jenkins' && e.kind === 'build' && e.repo
+                  ? '<span class="cut sub" title="' + esc(decodeJenkinsPath(e.repo)) + '">' + esc(formatJenkinsBuildSubtitle(e)) + '</span>'
+                  : '<span class="cut sub">' + esc(displayEventSubtitle(e)) + '</span>')) +
               '</span></button>'
             );
           }).join('');
@@ -1461,14 +1502,14 @@
     );
   }
 
-  function renderStep(provider, heading, sub, badgeHtml, url, subHtml) {
+  function renderStep(provider, heading, sub, badgeHtml, url, subHtml, subTitle) {
     const href = safeHref(url);
     return (
       '<div class="step">' + mark(provider) +
       '<div class="grow" style="min-width:0"><div class="name cut">' + esc(heading) + '</div>' +
       (subHtml
         ? '<div class="s branch-wrap">' + subHtml + '</div>'
-        : '<div class="s cut">' + esc(sub) + '</div>') +
+        : '<div class="s cut"' + (subTitle ? ' title="' + esc(subTitle) + '"' : '') + '>' + esc(sub) + '</div>') +
       '</div>' +
       '<div class="step-right">' + (badgeHtml || '') +
       (href ? '<button type="button" class="icon" title="Open source" aria-label="Open source ' + esc(heading) + '" data-action="open-external" data-url="' + esc(href) + '">' + icon('external', 14) + '</button>' : '') +
@@ -1487,7 +1528,7 @@
       '<div class="event">' +
       '<div class="spread">' +
       '<div class="line grow">' + mark(ev.provider) +
-      '<div class="grow"><div class="cut by"><strong>' + esc(ev.author) + '</strong> <span class="s">· ' + esc(PROVIDER_NAMES[ev.provider] || ev.provider) + '</span></div>' +
+      '<div class="grow"><div class="cut by"' + (ev.provider === 'jenkins' && ev.kind === 'build' && ev.repo && ev.author === ev.repo ? ' title="' + esc(decodeJenkinsPath(ev.author)) + '"' : '') + '><strong>' + esc(ev.provider === 'jenkins' && ev.kind === 'build' && ev.repo && ev.author === ev.repo ? shortJenkinsJobName(ev.author, ev.branch) : ev.author) + '</strong> <span class="s">· ' + esc(PROVIDER_NAMES[ev.provider] || ev.provider) + '</span></div>' +
       '<span class="tiny cut">' + esc(displayEventTitle(ev)) + '</span></div></div>' +
       '<span class="when">' + esc(relTime(ev.timestamp)) + (Date.now() - ev.timestamp >= 60000 ? ' ago' : '') + '</span>' +
       '</div>' +
@@ -2656,10 +2697,17 @@
         buildProvider,
         (buildIsGitHub ? 'GitHub Actions' : 'Jenkins') + (ticket.build ? ' · #' + ticket.build.number : ''),
         ticket.build
-          ? (ticket.build.jobName + (ticket.build.branch && !ticket.build.jobName.includes(ticket.build.branch) ? ' · ' + ticket.build.branch : ''))
+          ? (!buildIsGitHub
+            ? (() => {
+                const shortName = shortJenkinsJobName(ticket.build.jobName, ticket.build.branch);
+                return shortName + (ticket.build.branch && ticket.build.branch !== shortName ? ' · ' + ticket.build.branch : '');
+              })()
+            : (ticket.build.jobName + (ticket.build.branch && !ticket.build.jobName.includes(ticket.build.branch) ? ' · ' + ticket.build.branch : '')))
           : 'No build yet',
         ticket.build ? tag(displayStatus(ticket.build.resultLabel), ticket.build.resultTone) : '',
-        ticket.build && ticket.build.url
+        ticket.build && ticket.build.url,
+        undefined,
+        ticket.build && !buildIsGitHub ? decodeJenkinsPath(ticket.build.jobName) : undefined
       ) +
       '</div>'
     );

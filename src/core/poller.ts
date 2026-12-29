@@ -202,7 +202,7 @@ export class PollingCoordinator {
             return
           }
           if (Array.isArray(result.completedScopes)) {
-            if (p === 'github' || p === 'gitlab') {
+            if (p === 'github' || p === 'gitlab' || p === 'jenkins') {
               usesScopedBaseline.add(p)
             } else {
               const rebaselineScopes = result.completedScopes.filter((s) => !s.startsWith('kerjan:detail:'))
@@ -247,6 +247,16 @@ export class PollingCoordinator {
             this.lastRawTickets[p] = [...result.tickets, ...keptTickets]
           } else if (failedByRepo.size > 0) {
             const active = result.activeRepos ? new Set(result.activeRepos.map((r) => r.toLowerCase())) : null
+            const matchesActive = (repoLower: string): boolean => {
+              if (!active) return true
+              if (active.has(repoLower)) return true
+              if (p === 'jenkins') {
+                for (const a of active) {
+                  if (repoLower.startsWith(`${a}/`) || a.startsWith(`${repoLower}/`)) return true
+                }
+              }
+              return false
+            }
             const matchesFailed = (repoLower: string, kind: ActivityEvent['kind']): boolean => {
               if (failedByRepo.get(repoLower)?.has(kind)) return true
               if (p === 'jenkins') {
@@ -259,13 +269,13 @@ export class PollingCoordinator {
             const keptEvents = this.lastRawEvents[p].filter((e) => {
               if (!e.repo) return false
               const repoLower = e.repo.toLowerCase()
-              if (active && !active.has(repoLower)) return false
+              if (!matchesActive(repoLower)) return false
               return matchesFailed(repoLower, e.kind) && e.timestamp >= failedCutoffMs
             })
             const keptTickets = this.lastRawTickets[p].filter((t) => {
               if (!t.repo) return false
               const repoLower = t.repo.toLowerCase()
-              if (active && !active.has(repoLower)) return false
+              if (!matchesActive(repoLower)) return false
               return matchesFailed(repoLower, 'ticket') && t.updatedAt >= failedCutoffMs
             })
             this.lastRawEvents[p] = [...result.events, ...keptEvents]
@@ -304,6 +314,20 @@ export class PollingCoordinator {
                 const lastColon = s.lastIndexOf(':')
                 const repo = lastColon > prefix.length ? s.slice(prefix.length, lastColon).toLowerCase() : ''
                 if (!activeSet.has(repo)) nextScopes.delete(s)
+              }
+            }
+            if (p === 'jenkins' && result.activeRepos) {
+              const activeList = result.activeRepos.map((r) => r.toLowerCase())
+              const inJenkinsScope = (folder: string): boolean =>
+                activeList.some((sc) => folder === sc || folder.startsWith(`${sc}/`) || sc.startsWith(`${folder}/`))
+              for (const s of Array.from(nextScopes)) {
+                if (s.startsWith('jenkins:scope:')) {
+                  nextScopes.delete(s)
+                  continue
+                }
+                if (!s.startsWith('jenkins:folder:')) continue
+                const folder = s.slice('jenkins:folder:'.length).toLowerCase()
+                if (!inJenkinsScope(folder)) nextScopes.delete(s)
               }
             }
             for (const s of result.completedScopes) nextScopes.add(s)

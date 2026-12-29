@@ -7151,4 +7151,180 @@ window.orca.shell.openExternal = async function (url) {
       await page.close()
     }
   })
+
+  test('v0.3.6 Jenkins build display shortens folder paths with decoded title, avoids duplicate branch, escapes XSS, handles bad %, searches decoded path, and fits 320 px', async () => {
+    const now = Date.now()
+    const snap = makeSnapshot({
+      mode: 'live',
+      settings: { ...makeSnapshot().settings, demoMode: false, jenkinsEnabled: true, jenkinsUrl: 'https://jenkins.example.invalid' },
+      tickets: [
+        {
+          key: 'SYN-1',
+          title: 'Build display check',
+          state: 'In progress',
+          tone: 'blue',
+          repo: 'sample-service',
+          follow: false,
+          correlation: { status: 'cocok', reason: 'r' },
+          updatedAt: now,
+          build: {
+            provider: 'jenkins',
+            number: 12,
+            jobName: 'team-folder/group%2Fsample-service',
+            branch: 'main',
+            resultLabel: 'Succeeded',
+            resultTone: 'green'
+          }
+        }
+      ],
+      events: [
+        {
+          id: 'jk:enc',
+          provider: 'jenkins',
+          ticketKey: 'SYN-1',
+          kind: 'build',
+          title: 'Build #12 succeeded',
+          author: 'team-folder/group%2Fsample-service',
+          subtitle: 'team-folder/group%2Fsample-service · main · 120 s',
+          body: 'Build ok',
+          url: 'https://jenkins.example.invalid/job/team-folder/job/group%252Fsample-service/12/',
+          repo: 'team-folder/group%2Fsample-service',
+          branch: 'main',
+          buildNumber: 12,
+          stateLabel: 'Succeeded',
+          stateTone: 'green',
+          timestamp: now,
+          unread: true,
+          correlation: { status: 'cocok', reason: 'r' }
+        },
+        {
+          id: 'jk:single',
+          provider: 'jenkins',
+          ticketKey: null,
+          kind: 'build',
+          title: 'Build #13 failed',
+          author: 'team-folder/sample-service/main',
+          subtitle: 'team-folder/sample-service/main · main · 45 s',
+          body: 'Build failed',
+          repo: 'team-folder/sample-service/main',
+          branch: 'main',
+          buildNumber: 13,
+          stateLabel: 'Failed',
+          stateTone: 'red',
+          timestamp: now - 10_000,
+          unread: false,
+          correlation: { status: 'belum_terhubung', reason: 'r' }
+        },
+        {
+          id: 'jk:badpct',
+          provider: 'jenkins',
+          ticketKey: null,
+          kind: 'build',
+          title: 'Build #14 failed',
+          author: 'team-folder/bad%ZZ-job',
+          subtitle: 'team-folder/bad%ZZ-job · main · 15 s',
+          body: 'Bad pct',
+          repo: 'team-folder/bad%ZZ-job',
+          branch: 'main',
+          buildNumber: 14,
+          timestamp: now - 20_000,
+          unread: false,
+          correlation: { status: 'belum_terhubung', reason: 'r' }
+        },
+        {
+          id: 'jk:xss',
+          provider: 'jenkins',
+          ticketKey: null,
+          kind: 'build',
+          title: 'Build #15 failed',
+          author: 'team/<img src=x onerror="window.__xss++">',
+          subtitle: 'team/<img src=x onerror="window.__xss++"> · main',
+          body: 'XSS check',
+          repo: 'team/<img src=x onerror="window.__xss++">',
+          branch: 'main',
+          buildNumber: 15,
+          timestamp: now - 30_000,
+          unread: false,
+          correlation: { status: 'belum_terhubung', reason: 'r' }
+        }
+      ]
+    })
+    const page = await openPage(snap, `window.__xss = 0;`)
+    try {
+      for (const width of [320, 1280]) {
+        await page.cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false })
+        await click(page, '#tab-activity')
+        await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-event"][data-id="jk:enc"]\'))')
+        const check = await page.evaluate<{
+          encSub: string
+          encTitle: string
+          singleSub: string
+          singleTitle: string
+          badPctSub: string
+          xss: number
+          hasImg: boolean
+          noOverflow: boolean
+        }>(`(() => {
+          const enc = document.querySelector('[data-action="choose-event"][data-id="jk:enc"] .sub');
+          const single = document.querySelector('[data-action="choose-event"][data-id="jk:single"] .sub');
+          const badPct = document.querySelector('[data-action="choose-event"][data-id="jk:badpct"] .sub');
+          return {
+            encSub: enc.textContent,
+            encTitle: enc.getAttribute('title') || '',
+            singleSub: single.textContent,
+            singleTitle: single.getAttribute('title') || '',
+            badPctSub: badPct.textContent,
+            xss: window.__xss,
+            hasImg: Boolean(document.querySelector('[data-id="jk:xss"] img')),
+            noOverflow: document.documentElement.scrollWidth <= window.innerWidth + 1
+          };
+        })()`)
+        assert.equal(check.encSub, 'sample-service · main · 120 s')
+        assert.equal(check.encTitle, 'team-folder/group/sample-service')
+        assert.equal(check.singleSub, 'sample-service · main · 45 s')
+        assert.equal(check.singleTitle, 'team-folder/sample-service/main')
+        assert.equal(check.badPctSub, 'bad%ZZ-job · main · 15 s')
+        assert.equal(check.xss, 0)
+        assert.equal(check.hasImg, false)
+        assert.equal(check.noOverflow, true, `overflow at ${width} px`)
+      }
+
+      // Open event detail -> card author line and ticket build step show shortened name with decoded title.
+      await click(page, '[data-action="choose-event"][data-id="jk:enc"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'.detail .event\'))')
+      const detail = await page.evaluate<{
+        authorText: string
+        authorTitle: string
+        stepSub: string
+        stepTitle: string
+      }>(`(() => {
+        const by = document.querySelector('.detail .event .by');
+        const byStrong = by.querySelector('strong');
+        const steps = Array.from(document.querySelectorAll('.detail .track .step'));
+        const buildStep = steps[steps.length - 1];
+        const buildSubEl = buildStep.querySelector('.s');
+        return {
+          authorText: byStrong.textContent,
+          authorTitle: by.getAttribute('title') || '',
+          stepSub: buildSubEl.textContent,
+          stepTitle: buildSubEl.getAttribute('title') || ''
+        };
+      })()`)
+      assert.equal(detail.authorText, 'sample-service')
+      assert.equal(detail.authorTitle, 'team-folder/group/sample-service')
+      assert.equal(detail.stepSub, 'sample-service · main')
+      assert.equal(detail.stepTitle, 'team-folder/group/sample-service')
+
+      // Activity search finds decoded path.
+      await page.evaluate(`(() => {
+        const inp = document.getElementById('searchInput');
+        inp.value = 'group/sample-service';
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`)
+      await waitFor(page, 'document.querySelectorAll(\'[data-action="choose-event"]\').length === 1')
+      assert.equal(await page.evaluate<string>(`document.querySelector('[data-action="choose-event"]').getAttribute('data-id')`), 'jk:enc')
+    } finally {
+      await page.close()
+    }
+  })
 })

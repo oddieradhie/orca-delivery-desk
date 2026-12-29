@@ -131,6 +131,9 @@ export function eventBaselineScope(ev: Pick<ActivityEvent, 'provider' | 'repo' |
   if (ev.provider === 'gitlab') {
     return `gitlab:${ev.repo.toLowerCase()}:mr`
   }
+  if (ev.provider === 'jenkins') {
+    return `jenkins:folder:${ev.repo.toLowerCase()}`
+  }
   return null
 }
 
