@@ -7,6 +7,7 @@ import type {
 } from '../protocol'
 import { parseJenkinsFullNameFromEventId } from '../core/correlate'
 import { redactSecrets, validateExternalLink, validateServiceUrl } from '../core/security'
+import { PANEL_RESULT_MAX_BYTES, measureJsonBytes } from '../core/store'
 import { parseScopeList } from './gitlab'
 import { ProviderHttpError, safeFetchText } from './http'
 import { normalizeJenkinsJobPath } from './jenkins'
@@ -202,7 +203,13 @@ export function extractJenkinsParameters(
   properties: RawJenkinsJobMeta['property']
 ):
   | { ok: true; parameters: JenkinsBuildParameterDef[] }
-  | { ok: false; code: 'unsupported_parameter' | 'default_too_long'; message: string; unsupportedName: string; unsupportedType: string } {
+  | {
+      ok: false
+      code: 'unsupported_parameter' | 'default_too_long' | 'empty_choices'
+      message: string
+      unsupportedName: string
+      unsupportedType: string
+    } {
   const out: JenkinsBuildParameterDef[] = []
   const seen = new Set<string>()
   for (const prop of properties ?? []) {
@@ -232,9 +239,18 @@ export function extractJenkinsParameters(
         out.push({ name, type, description, defaultValue: boolVal })
       } else if (type === 'ChoiceParameterDefinition') {
         const choices = Array.isArray(def.choices) ? def.choices.map((c) => String(c)) : []
+        if (choices.length === 0) {
+          return {
+            ok: false,
+            code: 'empty_choices',
+            unsupportedName: name,
+            unsupportedType: type,
+            message: `Choice parameter "${name}" has no choices configured. Start this build in Jenkins instead.`
+          }
+        }
         const rawVal = def.defaultParameterValue?.value
         const rawStr = rawVal !== undefined && rawVal !== null ? String(rawVal) : ''
-        const defaultValue = choices.includes(rawStr) ? rawStr : (choices[0] ?? '')
+        const defaultValue = choices.includes(rawStr) ? rawStr : choices[0]
         out.push({ name, type, description, choices, defaultValue })
       } else {
         const rawVal = def.defaultParameterValue?.value
@@ -347,6 +363,7 @@ export async function fetchJenkinsJobBuildForm(options: {
   fallbackUrl?: string
   fetchImpl?: typeof fetch
   timeoutMs?: number
+  maxFormBytes?: number
 }): Promise<{
   form?: Omit<JenkinsBuildFormResult, 'ok' | 'canBuild' | 'formId' | 'mode'>
   refusal?: JenkinsBuildFormResult
@@ -466,19 +483,37 @@ export async function fetchJenkinsJobBuildForm(options: {
 
   const isRunning = Boolean(meta.lastBuild?.building || meta.inQueue)
   const lastBuildNumber = typeof meta.lastBuild?.number === 'number' ? meta.lastBuild.number : null
+  const form = {
+    jobPath: options.jobPath,
+    decodedJobPath,
+    jobDisplayName: shortName,
+    ...(options.branch ? { branch: options.branch } : {}),
+    isRunning,
+    isProduction: isProductionJenkinsPath(decodedJobPath),
+    parameters: paramsRes.parameters,
+    ...(openInJenkinsUrl ? { openInJenkinsUrl } : {})
+  }
+  const maxFormBytes = options.maxFormBytes ?? PANEL_RESULT_MAX_BYTES
+  if (measureJsonBytes({ ok: true, canBuild: true, mode: 'live', formId: '00000000-0000-0000-0000-000000000000', ...form }) > maxFormBytes) {
+    return {
+      refusal: {
+        ok: true,
+        canBuild: false,
+        mode: 'live',
+        code: 'form_too_large',
+        message: 'This job has too many parameters or descriptions to display safely here. Start it in Jenkins instead.',
+        jobPath: options.jobPath,
+        decodedJobPath,
+        jobDisplayName: shortName,
+        ...(options.branch ? { branch: options.branch } : {}),
+        ...(openInJenkinsUrl ? { openInJenkinsUrl } : {})
+      }
+    }
+  }
   return {
     openInJenkinsUrl,
     lastBuildNumber,
-    form: {
-      jobPath: options.jobPath,
-      decodedJobPath,
-      jobDisplayName: shortName,
-      ...(options.branch ? { branch: options.branch } : {}),
-      isRunning,
-      isProduction: isProductionJenkinsPath(decodedJobPath),
-      parameters: paramsRes.parameters,
-      ...(openInJenkinsUrl ? { openInJenkinsUrl } : {})
-    }
+    form
   }
 }
 

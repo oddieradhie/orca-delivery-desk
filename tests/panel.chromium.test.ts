@@ -7508,6 +7508,12 @@ window.orca.shell.openExternal = async function (url) {
         if (window.__startMode === 'throw') {
           throw new Error('Host timeout');
         }
+        if (window.__startMode === 'forbidden') {
+          return { ok: false, mode: 'live', code: 'forbidden', message: 'HTTP 403 Job/Build required.' };
+        }
+        if (window.__startMode === 'invalid_values') {
+          return { ok: false, mode: 'live', code: 'invalid_values', message: 'Parameter TAG is invalid.' };
+        }
         if (window.__startMode === 'delay') {
           return new Promise((resolve) => { window.__resolveDelayedStart = resolve; });
         }
@@ -7604,7 +7610,7 @@ window.orca.shell.openExternal = async function (url) {
       assert.equal(staleCheck.hasResult, false, 'first job result must not bleed into second dialog')
       assert.ok(staleCheck.toastText.includes('deploy-api') && staleCheck.toastText.includes('Build #99 started.'), `unexpected toast: ${staleCheck.toastText}`)
 
-      // Production warning check & thrown error -> unconfirmed + Start build disabled.
+      // Production warning check & thrown error -> unconfirmed + Start build disabled, NO Reopen form.
       assert.equal(await page.evaluate<boolean>(`document.querySelector('[data-action="submit-jenkins-build"]').disabled`), true)
       await page.evaluate(`(() => {
         const inp = document.querySelector('[data-jk-confirm-prod="true"]');
@@ -7615,14 +7621,41 @@ window.orca.shell.openExternal = async function (url) {
       await page.evaluate(`window.__startMode = 'throw'`)
       await click(page, '[data-action="submit-jenkins-build"]')
       await waitFor(page, 'Boolean(document.querySelector(\'[data-jk-result]\'))')
-      const errCheck = await page.evaluate<{ text: string; startDisabled: boolean; sentConfirm: string | undefined }>(`(() => ({
+      const errCheck = await page.evaluate<{ text: string; startDisabled: boolean; hasReopen: boolean; sentConfirm: string | undefined }>(`(() => ({
         text: document.querySelector('[data-jk-result]').textContent,
         startDisabled: document.querySelector('[data-action="submit-jenkins-build"]').disabled,
+        hasReopen: Boolean(document.querySelector('[data-action="reopen-jenkins-build"]')),
         sentConfirm: window.__startCalls[2] && window.__startCalls[2].input && window.__startCalls[2].input.confirmJobName
       }))()`)
       assert.equal(errCheck.text, 'Jenkins did not confirm the build. Check Jenkins before you try again.')
       assert.equal(errCheck.startDisabled, true)
+      assert.equal(errCheck.hasReopen, false, 'unconfirmed must not offer Reopen form')
       assert.equal(errCheck.sentConfirm, 'release-api')
+
+      // Reopen form after consumed error (403) preserves valid typed values; invalid_values keeps Start build.
+      await click(page, '[data-jk-cancel="true"]')
+      await waitFor(page, '!document.querySelector(\'[data-jenkins-build-dialog]\')')
+      await click(page, '[data-action="choose-event"][data-id="jenkins:build:team/dev/deploy-api:10:SUCCESS"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'.detail .event [data-action="open-jenkins-build"]\'))')
+      await click(page, '.detail .event [data-action="open-jenkins-build"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-jk-param="TAG"]\'))')
+      await page.evaluate(`(() => {
+        const inp = document.querySelector('[data-jk-param="TAG"]');
+        inp.value = 'keep-me';
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+        window.__startMode = 'invalid_values';
+      })()`)
+      await click(page, '[data-action="submit-jenkins-build"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-jk-result]\'))')
+      assert.equal(await page.evaluate<boolean>(`Boolean(document.querySelector('[data-action="submit-jenkins-build"]') && !document.querySelector('[data-action="submit-jenkins-build"]').disabled)`), true, 'invalid_values keeps Start build enabled')
+
+      await page.evaluate(`window.__startMode = 'forbidden'`)
+      await click(page, '[data-action="submit-jenkins-build"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="reopen-jenkins-build"]\'))')
+      assert.equal(await page.evaluate<boolean>(`Boolean(document.querySelector('[data-action="submit-jenkins-build"]'))`), false, '403 replaces Start build with Reopen form')
+      await click(page, '[data-action="reopen-jenkins-build"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-jk-param="TAG"]\'))')
+      assert.equal(await page.evaluate<string>(`document.querySelector('[data-jk-param="TAG"]').value`), 'keep-me', 'Reopen form keeps valid typed values')
       assert.equal(await page.evaluate<number>('window.__xss'), 0)
     } finally {
       await page.close()

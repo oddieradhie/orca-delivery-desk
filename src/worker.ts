@@ -2697,21 +2697,37 @@ export default function activate(orca: OrcaWorkerApi): void {
           const prevList = (liveState.selfStartedJenkinsBuilds ?? []).filter((e) => startedAt - e.startedAt <= 60 * 60_000)
           prevList.push(acceptedEntry)
           liveState.selfStartedJenkinsBuilds = prevList.slice(-50)
-          await persistModeState('live')
+          try {
+            await persistModeState('live')
+          } catch (err) {
+            // Never turn an accepted build into an error if saving fails.
+            logWorkerError('persist self-started Jenkins build failed', err)
+          }
         }
       })
     } finally {
       inFlightJenkinsBuilds.delete(jobKey)
     }
 
-    if (acceptedEntry && res.buildNumber !== undefined) {
+    if (!res.ok && acceptedEntry) {
+      liveState.selfStartedJenkinsBuilds = (liveState.selfStartedJenkinsBuilds ?? []).filter((e) => e !== acceptedEntry)
+      try {
+        await persistModeState('live')
+      } catch (err) {
+        logWorkerError('cleanup cancelled Jenkins build failed', err)
+      }
+    } else if (acceptedEntry && res.buildNumber !== undefined) {
       const entry = acceptedEntry as { jobPath: string; buildNumber?: number; minBuildNumber?: number; startedAt: number }
       entry.buildNumber = res.buildNumber
       delete entry.minBuildNumber
       const seen = new Set(liveState.seenIds.jenkins)
       seen.add(`jenkins:build:${form.jobPath}:${res.buildNumber}:RUNNING`)
       liveState.seenIds.jenkins = Array.from(seen)
-      await persistModeState('live')
+      try {
+        await persistModeState('live')
+      } catch (err) {
+        logWorkerError('update self-started Jenkins build failed', err)
+      }
     }
     if (res.ok) {
       // Poll Jenkins once so the started build appears in Activity without turning start success into a failure.

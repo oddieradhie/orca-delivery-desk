@@ -99,6 +99,18 @@ describe('v0.3.7 Jenkins Build now helpers', () => {
       assert.equal(tooLong.code, 'default_too_long')
     }
 
+    const emptyChoice = extractJenkinsParameters([
+      {
+        parameterDefinitions: [
+          { name: 'ENV', type: 'ChoiceParameterDefinition', description: 'empty', choices: [] }
+        ]
+      }
+    ])
+    assert.equal(emptyChoice.ok, false)
+    if (!emptyChoice.ok) {
+      assert.equal(emptyChoice.code, 'empty_choices')
+    }
+
     const okVals = validateJenkinsBuildValues(good.parameters, { DRY_RUN: false, ENV: 'dev', TAG: '', NOTES: 'a\nb' })
     assert.equal(okVals.ok, true)
     if (okVals.ok) {
@@ -131,6 +143,29 @@ describe('v0.3.7 Jenkins Build now helpers', () => {
     })
     assert.equal(disabledRes.refusal?.canBuild, false)
     assert.equal(disabledRes.refusal?.code, 'disabled')
+
+    const tooLargeRes = await fetchJenkinsJobBuildForm({
+      settings: BASE_SETTINGS,
+      token: 'jk-tok',
+      jobPath: 'team/dev/huge-job',
+      maxFormBytes: 200,
+      fetchImpl: async () =>
+        jsonRes({
+          _class: 'hudson.model.FreeStyleProject',
+          buildable: true,
+          url: 'https://jenkins.example.com/job/team/job/dev/job/huge-job/',
+          property: [
+            {
+              parameterDefinitions: [
+                { name: 'NOTES', type: 'TextParameterDefinition', description: 'd'.repeat(300), defaultParameterValue: { value: 'x' } }
+              ]
+            }
+          ]
+        })
+    })
+    assert.equal(tooLargeRes.refusal?.canBuild, false)
+    assert.equal(tooLargeRes.refusal?.code, 'form_too_large')
+    assert.equal(tooLargeRes.refusal?.openInJenkinsUrl, 'https://jenkins.example.com/job/team/job/dev/job/huge-job/')
 
     assert.equal(
       buildJenkinsTriggerUrl('https://jenkins.example.invalid/jenkins', 'team/dev/app/feature%2Fdemo', true),
@@ -516,6 +551,67 @@ describe('v0.3.7 Jenkins Build now worker integration', () => {
         assert.equal(totalPosts, 2)
       } finally {
         await prodWorker.deactivate()
+      }
+
+      // Cancelled queue item removes the self-started record so a colleague's next build notifies.
+      const prevFetch = globalThis.fetch
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const u = String(input)
+        if (init?.method === 'POST' && u.endsWith('/buildWithParameters')) {
+          return new Response('', { status: 201, headers: { Location: 'https://jenkins.example.invalid/jenkins/queue/item/88/' } })
+        }
+        if (u.endsWith('/queue/item/88/api/json')) {
+          return jsonRes({ cancelled: true })
+        }
+        return prevFetch(input, init)
+      }) as typeof fetch
+      const cancelState = createEmptyModeState()
+      cancelState.events = [
+        {
+          id: 'jenkins:build:team/dev/cancel-job:1:SUCCESS',
+          provider: 'jenkins',
+          ticketKey: null,
+          kind: 'build',
+          title: 'Build #1 succeeded',
+          author: 'team/dev/cancel-job',
+          subtitle: 's',
+          body: 'b',
+          repo: 'team/dev/cancel-job',
+          buildNumber: 1,
+          timestamp: Date.now(),
+          unread: false,
+          correlation: { status: 'belum_terhubung', reason: 'r' }
+        }
+      ]
+      const cancelWorker = await mountTestWorker(workerModule, {
+        secretProtection: 'os-keyring',
+        settings: {
+          demoMode: false,
+          jenkinsEnabled: true,
+          jenkinsUrl: 'https://jenkins.example.invalid/jenkins',
+          jenkinsJobs: 'team/dev',
+          jenkinsUsername: 'ci-user',
+          jenkinsBuildFolders: 'team/dev'
+        },
+        storage: { [LIVE_STORAGE_KEY]: cancelState },
+        secrets: { 'jenkins.token': 'jk-synth-secret' }
+      })
+      try {
+        const cf = await cancelWorker.request<JenkinsBuildFormResult>('delivery.getJenkinsBuildForm', {
+          eventId: 'jenkins:build:team/dev/cancel-job:1:SUCCESS'
+        })
+        assert.equal(cf.canBuild, true)
+        const cs = await cancelWorker.request<JenkinsBuildStartResult>('delivery.startJenkinsBuild', {
+          formId: cf.formId!,
+          values: { DRY_RUN: true }
+        })
+        assert.equal(cs.ok, false)
+        assert.equal(cs.code, 'cancelled')
+        const savedAfter = cancelWorker.data().storage[LIVE_STORAGE_KEY] as { selfStartedJenkinsBuilds?: unknown[] } | undefined
+        assert.equal((savedAfter?.selfStartedJenkinsBuilds ?? []).length, 0, 'cancelled build must remove self-started entry')
+      } finally {
+        await cancelWorker.deactivate()
+        globalThis.fetch = prevFetch
       }
 
       // Form expiry (> 10 minutes).

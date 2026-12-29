@@ -4132,10 +4132,19 @@
     if (state.drawerKind === 'compose') renderComposeDrawer();
   }
 
+  const JK_KEEP_FORM_CODES = new Set(['invalid_values', 'prod_confirm_required', 'already_starting']);
+
+  function isJenkinsBuildFormConsumed() {
+    const jb = state.jenkinsBuild;
+    if (!jb || !jb.result || jb.result.ok) return false;
+    if (jb.result.code === 'unconfirmed') return false;
+    return !JK_KEEP_FORM_CODES.has(jb.result.code);
+  }
+
   function isJenkinsBuildStartReady() {
     const jb = state.jenkinsBuild;
     if (!jb || jb.loading || jb.starting || !jb.form || !jb.form.canBuild || !jb.form.formId) return false;
-    if (jb.result && (jb.result.ok || jb.result.code === 'unconfirmed')) return false;
+    if (jb.result && (jb.result.ok || jb.result.code === 'unconfirmed' || isJenkinsBuildFormConsumed())) return false;
     if (jb.form.isProduction) {
       return String(jb.prodConfirm || '').trim() === String(jb.form.jobDisplayName || '').trim();
     }
@@ -4213,10 +4222,13 @@
     body += '</div>';
 
     const accepted = Boolean(jb.result && jb.result.ok);
+    const consumedFailure = isJenkinsBuildFormConsumed();
     const footer =
       '<button type="button" class="btn" data-action="close-layer" data-jk-cancel="true">' + (accepted ? 'Close' : 'Cancel') + '</button>' +
       (form && form.canBuild && !accepted
-        ? '<button type="button" class="btn primary" data-action="submit-jenkins-build"' + (isJenkinsBuildStartReady() ? '' : ' disabled') + '>' + (jb.starting ? 'Starting…' : 'Start build') + '</button>'
+        ? (consumedFailure
+          ? '<button type="button" class="btn primary" data-action="reopen-jenkins-build">Reopen form</button>'
+          : '<button type="button" class="btn primary" data-action="submit-jenkins-build"' + (isJenkinsBuildStartReady() ? '' : ' disabled') + '>' + (jb.starting ? 'Starting…' : 'Start build') + '</button>')
         : '');
 
     const hadDialog = state.drawerKind === 'jenkinsBuild';
@@ -4227,15 +4239,17 @@
     }
   }
 
-  async function openJenkinsBuildDialog(eventId) {
+  async function openJenkinsBuildDialog(eventId, opts) {
     if (!eventId) return;
+    const preserveValues = opts && opts.preserveValues ? opts.preserveValues : null;
+    const preserveProdConfirm = opts && typeof opts.preserveProdConfirm === 'string' ? opts.preserveProdConfirm : '';
     const reqId = ++state.jenkinsBuild.reqId;
     state.jenkinsBuild.loading = true;
     state.jenkinsBuild.starting = false;
     state.jenkinsBuild.eventId = eventId;
     state.jenkinsBuild.form = null;
     state.jenkinsBuild.values = {};
-    state.jenkinsBuild.prodConfirm = '';
+    state.jenkinsBuild.prodConfirm = preserveProdConfirm;
     state.jenkinsBuild.result = null;
     renderJenkinsBuildDialog();
     try {
@@ -4246,10 +4260,20 @@
       const initial = {};
       if (res && res.canBuild && Array.isArray(res.parameters)) {
         for (const p of res.parameters) {
-          initial[p.name] = p.defaultValue;
+          let val = p.defaultValue;
+          if (preserveValues && Object.prototype.hasOwnProperty.call(preserveValues, p.name)) {
+            const prev = preserveValues[p.name];
+            if (p.type === 'BooleanParameterDefinition' && typeof prev === 'boolean') val = prev;
+            else if (p.type === 'ChoiceParameterDefinition' && typeof prev === 'string' && Array.isArray(p.choices) && p.choices.includes(prev)) val = prev;
+            else if ((p.type === 'StringParameterDefinition' || p.type === 'TextParameterDefinition') && typeof prev === 'string' && prev.length <= 2000) val = prev;
+          }
+          initial[p.name] = val;
         }
       }
       state.jenkinsBuild.values = initial;
+      if (!res || !res.isProduction) {
+        state.jenkinsBuild.prodConfirm = '';
+      }
       if (!res || !res.ok) {
         state.jenkinsBuild.result = { ok: false, message: (res && res.message) || 'Could not load Jenkins build form.' };
       }
@@ -4586,6 +4610,13 @@
     if (action === 'open-jenkins-build') {
       if (typeof el.focus === 'function') el.focus({ preventScroll: true });
       await openJenkinsBuildDialog(el.getAttribute('data-event-id'));
+      return;
+    }
+    if (action === 'reopen-jenkins-build') {
+      await openJenkinsBuildDialog(state.jenkinsBuild.eventId, {
+        preserveValues: { ...state.jenkinsBuild.values },
+        preserveProdConfirm: state.jenkinsBuild.prodConfirm
+      });
       return;
     }
     if (action === 'submit-jenkins-build') {
