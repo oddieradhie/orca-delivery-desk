@@ -1692,3 +1692,32 @@ html.light #app .hint-box.warn {
   }
   .inbox-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 0 10px 8px; }
 }
+
+.jk-build-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-bottom: 12px;
+  min-width: 0;
+}
+.jk-build-path {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.jk-param-desc {
+  margin-top: 3px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.jk-build-btn {
+  flex: none;
+  padding: 4px 8px;
+  font-size: 11.5px;
+}
+.jk-build-dialog textarea {
+  width: 100%;
+  resize: vertical;
+  font: inherit;
+}

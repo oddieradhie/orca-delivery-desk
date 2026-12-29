@@ -1,7 +1,7 @@
 export const APP_ID = 'delivery-desk'
 export const APP_BRAND = 'Delivery Desk'
-export const APP_VERSION = '0.3.6'
-export const APP_VERSION_LABEL = 'v0.3.6'
+export const APP_VERSION = '0.3.7'
+export const APP_VERSION_LABEL = 'v0.3.7'
 
 export type ProviderId = 'kerjan' | 'gitlab' | 'jenkins' | 'jira' | 'linear' | 'github'
 export const PROVIDER_IDS: readonly ProviderId[] = ['kerjan', 'gitlab', 'jenkins', 'jira', 'linear', 'github']
@@ -161,6 +161,7 @@ export interface DeliverySettings {
   jenkinsUrl: string
   jenkinsJobs: string
   jenkinsUsername: string
+  jenkinsBuildFolders: string
   jiraEnabled: boolean
   jiraUrl: string
   jiraEmail: string
@@ -193,6 +194,7 @@ export const DEFAULT_SETTINGS: DeliverySettings = {
   jenkinsUrl: '',
   jenkinsJobs: '',
   jenkinsUsername: '',
+  jenkinsBuildFolders: '',
   jiraEnabled: false,
   jiraUrl: '',
   jiraEmail: '',
@@ -709,6 +711,57 @@ export interface TicketSearchResponse {
   notice?: string
 }
 
+// --- Optional Jenkins "Build now" (v0.3.7) ---
+
+export interface JenkinsBuildParameterDef {
+  name: string
+  type:
+    | 'BooleanParameterDefinition'
+    | 'ChoiceParameterDefinition'
+    | 'StringParameterDefinition'
+    | 'TextParameterDefinition'
+  description: string
+  choices?: string[]
+  defaultValue: boolean | string
+}
+
+export interface JenkinsBuildFormRequest {
+  eventId: string
+}
+
+export interface JenkinsBuildFormResult {
+  ok: boolean
+  canBuild: boolean
+  mode: 'live' | 'demo'
+  code?: string
+  message?: string
+  formId?: string
+  jobPath?: string
+  decodedJobPath?: string
+  jobDisplayName?: string
+  branch?: string
+  isRunning?: boolean
+  isProduction?: boolean
+  parameters?: JenkinsBuildParameterDef[]
+  openInJenkinsUrl?: string
+}
+
+export interface JenkinsBuildStartRequest {
+  formId: string
+  values: Record<string, boolean | string>
+}
+
+export interface JenkinsBuildStartResult {
+  ok: boolean
+  mode: 'live' | 'demo'
+  status?: 'queued' | 'started'
+  code?: string
+  message: string
+  queueId?: string
+  buildNumber?: number
+  openInJenkinsUrl?: string
+}
+
 declare module 'orca' {
   interface PluginRequests {
     'delivery.getState': { input?: undefined; output: AppSnapshot }
@@ -740,6 +793,8 @@ declare module 'orca' {
     'delivery.updateTicketStatus': { input: TicketStatusInput; output: TicketWriteResult }
     'delivery.addTicketComment': { input: TicketCommentInput; output: TicketWriteResult }
     'delivery.editTicket': { input: TicketEditInput; output: TicketWriteResult }
+    'delivery.getJenkinsBuildForm': { input: JenkinsBuildFormRequest; output: JenkinsBuildFormResult }
+    'delivery.startJenkinsBuild': { input: JenkinsBuildStartRequest; output: JenkinsBuildStartResult }
   }
 
   interface PluginPanelEvents {

@@ -122,7 +122,7 @@ export function repoMatches(
   return compareRepos(a, b, knownNamespacedPaths) === 'match'
 }
 
-function parseJenkinsFullNameFromEventId(id: string | undefined): string | null {
+export function parseJenkinsFullNameFromEventId(id: string | undefined): string | null {
   if (!id || !id.startsWith('jenkins:build:')) return null
   const rest = id.slice('jenkins:build:'.length)
   const lastColon = rest.lastIndexOf(':')

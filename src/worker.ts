@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { PROVIDER_IDS, PROVIDER_NAMES } from './protocol'
 import type {
@@ -9,6 +10,11 @@ import type {
   GitLabActionInput,
   GitLabDiscoverResult,
   GitLabTestResult,
+  JenkinsBuildFormRequest,
+  JenkinsBuildFormResult,
+  JenkinsBuildParameterDef,
+  JenkinsBuildStartRequest,
+  JenkinsBuildStartResult,
   PollIntervalSec,
   ProviderId,
   ProviderPollResult,
@@ -69,6 +75,19 @@ import { GitLabProjectCache, discoverGitLabProjects, fetchGitLab, parseGitLabSco
 import { JIRA_CLOUD_URL_ERROR, JiraAccountCache, fetchJira, isAtlassianCloudUrl, validateJiraConfig } from './providers/jira'
 import { fetchLinear, validateLinearConfig } from './providers/linear'
 import { fetchJenkins, validateJenkinsConfig } from './providers/jenkins'
+import {
+  JENKINS_BUILD_FORM_TTL_MS,
+  decodeJenkinsJobPath,
+  extractJenkinsJobPathFromEvent,
+  fetchJenkinsJobBuildForm,
+  isJenkinsJobAllowedForBuild,
+  isProductionJenkinsPath,
+  markSelfStartedJenkinsEvents,
+  parseJenkinsBuildFolders,
+  shortJenkinsJobDisplayName,
+  triggerJenkinsBuild,
+  validateJenkinsBuildValues
+} from './providers/jenkinsBuild'
 import { KerjanAssigneeCache, fetchKerjanMcp, validateKerjanConfig } from './providers/kerjan'
 import { WorkViewCache, createDemoWorkView, fetchLiveWorkView } from './core/workViews'
 import {
@@ -136,6 +155,7 @@ function coerceSettings(raw: Record<string, unknown> | null | undefined): Delive
     jenkinsUrl: typeof s.jenkinsUrl === 'string' ? s.jenkinsUrl.trim() : DEFAULT_SETTINGS.jenkinsUrl,
     jenkinsJobs: typeof s.jenkinsJobs === 'string' ? s.jenkinsJobs.trim() : DEFAULT_SETTINGS.jenkinsJobs,
     jenkinsUsername: typeof s.jenkinsUsername === 'string' ? s.jenkinsUsername.trim() : DEFAULT_SETTINGS.jenkinsUsername,
+    jenkinsBuildFolders: typeof s.jenkinsBuildFolders === 'string' ? s.jenkinsBuildFolders.trim() : DEFAULT_SETTINGS.jenkinsBuildFolders,
     jiraEnabled: Boolean(s.jiraEnabled),
     jiraUrl: typeof s.jiraUrl === 'string' ? s.jiraUrl.trim() : DEFAULT_SETTINGS.jiraUrl,
     jiraEmail: typeof s.jiraEmail === 'string' ? s.jiraEmail.trim() : DEFAULT_SETTINGS.jiraEmail,
@@ -231,6 +251,32 @@ export default function activate(orca: OrcaWorkerApi): void {
   const KEYRING_READ_ERROR = 'The OS keyring could not be read. Retrying automatically.'
   const secretCache = Object.fromEntries(PROVIDER_IDS.map((p) => [p, null])) as Record<ProviderId, string | null>
   const secretGen = Object.fromEntries(PROVIDER_IDS.map((p) => [p, 0])) as Record<ProviderId, number>
+  interface StoredJenkinsBuildForm {
+    formId: string
+    createdAt: number
+    mode: 'live' | 'demo'
+    jobPath: string
+    branch?: string
+    openInJenkinsUrl?: string
+    lastBuildNumber: number | null
+    parameters: JenkinsBuildParameterDef[]
+    jenkinsUrl: string
+    jenkinsUsername: string
+    jenkinsBuildFolders: string
+    allowLocalHttp: boolean
+    allowPrivateHttp: boolean
+    secretGen: number
+    boundUrl: string
+  }
+  const jenkinsBuildForms = new Map<string, StoredJenkinsBuildForm>()
+  const inFlightJenkinsBuilds = new Set<string>()
+  const pruneExpiredJenkinsForms = (now = Date.now()) => {
+    for (const [id, form] of jenkinsBuildForms) {
+      if (now - form.createdAt >= JENKINS_BUILD_FORM_TTL_MS) {
+        jenkinsBuildForms.delete(id)
+      }
+    }
+  }
   const secretReadState = Object.fromEntries(
     PROVIDER_IDS.map((p) => [p, 'missing'])
   ) as Record<ProviderId, 'loaded' | 'missing' | 'error'>
@@ -629,7 +675,13 @@ export default function activate(orca: OrcaWorkerApi): void {
         id: 'jenkins',
         isEnabled: (s) => s.jenkinsEnabled,
         isConfigured: guardConfigured('jenkins', validateJenkinsConfig),
-        fetch: guardFetch('jenkins', () => fetchJenkins({ settings, token: secretCache.jenkins }))
+        fetch: guardFetch('jenkins', async () => {
+          const res = await fetchJenkins({ settings, token: secretCache.jenkins })
+          return {
+            ...res,
+            events: markSelfStartedJenkinsEvents(res.events, liveState.selfStartedJenkinsBuilds)
+          }
+        })
       },
       jira: {
         id: 'jira',
@@ -1585,6 +1637,12 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (next.githubEnabled && invalidGitHubRepos(next.githubRepos).length > 0) {
         return { ok: false, message: 'GitHub repo scope contains an entry that is not in owner/repo format.', snapshot: buildSnapshot() }
       }
+      if (next.jenkinsBuildFolders) {
+        const bfCheck = parseJenkinsBuildFolders(next.jenkinsBuildFolders)
+        if (!bfCheck.ok) {
+          return { ok: false, message: bfCheck.error, snapshot: buildSnapshot() }
+        }
+      }
 
       const changedEntries = (Object.entries(next) as Array<[keyof DeliverySettings, unknown]>).filter(
         ([k, v]) => v !== prevSettings[k]
@@ -2285,6 +2343,372 @@ export default function activate(orca: OrcaWorkerApi): void {
       await retryUnreadSecrets([input.provider])
       return editLiveTicket(buildWriteCtx(), input)
     })
+  })
+
+  handlePanel('delivery.getJenkinsBuildForm', async (input: JenkinsBuildFormRequest): Promise<JenkinsBuildFormResult> => {
+    await ensureReady()
+    pruneExpiredJenkinsForms()
+    const eventId = typeof input?.eventId === 'string' ? input.eventId.trim() : ''
+    if (!eventId) {
+      return { ok: false, canBuild: false, mode: settings.demoMode ? 'demo' : 'live', code: 'missing_event', message: 'Select a Jenkins build event first.' }
+    }
+    const mode: 'live' | 'demo' = settings.demoMode ? 'demo' : 'live'
+    const state = currentModeState()
+    const ev = state.events.find((e) => e.id === eventId)
+    if (!ev || ev.provider !== 'jenkins' || ev.kind !== 'build') {
+      return { ok: false, canBuild: false, mode, code: 'event_not_found', message: 'This Jenkins build event is no longer available.' }
+    }
+
+    if (mode === 'demo') {
+      const demoJobPath = String(ev.repo ?? '').trim()
+      if (!demoJobPath) {
+        return { ok: false, canBuild: false, mode, code: 'invalid_job', message: 'Demo build job path is missing.' }
+      }
+      if (!isJenkinsJobAllowedForBuild(demoJobPath, settings.jenkinsBuildFolders)) {
+        return {
+          ok: true,
+          canBuild: false,
+          mode,
+          code: 'not_allowed',
+          message: 'Starting builds is not allowed for this folder. Add the folder under Folders where builds can be started in Settings.',
+          jobPath: demoJobPath,
+          decodedJobPath: decodeJenkinsJobPath(demoJobPath),
+          jobDisplayName: shortJenkinsJobDisplayName(demoJobPath, ev.branch),
+          ...(ev.branch ? { branch: ev.branch } : {})
+        }
+      }
+      const demoParams: JenkinsBuildParameterDef[] = [
+        { name: 'DRY_RUN', type: 'BooleanParameterDefinition', description: 'Run checks without deploying.', defaultValue: true },
+        { name: 'ENVIRONMENT', type: 'ChoiceParameterDefinition', description: 'Target environment (synthetic demo).', choices: ['dev', 'staging'], defaultValue: 'dev' },
+        { name: 'NOTE', type: 'StringParameterDefinition', description: 'Optional reason for this demo build.', defaultValue: '' }
+      ]
+      const formId = randomUUID()
+      const decodedJobPath = decodeJenkinsJobPath(demoJobPath)
+      const shortName = shortJenkinsJobDisplayName(demoJobPath, ev.branch)
+      jenkinsBuildForms.set(formId, {
+        formId,
+        createdAt: Date.now(),
+        mode: 'demo',
+        jobPath: demoJobPath,
+        ...(ev.branch ? { branch: ev.branch } : {}),
+        lastBuildNumber: typeof ev.buildNumber === 'number' ? ev.buildNumber : null,
+        parameters: demoParams,
+        jenkinsUrl: '',
+        jenkinsUsername: settings.jenkinsUsername,
+        jenkinsBuildFolders: settings.jenkinsBuildFolders,
+        allowLocalHttp: settings.allowLocalHttp,
+        allowPrivateHttp: settings.allowPrivateHttp,
+        secretGen: 0,
+        boundUrl: ''
+      })
+      return toJsonSafe({
+        ok: true,
+        canBuild: true,
+        mode: 'demo',
+        formId,
+        jobPath: demoJobPath,
+        decodedJobPath,
+        jobDisplayName: shortName,
+        ...(ev.branch ? { branch: ev.branch } : {}),
+        isRunning: false,
+        isProduction: isProductionJenkinsPath(decodedJobPath),
+        parameters: demoParams
+      })
+    }
+
+    // Live mode
+    if (!settings.jenkinsEnabled) {
+      return { ok: true, canBuild: false, mode, code: 'disabled_source', message: 'Jenkins is turned off in Settings.' }
+    }
+    if (!settings.jenkinsBuildFolders.trim()) {
+      return {
+        ok: true,
+        canBuild: false,
+        mode,
+        code: 'not_allowed',
+        message: 'Starting Jenkins builds is turned off. Add allowed folders in Settings first.'
+      }
+    }
+    const jobPath = extractJenkinsJobPathFromEvent(ev)
+    if (!jobPath) {
+      return { ok: false, canBuild: false, mode, code: 'invalid_job', message: 'Could not determine a safe Jenkins job path from the stored event.' }
+    }
+    if (!isJenkinsJobAllowedForBuild(jobPath, settings.jenkinsBuildFolders)) {
+      return {
+        ok: true,
+        canBuild: false,
+        mode,
+        code: 'not_allowed',
+        message: 'Starting builds is not allowed for this folder.',
+        jobPath,
+        decodedJobPath: decodeJenkinsJobPath(jobPath),
+        jobDisplayName: shortJenkinsJobDisplayName(jobPath, ev.branch),
+        ...(ev.branch ? { branch: ev.branch } : {})
+      }
+    }
+    if (!settings.jenkinsUsername.trim()) {
+      return {
+        ok: true,
+        canBuild: false,
+        mode,
+        code: 'missing_username',
+        message: 'Starting Jenkins builds requires a Jenkins username saved in Settings (used with your API token for Basic auth).',
+        jobPath,
+        decodedJobPath: decodeJenkinsJobPath(jobPath),
+        jobDisplayName: shortJenkinsJobDisplayName(jobPath, ev.branch),
+        ...(ev.branch ? { branch: ev.branch } : {})
+      }
+    }
+    await retryUnreadSecrets(['jenkins'])
+    const token = secretCache.jenkins?.trim() ?? ''
+    if (!token) {
+      return {
+        ok: false,
+        canBuild: false,
+        mode,
+        code: 'missing_token',
+        message: needsSecretRetry('jenkins') ? KEYRING_READ_ERROR : 'The Jenkins API token is not saved in Orca secrets.'
+      }
+    }
+    const bindErr = getTokenBindingError('jenkins', settings)
+    if (bindErr) {
+      return { ok: false, canBuild: false, mode, code: 'token_binding', message: bindErr }
+    }
+    const urlCheck = validateServiceUrl(settings.jenkinsUrl, {
+      allowLocalHttp: settings.allowLocalHttp,
+      allowPrivateHttp: settings.allowPrivateHttp,
+      label: 'Jenkins URL'
+    })
+    if (!urlCheck.ok || !urlCheck.url) {
+      return { ok: false, canBuild: false, mode, code: 'invalid_url', message: urlCheck.error ?? 'Jenkins URL is not valid.' }
+    }
+
+    const startSecretGen = secretGen.jenkins
+    const boundUrl = liveState.secretBindings?.jenkins ?? ''
+    const fetched = await fetchJenkinsJobBuildForm({
+      settings,
+      token,
+      jobPath,
+      branch: ev.branch,
+      fallbackUrl: ev.url
+    })
+    if (fetched.refusal) {
+      return toJsonSafe(fetched.refusal)
+    }
+    if (!fetched.form) {
+      return { ok: false, canBuild: false, mode, code: 'fetch_failed', message: 'Could not read Jenkins job parameters.' }
+    }
+    const formId = randomUUID()
+    jenkinsBuildForms.set(formId, {
+      formId,
+      createdAt: Date.now(),
+      mode: 'live',
+      jobPath,
+      ...(ev.branch ? { branch: ev.branch } : {}),
+      ...(fetched.openInJenkinsUrl ? { openInJenkinsUrl: fetched.openInJenkinsUrl } : {}),
+      lastBuildNumber: fetched.lastBuildNumber ?? null,
+      parameters: fetched.form.parameters ?? [],
+      jenkinsUrl: urlCheck.url,
+      jenkinsUsername: settings.jenkinsUsername,
+      jenkinsBuildFolders: settings.jenkinsBuildFolders,
+      allowLocalHttp: settings.allowLocalHttp,
+      allowPrivateHttp: settings.allowPrivateHttp,
+      secretGen: startSecretGen,
+      boundUrl
+    })
+    return toJsonSafe({
+      ok: true,
+      canBuild: true,
+      mode: 'live',
+      formId,
+      ...fetched.form
+    })
+  })
+
+  handlePanel('delivery.startJenkinsBuild', async (input: JenkinsBuildStartRequest): Promise<JenkinsBuildStartResult> => {
+    await ensureReady()
+    const now = Date.now()
+    const formId = typeof input?.formId === 'string' ? input.formId.trim() : ''
+    const form = formId ? jenkinsBuildForms.get(formId) : undefined
+    if (!form) {
+      return {
+        ok: false,
+        mode: settings.demoMode ? 'demo' : 'live',
+        code: 'invalid_form',
+        message: 'Build form expired or already used. Reopen Build now and try again.'
+      }
+    }
+    if (now - form.createdAt >= JENKINS_BUILD_FORM_TTL_MS) {
+      jenkinsBuildForms.delete(formId)
+      return {
+        ok: false,
+        mode: form.mode,
+        code: 'form_expired',
+        message: 'Build form expired (older than 10 minutes). Reopen Build now and try again.'
+      }
+    }
+
+    const mode: 'live' | 'demo' = settings.demoMode ? 'demo' : 'live'
+    if (mode !== form.mode) {
+      jenkinsBuildForms.delete(formId)
+      return { ok: false, mode, code: 'mode_changed', message: 'Mode changed since the form was opened. Reopen Build now.' }
+    }
+
+    if (form.jenkinsBuildFolders !== settings.jenkinsBuildFolders || !isJenkinsJobAllowedForBuild(form.jobPath, settings.jenkinsBuildFolders)) {
+      jenkinsBuildForms.delete(formId)
+      return { ok: false, mode, code: 'settings_changed', message: 'Allowed Jenkins folders changed. Reopen Build now to continue.' }
+    }
+
+    if (mode === 'demo') {
+      const validated = validateJenkinsBuildValues(form.parameters, input?.values)
+      if (!validated.ok) {
+        return { ok: false, mode: 'demo', code: 'invalid_values', message: validated.message }
+      }
+      const jobKey = `demo\0${form.jobPath}`
+      if (inFlightJenkinsBuilds.has(jobKey)) {
+        return { ok: false, mode: 'demo', code: 'already_starting', message: 'A build start for this job is already in progress.' }
+      }
+      jenkinsBuildForms.delete(formId)
+      inFlightJenkinsBuilds.add(jobKey)
+      try {
+        const nextNum = (form.lastBuildNumber ?? 118) + 1
+        demoState.demoSeq += 1
+        demoState.events.unshift({
+          id: `demo:jenkins:${form.jobPath}:${nextNum}:simulated`,
+          provider: 'jenkins',
+          ticketKey: null,
+          kind: 'build',
+          title: `Build #${nextNum} started (demo)`,
+          author: form.jobPath,
+          subtitle: `${form.jobPath}${form.branch ? ' · ' + form.branch : ''} · simulated`,
+          body: 'Synthetic demo build started locally. No network request was sent.',
+          repo: form.jobPath,
+          ...(form.branch ? { branch: form.branch } : {}),
+          buildNumber: nextNum,
+          stateLabel: 'Running',
+          stateTone: 'blue',
+          timestamp: Date.now(),
+          unread: false,
+          selfAuthored: true,
+          correlation: { status: 'belum_terhubung', reason: 'Simulated demo build.' }
+        })
+        await persistModeState('demo')
+        await broadcastState()
+        return {
+          ok: true,
+          mode: 'demo',
+          status: 'started',
+          buildNumber: nextNum,
+          message: `Demo mode: simulated build #${nextNum} locally. No request was sent to Jenkins.`
+        }
+      } finally {
+        inFlightJenkinsBuilds.delete(jobKey)
+      }
+    }
+
+    // Live mode re-checks before POST
+    const urlCheck = validateServiceUrl(settings.jenkinsUrl, {
+      allowLocalHttp: settings.allowLocalHttp,
+      allowPrivateHttp: settings.allowPrivateHttp,
+      label: 'Jenkins URL'
+    })
+    if (
+      !settings.jenkinsEnabled ||
+      !urlCheck.ok ||
+      !urlCheck.url ||
+      urlCheck.url !== form.jenkinsUrl ||
+      settings.jenkinsUsername !== form.jenkinsUsername ||
+      !settings.jenkinsUsername.trim() ||
+      settings.allowLocalHttp !== form.allowLocalHttp ||
+      settings.allowPrivateHttp !== form.allowPrivateHttp
+    ) {
+      jenkinsBuildForms.delete(formId)
+      return { ok: false, mode: 'live', code: 'settings_changed', message: 'Jenkins settings changed since the form was opened. Reopen Build now.' }
+    }
+    const token = secretCache.jenkins?.trim() ?? ''
+    const boundUrl = liveState.secretBindings?.jenkins ?? ''
+    if (
+      !token ||
+      secretGen.jenkins !== form.secretGen ||
+      boundUrl !== form.boundUrl ||
+      Boolean(getTokenBindingError('jenkins', settings))
+    ) {
+      jenkinsBuildForms.delete(formId)
+      return { ok: false, mode: 'live', code: 'token_changed', message: 'The Jenkins token changed since the form was opened. Reopen Build now.' }
+    }
+
+    const validated = validateJenkinsBuildValues(form.parameters, input?.values)
+    if (!validated.ok) {
+      return { ok: false, mode: 'live', code: 'invalid_values', message: validated.message }
+    }
+
+    const jobKey = `${form.jenkinsUrl}\0${form.jobPath}`
+    if (inFlightJenkinsBuilds.has(jobKey)) {
+      return {
+        ok: false,
+        mode: 'live',
+        code: 'already_starting',
+        message: 'A build start for this job is already in progress. Wait for it to finish.'
+      }
+    }
+
+    // Consume formId strictly before the POST so a double click can never send two POSTs.
+    jenkinsBuildForms.delete(formId)
+    inFlightJenkinsBuilds.add(jobKey)
+    let res: JenkinsBuildStartResult
+    try {
+      res = await triggerJenkinsBuild({
+        settings,
+        token,
+        jobPath: form.jobPath,
+        encodedParams: validated.encoded,
+        hasParameters: form.parameters.length > 0,
+        openInJenkinsUrl: form.openInJenkinsUrl
+      })
+    } finally {
+      inFlightJenkinsBuilds.delete(jobKey)
+    }
+
+    if (res.ok) {
+      const startedAt = Date.now()
+      const prevList = (liveState.selfStartedJenkinsBuilds ?? []).filter((e) => startedAt - e.startedAt <= 60 * 60_000)
+      prevList.push({
+        jobPath: form.jobPath,
+        ...(res.buildNumber !== undefined ? { buildNumber: res.buildNumber } : { minBuildNumber: (form.lastBuildNumber ?? 0) + 1 }),
+        startedAt
+      })
+      liveState.selfStartedJenkinsBuilds = prevList.slice(-50)
+      if (res.buildNumber !== undefined) {
+        const seen = new Set(liveState.seenIds.jenkins)
+        seen.add(`jenkins:build:${form.jobPath}:${res.buildNumber}:RUNNING`)
+        liveState.seenIds.jenkins = Array.from(seen)
+      }
+      await persistModeState('live')
+      // Poll Jenkins once so the started build appears in Activity without turning start success into a failure.
+      if (!poller.isRunning() && !disposed) {
+        void (async () => {
+          try {
+            const runners = makeRunners()
+            const pollRes = await poller.runOnce({
+              manual: true,
+              targetProviders: ['jenkins'],
+              settings,
+              hasSecret: Object.fromEntries(PROVIDER_IDS.map((p) => [p, Boolean(secretCache[p])])) as Record<ProviderId, boolean>,
+              extraSecrets: Object.values(secretCache).filter((x): x is string => Boolean(x)),
+              runners,
+              state: liveState
+            })
+            if (pollRes.changed) {
+              await persistModeState('live')
+              await broadcastState()
+            }
+          } catch (err) {
+            logWorkerError('post-build Jenkins poll failed', err)
+          }
+        })()
+      }
+    }
+    return toJsonSafe(res)
   })
 
   handlePanel('delivery.removeLink', async (input) => {

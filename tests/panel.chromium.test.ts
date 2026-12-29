@@ -132,8 +132,8 @@ function makeSnapshot(overrides: Partial<AppSnapshot> = {}): AppSnapshot {
     updatedAt: now
   }
   return {
-    version: '0.3.6',
-    versionLabel: 'v0.3.6',
+    version: '0.3.7',
+    versionLabel: 'v0.3.7',
     brand: 'Delivery Desk',
     mode: 'live',
     revision: 1,
@@ -4027,8 +4027,8 @@ window.orca.shell.openExternal = async function (url) {
       mode: 'live',
       settings: { ...makeSnapshot().settings, demoMode: false, checkForUpdates: true },
       updateAvailable: {
-        version: '0.3.7',
-        tag: 'v0.3.7',
+        version: '0.3.8',
+        tag: 'v0.3.8',
         url: 'https://evil.example.invalid/should-not-be-used'
       }
     })
@@ -4098,7 +4098,7 @@ window.orca.shell.openExternal = async function (url) {
         };
       })()`)
       assert.equal(headerState.hasDot, true)
-      assert.equal(headerState.aria, 'Settings (update available: v0.3.7)')
+      assert.equal(headerState.aria, 'Settings (update available: v0.3.8)')
       assert.equal(headerState.overflow, false)
 
       await evalInFrame('document.querySelector(\'[data-action="open-settings"]\').click()')
@@ -4128,9 +4128,9 @@ window.orca.shell.openExternal = async function (url) {
             hasCheckbox: Boolean(document.querySelector('input[data-setting="checkForUpdates"]'))
           };
         })()`)
-        assert.equal(check.mark, 'Update available: v0.3.7')
+        assert.equal(check.mark, 'Update available: v0.3.8')
         assert.ok(check.notice.includes('Orca installs updates from its catalog. To update now: Orca Settings > Plugins > Delivery Desk > Check for update. A new version can take a while to appear there.'))
-        assert.equal(check.linkUrl, 'https://github.com/oddieradhie/orca-delivery-desk/releases/tag/v0.3.7')
+        assert.equal(check.linkUrl, 'https://github.com/oddieradhie/orca-delivery-desk/releases/tag/v0.3.8')
         assert.equal(check.overflow, false, `horizontal overflow at ${width}px`)
         assert.equal(check.drawerOverflow, false, `drawer overflow at ${width}px`)
         assert.equal(check.hasCheckbox, true)
@@ -4140,7 +4140,7 @@ window.orca.shell.openExternal = async function (url) {
       await evalInFrame('document.querySelector(\'[data-update-notice="true"] [data-action="open-external"]\').click()')
       await waitFrame('window.__openedUrls.length === 1')
       const opened = await evalInFrame<string[]>('window.__openedUrls')
-      assert.deepEqual(opened, ['https://github.com/oddieradhie/orca-delivery-desk/releases/tag/v0.3.7'])
+      assert.deepEqual(opened, ['https://github.com/oddieradhie/orca-delivery-desk/releases/tag/v0.3.8'])
     } finally {
       cdp.close()
       await fetch(`http://127.0.0.1:${debugPort}/json/close/${info.id}`).catch(() => undefined)
@@ -7369,6 +7369,218 @@ window.orca.shell.openExternal = async function (url) {
       })()`)
       await waitFor(page, 'document.querySelectorAll(\'[data-action="choose-event"]\').length === 1')
       assert.equal(await page.evaluate<string>(`document.querySelector('[data-action="choose-event"]').getAttribute('data-id')`), 'jk:enc')
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('v0.3.7 Jenkins Build now dialog: button gating, Cancel focus, Escape return, Enter blocked, XSS-safe descriptions, prod confirm, refresh survival, result, and 320 px', async () => {
+    const now = Date.now()
+    const snap = makeSnapshot({
+      mode: 'live',
+      settings: {
+        ...makeSnapshot().settings,
+        demoMode: false,
+        jenkinsEnabled: true,
+        jenkinsUrl: 'https://jenkins.example.invalid',
+        jenkinsUsername: 'ci-user',
+        jenkinsBuildFolders: 'team/dev, team/prod'
+      },
+      tickets: [
+        {
+          key: 'SYN-77',
+          title: 'Deploy service',
+          state: 'In progress',
+          tone: 'blue',
+          repo: 'team/dev/deploy-api',
+          follow: false,
+          correlation: { status: 'cocok', reason: 'r' },
+          updatedAt: now,
+          build: {
+            provider: 'jenkins',
+            number: 10,
+            jobName: 'team/dev/deploy-api',
+            branch: 'main',
+            resultLabel: 'Succeeded',
+            resultTone: 'green'
+          }
+        }
+      ],
+      events: [
+        {
+          id: 'jenkins:build:team/dev/deploy-api:10:SUCCESS',
+          provider: 'jenkins',
+          ticketKey: 'SYN-77',
+          kind: 'build',
+          title: 'Build #10 succeeded',
+          author: 'team/dev/deploy-api',
+          subtitle: 'team/dev/deploy-api · main · 120 s',
+          body: 'Build ok',
+          repo: 'team/dev/deploy-api',
+          branch: 'main',
+          buildNumber: 10,
+          stateLabel: 'Succeeded',
+          stateTone: 'green',
+          timestamp: now,
+          unread: false,
+          correlation: { status: 'cocok', reason: 'r' }
+        },
+        {
+          id: 'jenkins:build:team/prod/release-api:11:SUCCESS',
+          provider: 'jenkins',
+          ticketKey: null,
+          kind: 'build',
+          title: 'Build #11 succeeded',
+          author: 'team/prod/release-api',
+          subtitle: 'team/prod/release-api · main · 60 s',
+          body: 'Prod build',
+          repo: 'team/prod/release-api',
+          branch: 'main',
+          buildNumber: 11,
+          stateLabel: 'Succeeded',
+          stateTone: 'green',
+          timestamp: now - 10_000,
+          unread: false,
+          correlation: { status: 'belum_terhubung', reason: 'r' }
+        },
+        {
+          id: 'jenkins:build:team/dev-prod/other-api:12:SUCCESS',
+          provider: 'jenkins',
+          ticketKey: null,
+          kind: 'build',
+          title: 'Build #12 succeeded',
+          author: 'team/dev-prod/other-api',
+          subtitle: 'team/dev-prod/other-api · main',
+          body: 'Disallowed similar prefix',
+          repo: 'team/dev-prod/other-api',
+          branch: 'main',
+          buildNumber: 12,
+          stateLabel: 'Succeeded',
+          stateTone: 'green',
+          timestamp: now - 20_000,
+          unread: false,
+          correlation: { status: 'belum_terhubung', reason: 'r' }
+        }
+      ]
+    })
+    const initScript = `
+      window.__xss = 0;
+      window.__startCalls = [];
+      window.__handlers['delivery.getJenkinsBuildForm'] = async function (input) {
+        if (input.eventId.includes('team/prod/release-api')) {
+          return {
+            ok: true,
+            canBuild: true,
+            mode: 'live',
+            formId: 'form-prod',
+            jobPath: 'team/prod/release-api',
+            decodedJobPath: 'team/prod/release-api',
+            jobDisplayName: 'release-api',
+            branch: 'main',
+            isRunning: true,
+            isProduction: true,
+            parameters: [
+              { name: 'NOTE', type: 'StringParameterDefinition', description: 'Prod note <img src=x onerror="window.__xss++">', defaultValue: 'init' }
+            ]
+          };
+        }
+        return {
+          ok: true,
+          canBuild: true,
+          mode: 'live',
+          formId: 'form-dev',
+          jobPath: 'team/dev/deploy-api',
+          decodedJobPath: 'team/dev/deploy-api',
+          jobDisplayName: 'deploy-api',
+          branch: 'main',
+          isRunning: false,
+          isProduction: false,
+          parameters: [
+            { name: 'DRY_RUN', type: 'BooleanParameterDefinition', description: 'Dry run check', defaultValue: true },
+            { name: 'ENV', type: 'ChoiceParameterDefinition', description: 'Target env', choices: ['dev', 'qa'], defaultValue: 'dev' },
+            { name: 'TAG', type: 'StringParameterDefinition', description: '<b>Plain text</b> <img src=x onerror="window.__xss++">', defaultValue: 'v1' },
+            { name: 'NOTES', type: 'TextParameterDefinition', description: 'Multiline notes', defaultValue: 'line1' }
+          ]
+        };
+      };
+      window.__handlers['delivery.startJenkinsBuild'] = async function (input) {
+        window.__startCalls.push(input);
+        return { ok: true, mode: 'live', status: 'started', buildNumber: 11, queueId: '77', message: 'Build #11 started.' };
+      };
+    `
+    const page = await openPage(snap, initScript)
+    try {
+      await click(page, '#tab-activity')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-event"][data-id="jenkins:build:team/dev-prod/other-api:12:SUCCESS"]\'))')
+
+      // Disallowed similar prefix has NO Build now button.
+      await click(page, '[data-action="choose-event"][data-id="jenkins:build:team/dev-prod/other-api:12:SUCCESS"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'.detail .event\'))')
+      assert.equal(await page.evaluate<boolean>(`Boolean(document.querySelector('[data-action="open-jenkins-build"]'))`), false)
+
+      // Open allowed dev job -> button present in both event card and ticket build step.
+      await click(page, '[data-action="choose-event"][data-id="jenkins:build:team/dev/deploy-api:10:SUCCESS"]')
+      await waitFor(page, 'document.querySelectorAll(\'[data-action="open-jenkins-build"]\').length === 2')
+      await click(page, '.detail .event [data-action="open-jenkins-build"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-jk-param="TAG"]\'))')
+
+      // Focus starts on Cancel, XSS description stays escaped.
+      const openCheck = await page.evaluate<{ activeCancel: boolean; xss: number; hasImg: boolean; pathText: string }>(`(() => ({
+        activeCancel: Boolean(document.activeElement && document.activeElement.getAttribute('data-jk-cancel') === 'true'),
+        xss: window.__xss,
+        hasImg: Boolean(document.querySelector('[data-jenkins-build-dialog] img')),
+        pathText: document.querySelector('[data-jk-decoded-path]').textContent
+      }))()`)
+      assert.equal(openCheck.activeCancel, true)
+      assert.equal(openCheck.xss, 0)
+      assert.equal(openCheck.hasImg, false)
+      assert.equal(openCheck.pathText, 'team/dev/deploy-api')
+
+      // Type in TAG and press Enter -> must NOT submit!
+      await page.evaluate(`(() => {
+        const inp = document.querySelector('[data-jk-param="TAG"]');
+        inp.focus();
+        inp.value = 'v2-typed';
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+        inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      })()`)
+      assert.equal(await page.evaluate<number>('window.__startCalls.length'), 0)
+
+      // Auto refresh while dialog is open keeps typed value.
+      await page.evaluate(`window.__emitPlugin('delivery.changed', { mode: 'live', revision: 2, unreadCount: 0, lastPollAt: ${Date.now()}, polling: false })`)
+      await page.evaluate(`new Promise((r) => setTimeout(r, 80))`)
+      assert.equal(await page.evaluate<string>(`document.querySelector('[data-jk-param="TAG"]').value`), 'v2-typed')
+
+      // Escape closes dialog and restores focus to Build now button.
+      await page.evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`)
+      await waitFor(page, '!document.querySelector(\'[data-jenkins-build-dialog]\')')
+      assert.equal(await page.evaluate<string>(`document.activeElement && document.activeElement.getAttribute('data-action')`), 'open-jenkins-build')
+
+      // Reopen, check 320 px, submit, and confirm result shown in dialog.
+      await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 800, deviceScaleFactor: 1, mobile: false })
+      await click(page, '.detail .event [data-action="open-jenkins-build"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-jk-param="TAG"]\'))')
+      assert.equal(await page.evaluate<boolean>('document.documentElement.scrollWidth <= window.innerWidth + 1'), true, 'overflow at 320 px')
+      await click(page, '[data-action="submit-jenkins-build"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-jk-result]\'))')
+      assert.equal(await page.evaluate<string>(`document.querySelector('[data-jk-result]').textContent`), 'Build #11 started.')
+      assert.equal(await page.evaluate<number>('window.__startCalls.length'), 1)
+
+      // Close and open production job -> warning shown, Start build disabled until job name typed.
+      await click(page, '[data-jk-cancel="true"]')
+      await waitFor(page, '!document.querySelector(\'[data-jenkins-build-dialog]\')')
+      await click(page, '[data-action="choose-event"][data-id="jenkins:build:team/prod/release-api:11:SUCCESS"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'.detail .event [data-action="open-jenkins-build"]\'))')
+      await click(page, '.detail .event [data-action="open-jenkins-build"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-jk-prod-warning]\'))')
+      assert.equal(await page.evaluate<boolean>(`document.querySelector('[data-action="submit-jenkins-build"]').disabled`), true)
+      await page.evaluate(`(() => {
+        const inp = document.querySelector('[data-jk-confirm-prod="true"]');
+        inp.value = 'release-api';
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`)
+      assert.equal(await page.evaluate<boolean>(`document.querySelector('[data-action="submit-jenkins-build"]').disabled`), false)
+      assert.equal(await page.evaluate<number>('window.__xss'), 0)
     } finally {
       await page.close()
     }

@@ -106,6 +106,12 @@ export interface PersistedModeState {
   unreadIds: string[]
   baselineDone: ProviderId[]
   baselineScopes?: string[]
+  selfStartedJenkinsBuilds?: Array<{
+    jobPath: string
+    buildNumber?: number
+    minBuildNumber?: number
+    startedAt: number
+  }>
   providerHealth: Record<ProviderId, ProviderHealth>
   events: ActivityEvent[]
   tickets: TicketRecord[]
@@ -328,6 +334,25 @@ export function normalizeLoadedState(raw: unknown): PersistedModeState {
   const baselineScopes = Array.isArray(obj.baselineScopes)
     ? capBaselineScopes(obj.baselineScopes.filter((x): x is string => typeof x === 'string' && x.length > 0))
     : undefined
+  const selfStartedJenkinsBuilds = Array.isArray(obj.selfStartedJenkinsBuilds)
+    ? obj.selfStartedJenkinsBuilds
+        .filter(
+          (e) =>
+            e &&
+            typeof e.jobPath === 'string' &&
+            e.jobPath.length > 0 &&
+            typeof e.startedAt === 'number' &&
+            Number.isFinite(e.startedAt) &&
+            Date.now() - e.startedAt <= 60 * 60_000
+        )
+        .slice(-50)
+        .map((e) => ({
+          jobPath: clip(e.jobPath, 240),
+          ...(typeof e.buildNumber === 'number' && Number.isInteger(e.buildNumber) ? { buildNumber: e.buildNumber } : {}),
+          ...(typeof e.minBuildNumber === 'number' && Number.isInteger(e.minBuildNumber) ? { minBuildNumber: e.minBuildNumber } : {}),
+          startedAt: e.startedAt
+        }))
+    : undefined
 
   const rawLinks: Record<string, TicketOrcaLink[]> = {}
   if (obj.links && typeof obj.links === 'object') {
@@ -400,6 +425,7 @@ export function normalizeLoadedState(raw: unknown): PersistedModeState {
     events,
     tickets,
     links,
+    ...(selfStartedJenkinsBuilds && selfStartedJenkinsBuilds.length > 0 ? { selfStartedJenkinsBuilds } : {}),
     ...(secretBindings !== undefined ? { secretBindings } : {}),
     ...(Object.keys(pendingLegacyBindings).length > 0 ? { pendingLegacyBindings } : {}),
     ...(secretKnown !== undefined ? { secretKnown } : {})
@@ -516,6 +542,25 @@ export function trimForPersistence(state: PersistedModeState, maxBytes = STORAGE
   let baselineScopes: string[] | undefined = Array.isArray(state.baselineScopes)
     ? capBaselineScopes(state.baselineScopes.filter((x): x is string => typeof x === 'string' && x.length > 0))
     : undefined
+  const selfStartedJenkinsBuilds = Array.isArray(state.selfStartedJenkinsBuilds)
+    ? state.selfStartedJenkinsBuilds
+        .filter(
+          (e) =>
+            e &&
+            typeof e.jobPath === 'string' &&
+            e.jobPath.length > 0 &&
+            typeof e.startedAt === 'number' &&
+            Number.isFinite(e.startedAt) &&
+            Date.now() - e.startedAt <= 60 * 60_000
+        )
+        .slice(-50)
+        .map((e) => ({
+          jobPath: clip(e.jobPath, 240),
+          ...(typeof e.buildNumber === 'number' && Number.isInteger(e.buildNumber) ? { buildNumber: e.buildNumber } : {}),
+          ...(typeof e.minBuildNumber === 'number' && Number.isInteger(e.minBuildNumber) ? { minBuildNumber: e.minBuildNumber } : {}),
+          startedAt: e.startedAt
+        }))
+    : undefined
   const providerHealth = providerRecord(
     (p): ProviderHealth => ({
       ...state.providerHealth[p],
@@ -546,6 +591,7 @@ export function trimForPersistence(state: PersistedModeState, maxBytes = STORAGE
     unreadIds: events.filter((e) => e.unread).map((e) => e.id).slice(0, MAX_EVENTS),
     baselineDone: Array.from(new Set(state.baselineDone)),
     ...(baselineScopes !== undefined ? { baselineScopes } : {}),
+    ...(selfStartedJenkinsBuilds && selfStartedJenkinsBuilds.length > 0 ? { selfStartedJenkinsBuilds } : {}),
     providerHealth,
     events,
     tickets,

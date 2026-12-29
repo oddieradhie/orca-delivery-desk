@@ -105,7 +105,7 @@
   const PROVIDER_SETTING_KEYS = {
     kerjan: ['kerjanEnabled', 'kerjanUrl', 'kerjanProject'],
     gitlab: ['gitlabEnabled', 'gitlabUrl', 'gitlabProjects', 'allowLocalHttp', 'allowPrivateHttp'],
-    jenkins: ['jenkinsEnabled', 'jenkinsUrl', 'jenkinsJobs', 'jenkinsUsername', 'allowLocalHttp', 'allowPrivateHttp'],
+    jenkins: ['jenkinsEnabled', 'jenkinsUrl', 'jenkinsJobs', 'jenkinsUsername', 'jenkinsBuildFolders', 'allowLocalHttp', 'allowPrivateHttp'],
     jira: ['jiraEnabled', 'jiraUrl', 'jiraEmail', 'jiraProjects'],
     linear: ['linearEnabled', 'linearTeams'],
     github: ['githubEnabled', 'githubRepos', 'githubIssuesEnabled', 'githubPullsEnabled', 'githubActionsEnabled']
@@ -253,6 +253,16 @@
     toastTimer: null,
     openerEl: null,
     drawerKind: null,
+    jenkinsBuild: {
+      loading: false,
+      starting: false,
+      eventId: '',
+      form: null,
+      values: {},
+      prodConfirm: '',
+      result: null,
+      reqId: 0
+    },
     draft: null,
     destinations: null,
     botChatsState: { loading: false, ok: false, chats: [], canCreateNew: false, reason: '', newChatReason: '' },
@@ -452,6 +462,47 @@
     }
     const slashIdx = seg.lastIndexOf('/');
     return slashIdx >= 0 ? seg.slice(slashIdx + 1) : seg;
+  }
+
+  function parseJenkinsFullName(id) {
+    const raw = String(id || '');
+    if (!raw.startsWith('jenkins:build:')) return '';
+    const rest = raw.slice('jenkins:build:'.length);
+    const lastColon = rest.lastIndexOf(':');
+    if (lastColon <= 0) return '';
+    const secondLastColon = rest.lastIndexOf(':', lastColon - 1);
+    if (secondLastColon <= 0) return '';
+    const numPart = rest.slice(secondLastColon + 1, lastColon);
+    if (!/^\d+$/.test(numPart)) return '';
+    return rest.slice(0, secondLastColon).trim();
+  }
+
+  function isJenkinsJobAllowedForBuildPanel(jobPath, rawAllowed) {
+    const job = String(jobPath || '').trim().split('/').map((s) => s.trim()).filter(Boolean);
+    const allowedRaw = String(rawAllowed || '').trim();
+    if (!job.length || !allowedRaw) return false;
+    const folders = allowedRaw.split(',').map((s) => s.trim()).filter(Boolean);
+    return folders.some((f) => {
+      const fSegs = f.split('/').map((s) => s.trim()).filter(Boolean);
+      if (!fSegs.length || fSegs.length > job.length) return false;
+      return fSegs.every((seg, i) => seg === job[i]);
+    });
+  }
+
+  function canShowJenkinsBuildButton(ev, snap) {
+    if (!ev || ev.provider !== 'jenkins' || ev.kind !== 'build' || !snap || !snap.settings) return false;
+    const allowed = String(snap.settings.jenkinsBuildFolders || '').trim();
+    if (!allowed) return false;
+    const jobPath = snap.mode === 'demo' ? String(ev.repo || '').trim() : parseJenkinsFullName(ev.id);
+    return isJenkinsJobAllowedForBuildPanel(jobPath, allowed);
+  }
+
+  function findJenkinsEventForBuild(ticket, snap) {
+    if (!ticket || !ticket.build || !snap || !Array.isArray(snap.events)) return null;
+    if ((ticket.build.provider || 'jenkins') !== 'jenkins') return null;
+    return snap.events.find((e) => e.provider === 'jenkins' && e.kind === 'build' && e.ticketKey === ticket.key && e.buildNumber === ticket.build.number)
+      || snap.events.find((e) => e.provider === 'jenkins' && e.kind === 'build' && e.repo === ticket.build.jobName && e.buildNumber === ticket.build.number)
+      || null;
   }
 
   function formatJenkinsBuildSubtitle(ev) {
@@ -1524,6 +1575,9 @@
     const footBranchHtml = isMrBranchPair
       ? '<span class="tiny branch-foot" data-mr-branches="true">' + renderBranchPairHtml(ev.sourceBranch, ev.branch, true) + (ev.sha ? ' · ' + esc(ev.sha.slice(0, 7)) : '') + '</span>'
       : '<span class="tiny cut">' + esc(ev.branch ? 'Branch: ' + ev.branch : (ev.repo || '')) + (ev.sha ? ' · ' + esc(ev.sha.slice(0, 7)) : '') + '</span>';
+    const buildBtnHtml = canShowJenkinsBuildButton(ev, state.snapshot)
+      ? '<button type="button" class="btn btn-sm jk-build-btn" data-action="open-jenkins-build" data-event-id="' + esc(ev.id) + '">Build now</button>'
+      : '';
     return (
       '<div class="event">' +
       '<div class="spread">' +
@@ -1534,13 +1588,15 @@
       '</div>' +
       '<p>' + esc(displayEventBody(ev)) + '</p>' +
       (ev.logSnippet ? '<pre>' + esc(ev.logSnippet) + '</pre>' : '') +
-      (ev.url
+      ((ev.url || buildBtnHtml)
         ? '<div class="event-foot">' +
           footBranchHtml +
+          '<div class="line" style="gap:6px;flex-wrap:wrap">' +
+          buildBtnHtml +
           (href
             ? '<button type="button" class="textbtn" data-action="open-external" data-url="' + esc(href) + '">' + icon('external', 13) + 'Open source</button>'
-            : (isDemoUrl ? '<span class="tiny">Synthetic source link (demo)</span>' : '')) +
-          '</div>'
+            : (ev.url && isDemoUrl ? '<span class="tiny">Synthetic source link (demo)</span>' : '')) +
+          '</div></div>'
         : '') +
       '</div>'
     );
@@ -2678,6 +2734,10 @@
     const mrIsGitHub = mrProvider === 'github';
     const buildProvider = ticket.build ? (ticket.build.provider || 'jenkins') : 'jenkins';
     const buildIsGitHub = buildProvider === 'github';
+    const buildEv = !buildIsGitHub ? findJenkinsEventForBuild(ticket, snap) : null;
+    const stepBuildBtn = buildEv && canShowJenkinsBuildButton(buildEv, snap)
+      ? '<button type="button" class="btn btn-sm jk-build-btn" data-action="open-jenkins-build" data-event-id="' + esc(buildEv.id) + '">Build now</button>'
+      : '';
     return (
       '<div class="spread"><b class="section">Ticket activity</b>' +
       '<button type="button" class="textbtn" data-action="open-history">History ' + icon('arrow', 13) + '</button></div>' +
@@ -2704,7 +2764,7 @@
               })()
             : (ticket.build.jobName + (ticket.build.branch && !ticket.build.jobName.includes(ticket.build.branch) ? ' · ' + ticket.build.branch : '')))
           : 'No build yet',
-        ticket.build ? tag(displayStatus(ticket.build.resultLabel), ticket.build.resultTone) : '',
+        (stepBuildBtn + (ticket.build ? tag(displayStatus(ticket.build.resultLabel), ticket.build.resultTone) : '')),
         ticket.build && ticket.build.url,
         undefined,
         ticket.build && !buildIsGitHub ? decodeJenkinsPath(ticket.build.jobName) : undefined
@@ -2793,7 +2853,7 @@
     if (state.loading && !state.snapshot) {
       base.innerHTML =
         '<div class="empty" style="padding-top:90px">' + icon('refresh', 26) +
-        '<p style="margin-top:12px">Loading Delivery Desk v0.3.6…</p></div>';
+        '<p style="margin-top:12px">Loading Delivery Desk v0.3.7…</p></div>';
       return;
     }
     if (state.loadError && !state.snapshot) {
@@ -3153,8 +3213,18 @@
   function closeLayer() {
     const layer = $('layer');
     if (!layer) return;
+    const prevBuildEventId = state.jenkinsBuild && state.jenkinsBuild.eventId ? state.jenkinsBuild.eventId : '';
+    const prevOpener = state.openerEl;
     layer.innerHTML = '';
     state.drawerKind = null;
+    state.jenkinsBuild.loading = false;
+    state.jenkinsBuild.starting = false;
+    state.jenkinsBuild.eventId = '';
+    state.jenkinsBuild.form = null;
+    state.jenkinsBuild.values = {};
+    state.jenkinsBuild.prodConfirm = '';
+    state.jenkinsBuild.result = null;
+    state.jenkinsBuild.reqId += 1;
     state.settingsError = '';
     state.secretFeedback = {};
     state.providerCheckFeedback = {};
@@ -3167,8 +3237,15 @@
     state.githubTest.loading = false;
     state.githubDiscovery.loading = false;
     $('base').inert = false;
-    if (state.openerEl && typeof state.openerEl.focus === 'function') {
-      state.openerEl.focus({ preventScroll: true });
+    if (prevOpener && prevOpener.isConnected && typeof prevOpener.focus === 'function') {
+      prevOpener.focus({ preventScroll: true });
+    } else if (prevBuildEventId) {
+      const liveBtn = Array.from(document.querySelectorAll('[data-action="open-jenkins-build"]')).find(
+        (b) => b.getAttribute('data-event-id') === prevBuildEventId
+      );
+      if (liveBtn && typeof liveBtn.focus === 'function') {
+        liveBtn.focus({ preventScroll: true });
+      }
     }
     state.openerEl = null;
   }
@@ -3221,7 +3298,7 @@
         '<li>Under <b>API Token</b>, click <b>Add new Token</b>, give it a label, and click <b>Generate</b>.</li>' +
         '<li>Copy the token right away (Jenkins shows it once), enter your Jenkins username above for Basic auth, paste the token, and click <b>Save token</b>.</li>' +
         '</ol>' +
-        '<div class="tiny">Access limit: use an account with <b>Overall/Read</b> and <b>Job/Read</b> only (no build or configure rights).</div>' +
+        '<div class="tiny">Access limit: use an account with <b>Overall/Read</b> and <b>Job/Read</b> to monitor builds. To use <b>Build now</b> in allowed folders, also grant <b>Job/Build</b> and enter your Jenkins username above.</div>' +
         '<div class="token-docs-link">' + docsBtn('Jenkins API token docs', 'https://www.jenkins.io/doc/book/system-administration/authenticating-scripted-clients/') + '</div>';
     } else if (pId === 'github') {
       steps =
@@ -3801,7 +3878,7 @@
         '<div class="group"><label class="check"><input type="checkbox" data-setting="allowPrivateHttp"' + (d.allowPrivateHttp ? ' checked' : '') + '> Allow HTTP for private networks (RFC1918 IPv4 only)</label></div>' +
         '<div class="hint-box warn" role="note"><b>Warning:</b> HTTP does not encrypt credentials or traffic. Use only on a trusted network or VPN, and prefer HTTPS. Allows only literal IPv4 addresses in 10.0.0.0/8, 172.16.0.0/12, or 192.168.0.0/16.</div>' +
         '<div class="group"><label class="check"><input type="checkbox" data-setting="allowTicketWrites"' + (d.allowTicketWrites ? ' checked' : '') + '> Allow ticket updates</label></div>' +
-        '<div class="hint-box" role="note">Off by default (read-only). When turned on, you can change status, post comments, and edit Kerjan, Jira Cloud, and Linear tickets from Delivery Desk. Requires a token with write access. GitHub, GitLab, and Jenkins remain read-only.</div>' +
+        '<div class="hint-box" role="note">Off by default (read-only). When turned on, you can change status, post comments, and edit Kerjan, Jira Cloud, and Linear tickets from Delivery Desk. Requires a token with write access. GitHub and GitLab stay read-only. Jenkins builds are controlled separately by Folders where builds can be started.</div>' +
         '<div class="group"><label class="check"><input type="checkbox" data-setting="checkForUpdates"' + (d.checkForUpdates ? ' checked' : '') + '> Check for new versions</label></div>' +
         '<div class="tiny field-hint">Checks the latest public GitHub release at most once every 24 hours without sending tokens or user data. Disabled in Demo mode.</div>'
       ) +
@@ -3843,11 +3920,15 @@
         '<label class="field"><span>' + reqLabel('Jenkins base URL', d.jenkinsEnabled) + '</span><input type="url" placeholder="https://jenkins.example.invalid" data-setting="jenkinsUrl"' + (d.jenkinsEnabled ? ' aria-required="true"' : '') + ' value="' + esc(d.jenkinsUrl) + '"></label>' +
         '<div class="formrow">' +
         '<label class="field"><span>' + reqLabel('Job / folder scope (comma-separated)', d.jenkinsEnabled) + '</span><input type="text" placeholder="team/api-service" data-setting="jenkinsJobs"' + (d.jenkinsEnabled ? ' aria-required="true"' : '') + ' value="' + esc(d.jenkinsJobs) + '"></label>' +
-        '<label class="field"><span>Username (optional)</span><input type="text" placeholder="ci-reader" data-setting="jenkinsUsername" value="' + esc(d.jenkinsUsername) + '"></label>' +
-        '</div>'
+        '<label class="field"><span>Username (required to start builds)</span><input type="text" placeholder="ci-user" data-setting="jenkinsUsername" value="' + esc(d.jenkinsUsername) + '"></label>' +
+        '</div>' +
+        '<label class="field"><span>Folders where builds can be started (optional)</span><input type="text" placeholder="team/dev" data-setting="jenkinsBuildFolders" value="' + esc(d.jenkinsBuildFolders || '') + '">' +
+        '<div class="tiny field-hint">Starting a build can deploy, so list only the folders you need. Leave blank to keep Jenkins read-only. Matches whole path segments, case-sensitively.</div>' +
+        '<div data-jk-username-hint="true">' + (String(d.jenkinsBuildFolders || '').trim() && !String(d.jenkinsUsername || '').trim() ? '<div class="hint-box warn" role="note">Starting Jenkins builds requires a Jenkins username above (Basic auth with your API token and Job/Build permission).</div>' : '') + '</div>' +
+        '</label>'
       ) +
       '</div>' +
-      '<p class="note break">Read-only by default; optional updates for Kerjan, Jira, and Linear require turning on Allow ticket updates. No credentials are stored in regular configuration files or sent to logs. Sending to Orca is always manual after you review the message.</p>' +
+      '<p class="note break">Read-only by default; optional updates for Kerjan, Jira, and Linear require turning on Allow ticket updates, and manual Jenkins builds require listing allowed folders. No credentials are stored in regular configuration files or sent to logs. Sending to Orca is always manual after you review the message.</p>' +
       '<div class="settings-links" data-settings-links="true">' +
       docsBtn('Report an issue', 'https://github.com/oddieradhie/orca-delivery-desk/issues') +
       docsBtn('Contribute on GitHub', 'https://github.com/oddieradhie/orca-delivery-desk') +
@@ -4049,6 +4130,161 @@
       };
     }
     if (state.drawerKind === 'compose') renderComposeDrawer();
+  }
+
+  function isJenkinsBuildStartReady() {
+    const jb = state.jenkinsBuild;
+    if (!jb || jb.loading || jb.starting || !jb.form || !jb.form.canBuild || !jb.form.formId) return false;
+    if (jb.result && jb.result.ok) return false;
+    if (jb.form.isProduction) {
+      return String(jb.prodConfirm || '').trim() === String(jb.form.jobDisplayName || '').trim();
+    }
+    return true;
+  }
+
+  function updateJenkinsBuildFooterState() {
+    if (state.drawerKind !== 'jenkinsBuild') return;
+    const btn = document.querySelector('[data-action="submit-jenkins-build"]');
+    if (btn) btn.disabled = !isJenkinsBuildStartReady();
+  }
+
+  function renderJenkinsBuildDialog() {
+    const jb = state.jenkinsBuild;
+    const form = jb.form;
+    const openUrl = form && form.openInJenkinsUrl ? safeHref(form.openInJenkinsUrl) : '';
+    const openInJenkinsBtn = openUrl
+      ? '<button type="button" class="btn" data-action="open-external" data-url="' + esc(openUrl) + '">' + icon('external', 14) + 'Open in Jenkins</button>'
+      : '';
+    let body = '<div class="jk-build-dialog" data-jenkins-build-dialog="true">';
+    if (jb.loading) {
+      body += '<p class="note">Loading Jenkins job parameters…</p>';
+    } else if (!form) {
+      body += '<div class="hint-box warn" role="alert">' + esc((jb.result && jb.result.message) || 'Could not load Jenkins build form.') + '</div>';
+    } else {
+      body += '<div class="jk-build-meta">' +
+        '<div class="label">Job</div>' +
+        '<div class="jk-build-path" data-jk-decoded-path="true">' + esc(form.decodedJobPath || form.jobPath || '') + '</div>' +
+        (form.branch ? '<div class="tiny">Branch: ' + esc(form.branch) + '</div>' : '') +
+        (form.mode === 'demo' ? '<div><span class="demo">Demo simulation</span></div>' : '') +
+        '</div>';
+      if (form.isRunning) {
+        body += '<div class="hint-box warn" role="status">A build is currently running or queued on Jenkins.</div>';
+      }
+      if (!form.canBuild) {
+        body += '<div class="hint-box warn" role="alert" data-jk-refusal="true">' + esc(form.message || 'This job cannot be built from Delivery Desk.') + '</div>';
+        if (openInJenkinsBtn) body += '<div class="group">' + openInJenkinsBtn + '</div>';
+      } else {
+        if (form.isProduction) {
+          body += '<div class="hint-box warn" role="alert" data-jk-prod-warning="true">' +
+            '<b>Production warning:</b> this job path looks like production. Type <code>' + esc(form.jobDisplayName || '') + '</code> below to enable Start build.' +
+            '</div>' +
+            '<label class="field"><span>Confirm job name</span>' +
+            '<input type="text" data-jk-confirm-prod="true" autocomplete="off" placeholder="' + esc(form.jobDisplayName || '') + '" value="' + esc(jb.prodConfirm || '') + '">' +
+            '</label>';
+        }
+        const params = Array.isArray(form.parameters) ? form.parameters : [];
+        if (params.length === 0) {
+          body += '<p class="note">This job has no parameters.</p>';
+        } else {
+          for (const p of params) {
+            const val = Object.prototype.hasOwnProperty.call(jb.values, p.name) ? jb.values[p.name] : p.defaultValue;
+            const descHtml = p.description ? '<div class="tiny jk-param-desc">' + esc(p.description) + '</div>' : '';
+            if (p.type === 'BooleanParameterDefinition') {
+              body += '<div class="group"><label class="check"><input type="checkbox" data-jk-param="' + esc(p.name) + '"' + (val ? ' checked' : '') + '> <b>' + esc(p.name) + '</b></label>' + descHtml + '</div>';
+            } else if (p.type === 'ChoiceParameterDefinition') {
+              const opts = (p.choices || []).map((c) => '<option value="' + esc(c) + '"' + (String(val) === String(c) ? ' selected' : '') + '>' + esc(c) + '</option>').join('');
+              body += '<label class="field"><span>' + esc(p.name) + '</span><select data-jk-param="' + esc(p.name) + '">' + opts + '</select>' + descHtml + '</label>';
+            } else if (p.type === 'TextParameterDefinition') {
+              body += '<label class="field"><span>' + esc(p.name) + '</span><textarea rows="3" maxlength="2000" data-jk-param="' + esc(p.name) + '">' + esc(String(val == null ? '' : val)) + '</textarea>' + descHtml + '</label>';
+            } else {
+              body += '<label class="field"><span>' + esc(p.name) + '</span><input type="text" maxlength="2000" data-jk-param="' + esc(p.name) + '" value="' + esc(String(val == null ? '' : val)) + '">' + descHtml + '</label>';
+            }
+          }
+        }
+      }
+      if (jb.result) {
+        const resOpenUrl = jb.result.openInJenkinsUrl ? safeHref(jb.result.openInJenkinsUrl) : '';
+        body += '<div class="hint-box ' + (jb.result.ok ? 'ok' : 'warn') + '" role="' + (jb.result.ok ? 'status' : 'alert') + '" data-jk-result="true">' +
+          esc(jb.result.message || '') +
+          (resOpenUrl && !jb.result.ok ? '<div style="margin-top:6px"><button type="button" class="textbtn" data-action="open-external" data-url="' + esc(resOpenUrl) + '">' + icon('external', 13) + 'Open in Jenkins</button></div>' : '') +
+          '</div>';
+      }
+    }
+    body += '</div>';
+
+    const footer =
+      '<button type="button" class="btn" data-action="close-layer" data-jk-cancel="true">Cancel</button>' +
+      (form && form.canBuild
+        ? '<button type="button" class="btn primary" data-action="submit-jenkins-build"' + (isJenkinsBuildStartReady() ? '' : ' disabled') + '>' + (jb.starting ? 'Starting…' : 'Start build') + '</button>'
+        : '');
+
+    const hadDialog = state.drawerKind === 'jenkinsBuild';
+    openDrawer('jenkinsBuild', 'Build now', body, footer, '');
+    if (!hadDialog) {
+      const cancelBtn = $('layer') && $('layer').querySelector('[data-jk-cancel="true"]');
+      if (cancelBtn) cancelBtn.focus({ preventScroll: true });
+    }
+  }
+
+  async function openJenkinsBuildDialog(eventId) {
+    if (!eventId) return;
+    const reqId = ++state.jenkinsBuild.reqId;
+    state.jenkinsBuild.loading = true;
+    state.jenkinsBuild.starting = false;
+    state.jenkinsBuild.eventId = eventId;
+    state.jenkinsBuild.form = null;
+    state.jenkinsBuild.values = {};
+    state.jenkinsBuild.prodConfirm = '';
+    state.jenkinsBuild.result = null;
+    renderJenkinsBuildDialog();
+    try {
+      const res = await req('delivery.getJenkinsBuildForm', { eventId });
+      if (state.jenkinsBuild.reqId !== reqId || state.drawerKind !== 'jenkinsBuild') return;
+      state.jenkinsBuild.loading = false;
+      state.jenkinsBuild.form = res;
+      const initial = {};
+      if (res && res.canBuild && Array.isArray(res.parameters)) {
+        for (const p of res.parameters) {
+          initial[p.name] = p.defaultValue;
+        }
+      }
+      state.jenkinsBuild.values = initial;
+      if (!res || !res.ok) {
+        state.jenkinsBuild.result = { ok: false, message: (res && res.message) || 'Could not load Jenkins build form.' };
+      }
+    } catch (err) {
+      if (state.jenkinsBuild.reqId !== reqId || state.drawerKind !== 'jenkinsBuild') return;
+      state.jenkinsBuild.loading = false;
+      state.jenkinsBuild.result = { ok: false, message: safeErrText(err) };
+    }
+    renderJenkinsBuildDialog();
+    const cancelBtn = $('layer') && $('layer').querySelector('[data-jk-cancel="true"]');
+    if (cancelBtn && (!document.activeElement || !document.activeElement.closest || !document.activeElement.closest('[data-jenkins-build-dialog="true"]'))) {
+      cancelBtn.focus({ preventScroll: true });
+    }
+  }
+
+  async function submitJenkinsBuild() {
+    const jb = state.jenkinsBuild;
+    if (!isJenkinsBuildStartReady()) return;
+    const form = jb.form;
+    jb.starting = true;
+    jb.result = null;
+    renderJenkinsBuildDialog();
+    try {
+      const res = await req('delivery.startJenkinsBuild', {
+        formId: form.formId,
+        values: { ...jb.values }
+      });
+      if (state.drawerKind !== 'jenkinsBuild') return;
+      jb.starting = false;
+      jb.result = res;
+    } catch (err) {
+      if (state.drawerKind !== 'jenkinsBuild') return;
+      jb.starting = false;
+      jb.result = { ok: false, message: safeErrText(err) };
+    }
+    renderJenkinsBuildDialog();
   }
 
   function renderComposeDrawer() {
@@ -4334,6 +4570,15 @@
     if (!action) return;
 
     if (action === 'close-layer') { closeLayer(); return; }
+    if (action === 'open-jenkins-build') {
+      if (typeof el.focus === 'function') el.focus({ preventScroll: true });
+      await openJenkinsBuildDialog(el.getAttribute('data-event-id'));
+      return;
+    }
+    if (action === 'submit-jenkins-build') {
+      await submitJenkinsBuild();
+      return;
+    }
     if (action === 'retry-load') { await loadInitial(); return; }
     if (action === 'go-back' || action === 'close-detail') { closeDetailPane(); return; }
     if (action === 'scroll-new-comments') { scrollToNewComments(el.getAttribute('data-key')); return; }
@@ -5487,9 +5732,27 @@
         }
         return;
       }
+      if (el.getAttribute && el.getAttribute('data-jk-confirm-prod')) {
+        state.jenkinsBuild.prodConfirm = el.value;
+        updateJenkinsBuildFooterState();
+        return;
+      }
+      const jkParam = el.getAttribute && el.getAttribute('data-jk-param');
+      if (jkParam && el.type !== 'checkbox') {
+        state.jenkinsBuild.values[jkParam] = el.value;
+        return;
+      }
       const settingKey = el.getAttribute && el.getAttribute('data-setting');
       if (settingKey && state.settingsDraft && el.type !== 'checkbox') {
         state.settingsDraft[settingKey] = el.value;
+        if (settingKey === 'jenkinsBuildFolders' || settingKey === 'jenkinsUsername') {
+          const hintSlot = document.querySelector('[data-jk-username-hint="true"]');
+          if (hintSlot) {
+            hintSlot.innerHTML = String(state.settingsDraft.jenkinsBuildFolders || '').trim() && !String(state.settingsDraft.jenkinsUsername || '').trim()
+              ? '<div class="hint-box warn" role="note">Starting Jenkins builds requires a Jenkins username above (Basic auth with your API token and Job/Build permission).</div>'
+              : '';
+          }
+        }
         if (settingKey === 'gitlabUrl') {
           resetGitLabChecks(true);
           updateGitLabDiscoverySlot();
@@ -5534,6 +5797,11 @@
 
     app.addEventListener('change', (e) => {
       const el = e.target;
+      const jkParam = el.getAttribute && el.getAttribute('data-jk-param');
+      if (jkParam) {
+        state.jenkinsBuild.values[jkParam] = el.type === 'checkbox' ? el.checked : el.value;
+        return;
+      }
       const wf = el.getAttribute && el.getAttribute('data-write-field');
       const wk = el.getAttribute && el.getAttribute('data-key');
       if (wf && wk) {
@@ -5684,6 +5952,10 @@
           else if (e.key === 'ArrowUp' && $('searchInput')) $('searchInput').focus();
           return;
         }
+      }
+      if (e.key === 'Enter' && e.target && e.target.tagName === 'INPUT' && e.target.type !== 'checkbox' && e.target.closest && e.target.closest('[data-jenkins-build-dialog="true"]')) {
+        e.preventDefault();
+        return;
       }
       if (e.key === 'Escape') {
         if ($('layer') && $('layer').firstChild) {

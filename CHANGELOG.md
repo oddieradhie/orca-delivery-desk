@@ -3,6 +3,16 @@
 All notable changes to **Delivery Desk** are recorded in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.3.7] - 2026-12-29
+
+### Added
+- **Start a Jenkins build from the panel ("Build now")**: added optional **Folders where builds can be started** (`jenkinsBuildFolders`, empty = off by default) using whole-segment, case-sensitive path matching. Added `delivery.getJenkinsBuildForm` (reads job path strictly from the stored event, verifies allowed folders and username/token binding, refuses folders/multibranch projects/disabled jobs/unsupported parameter types without exposing password defaults, and returns a 10-minute single-use `formId`) and `delivery.startJenkinsBuild` (re-verifies settings/binding/expiry, validates exact parameter names and values, consumes `formId` before sending a single non-retried POST to `{base}/job/.../build` or `buildWithParameters`, handles `timeout`/3xx/5xx as `"Jenkins did not confirm the build. Check Jenkins before you try again."`, parses numeric queue IDs from `Location` regardless of origin, polls `{base}/queue/item/{id}/api/json`, suppresses `"started/running"` notifications for the user's own triggered build while notifying its final result, and simulates locally in Demo mode).
+- **Build now dialog**: added **Build now** on allowed Jenkins build event cards and ticket build steps, showing the full decoded job path, branch, running warning, escaped plain-text parameter descriptions (`Boolean`, `Choice`, `String`, `Text`), **Cancel** focused first, **Escape** closing and restoring focus, **Enter** disabled in text fields, production path warning requiring typing the job name, auto-refresh survival, and 320 px responsiveness.
+
+### Changed
+- Updated Jenkins permissions/safety wording in `orca-plugin.json`, `package.json`, `src/panel/app.js`, and `README.md` to reflect optional manual builds in allowed folders (`Job/Build` permission).
+- Bumped version to **0.3.7** across `orca-plugin.json`, `package.json`, `src/protocol.ts`, `src/core/ticketDetail.ts`, `src/core/ticketWrites.ts`, `src/core/workViews.ts`, `src/panel/index.html`, `src/panel/app.js`, `README.md`, and tests. No new manifest capabilities; grants are unchanged from v0.3.6.
+
 ## [0.3.6] - 2026-12-29
 
 ### Fixed
