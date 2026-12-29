@@ -36,6 +36,7 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
       mr: {
         iid: 42,
         repo: 'reporting-service',
+        sourceBranch: 'feature/DEMO-101-csv-export',
         targetBranch: 'main',
         reviewLabel: 'Merged',
         reviewTone: 'violet',
@@ -73,6 +74,7 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
       mr: {
         iid: 57,
         repo: 'web-app',
+        sourceBranch: 'feature/DEMO-102-date-range-filter-and-validation',
         targetBranch: 'development',
         reviewLabel: 'Changes requested',
         reviewTone: 'amber',
@@ -111,6 +113,7 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
       mr: {
         iid: 31,
         repo: 'contact-service',
+        sourceBranch: 'fix/DEMO-103-contact-import-format',
         targetBranch: 'development',
         reviewLabel: 'Merged',
         reviewTone: 'violet',
@@ -220,6 +223,7 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
       url: 'https://gitlab.example.invalid/demo-team/web-app/-/merge_requests/57',
       repo: 'web-app',
       branch: 'development',
+      sourceBranch: 'feature/DEMO-102-date-range-filter-and-validation',
       sha: 'f0e1d2c3b4a5',
       mrIid: 57,
       stateLabel: 'Changes requested',
@@ -245,6 +249,7 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
       url: 'https://gitlab.example.invalid/demo-team/contact-service/-/merge_requests/31',
       repo: 'contact-service',
       branch: 'development',
+      sourceBranch: 'fix/DEMO-103-contact-import-format',
       sha: '112233445566',
       mrIid: 31,
       stateLabel: 'Merged',
@@ -382,6 +387,7 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
       url: 'https://github.example.invalid/example/synthetic-service/pull/24',
       repo: 'example/synthetic-service',
       branch: 'main',
+      sourceBranch: 'feature/streaming-csv-upload',
       sha: 'd4e5f6a7b8c9',
       mrIid: 24,
       stateLabel: 'Open',
@@ -402,6 +408,7 @@ export function createDemoDataset(now = Date.now()): DemoDataset {
       url: 'https://github.example.invalid/example/synthetic-service/actions/runs/55',
       repo: 'example/synthetic-service',
       branch: 'main',
+      sourceBranch: 'feature/streaming-csv-upload',
       sha: 'd4e5f6a7b8c9',
       buildNumber: 55,
       stateLabel: 'Failed',
@@ -472,6 +479,7 @@ export function createDemoFollowUpEvent(seq: number, now = Date.now()): Activity
       url: 'https://gitlab.example.invalid/demo-team/web-app/-/merge_requests/57',
       repo: 'web-app',
       branch: 'development',
+      sourceBranch: 'feature/DEMO-102-date-range-filter-and-validation',
       sha: 'f0e1d2c3b4a5',
       mrIid: 57,
       stateLabel: 'Approved',
@@ -546,9 +554,10 @@ export function createDemoBotChats(botName: string, now = Date.now()): {
 
 // Synthetic demo data saved by 0.2.0 (dataset version 1) used Indonesian names and labels.
 // Version 2 is English. Version 3 additively includes the synthetic GitHub PR #24 and Actions #55
-// events for existing non-empty demo stores without changing existing events, follows, links,
+// events for existing non-empty demo stores. Version 4 additively fills sourceBranch on matching
+// synthetic MR/PR events and ticket.mr entries without altering existing fields, follows, links,
 // read state, or timestamps.
-export const DEMO_DATASET_VERSION = 3
+export const DEMO_DATASET_VERSION = 4
 
 const DEMO_V3_EVENT_IDS = [
   'demo:github:example/synthetic-service#24:pr:open',
@@ -597,12 +606,41 @@ export function upgradeDemoState(state: PersistedModeState, now = Date.now()): P
 
   const existingIds = new Set(current.events.map((e) => e.id))
   const seed = createDemoDataset(now)
-  const additions = seed.events.filter((e) => DEMO_V3_EVENT_IDS.includes(e.id) && !existingIds.has(e.id))
+  const additions = version < 3
+    ? seed.events.filter((e) => DEMO_V3_EVENT_IDS.includes(e.id) && !existingIds.has(e.id))
+    : []
+  const seedEventSource = new Map<string, string>()
+  for (const se of seed.events) {
+    if (se.sourceBranch) seedEventSource.set(se.id, se.sourceBranch)
+  }
+  const seedTicketMrSource = new Map<string, string>()
+  for (const st of seed.tickets) {
+    if (st.mr?.sourceBranch) seedTicketMrSource.set(st.key, st.mr.sourceBranch)
+  }
+  const approvedSeed = createDemoFollowUpEvent(1, now)
+  if (approvedSeed?.sourceBranch) seedEventSource.set(approvedSeed.id, approvedSeed.sourceBranch)
+
+  const patchedEvents = current.events.map((e) => {
+    if (e.sourceBranch) return e
+    const src = seedEventSource.get(e.id)
+    return src ? { ...e, sourceBranch: src } : e
+  })
+  const patchedTickets = current.tickets.map((t) => {
+    if (!t.mr || t.mr.sourceBranch) return t
+    const src = seedTicketMrSource.get(t.key)
+    return src ? { ...t, mr: { ...t.mr, sourceBranch: src } } : t
+  })
+
   if (additions.length === 0) {
-    return { ...current, datasetVersion: DEMO_DATASET_VERSION }
+    return {
+      ...current,
+      datasetVersion: DEMO_DATASET_VERSION,
+      events: patchedEvents,
+      tickets: patchedTickets
+    }
   }
 
-  const events = [...current.events, ...additions].sort((a, b) => b.timestamp - a.timestamp)
+  const events = [...patchedEvents, ...additions].sort((a, b) => b.timestamp - a.timestamp)
   const seenGithub = new Set(current.seenIds.github)
   for (const ev of additions) seenGithub.add(ev.id)
   const githubCount = events.filter((e) => e.provider === 'github').length
@@ -611,6 +649,7 @@ export function upgradeDemoState(state: PersistedModeState, now = Date.now()): P
     ...current,
     datasetVersion: DEMO_DATASET_VERSION,
     events,
+    tickets: patchedTickets,
     seenIds: {
       ...current.seenIds,
       github: Array.from(seenGithub)

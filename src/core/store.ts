@@ -424,6 +424,7 @@ function capEvent(event: ActivityEvent, bodyMax: number, logMax: number, small =
     repo: event.repo ? clip(event.repo, 200) : undefined,
     sha: event.sha ? clip(event.sha, 80) : undefined,
     branch: event.branch ? clip(event.branch, 160) : undefined,
+    sourceBranch: event.sourceBranch ? clip(event.sourceBranch, 160) : undefined,
     stateLabel: event.stateLabel ? clip(event.stateLabel, 80) : undefined,
     correlation: {
       ...event.correlation,
@@ -452,6 +453,7 @@ function capTicket(ticket: TicketRecord, small = false): TicketRecord {
       ? {
           ...ticket.mr,
           repo: clip(ticket.mr.repo, 200),
+          ...(ticket.mr.sourceBranch ? { sourceBranch: clip(ticket.mr.sourceBranch, 160) } : {}),
           targetBranch: clip(ticket.mr.targetBranch, 160),
           reviewLabel: clip(ticket.mr.reviewLabel, 80),
           sha: ticket.mr.sha ? clip(ticket.mr.sha, 80) : undefined,

@@ -1002,8 +1002,69 @@ html.light #app .corr-banner.danger {
 }
 .step .name { font-weight: 550; font-size: 12.5px; margin-bottom: 2px; }
 .step .s { font-size: 11.5px; }
+.step .s.branch-wrap {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
 .step .mark { outline: 4px solid var(--bg); }
 .step-right { display: flex; align-items: center; gap: 6px; margin-left: auto; flex: none; }
+
+.branch-pair {
+  display: inline-flex;
+  align-items: baseline;
+  max-width: 100%;
+  min-width: 0;
+  vertical-align: bottom;
+}
+.branch-src {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.branch-arrow {
+  flex: none;
+  white-space: pre;
+}
+.branch-tgt {
+  flex: none;
+  white-space: nowrap;
+  max-width: 48%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.branch-pair.wrap {
+  display: inline;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.branch-pair.wrap .branch-src,
+.branch-pair.wrap .branch-tgt {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  max-width: none;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.sub-mr {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.event-foot .branch-foot {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
 
 .action {
   border-top: 1px solid var(--line);

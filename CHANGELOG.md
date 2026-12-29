@@ -3,6 +3,12 @@
 All notable changes to **Delivery Desk** are recorded in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.3.6] - 2026-12-29
+
+### Changed
+- **Show source and target branches on merge requests**: added optional `sourceBranch` on `ActivityEvent` and `TicketRecord.mr` (populated from GitLab MR and GitHub PR events and their notes/reviews, redacted and clipped to 160 characters in storage without changing event IDs, subtitles, or ticket matching). Activity rows, event cards, and ticket activity steps now display `source → target` (shortening the source branch in list rows while keeping the target visible, wrapping full names in the open detail pane, exposing screen-reader `"from X to Y"` text, escaping all names, and matching both branches in Activity search). Old saved events without `sourceBranch` keep their previous text. Bumped synthetic demo dataset to version 4 to add `sourceBranch` additively to demo MRs/PRs without altering existing timestamps, unread flags, follows, or links.
+- Bumped version to **0.3.6** across `orca-plugin.json`, `package.json`, `src/protocol.ts`, `src/core/ticketDetail.ts`, `src/core/ticketWrites.ts`, `src/core/workViews.ts`, `src/panel/index.html`, `src/panel/app.js`, `README.md`, and tests. No new manifest capabilities; grants are unchanged from v0.3.5.
+
 ## [0.3.5] - 2026-12-28
 
 ### Added

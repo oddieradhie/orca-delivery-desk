@@ -132,8 +132,8 @@ function makeSnapshot(overrides: Partial<AppSnapshot> = {}): AppSnapshot {
     updatedAt: now
   }
   return {
-    version: '0.3.5',
-    versionLabel: 'v0.3.5',
+    version: '0.3.6',
+    versionLabel: 'v0.3.6',
     brand: 'Delivery Desk',
     mode: 'live',
     revision: 1,
@@ -4027,8 +4027,8 @@ window.orca.shell.openExternal = async function (url) {
       mode: 'live',
       settings: { ...makeSnapshot().settings, demoMode: false, checkForUpdates: true },
       updateAvailable: {
-        version: '0.3.6',
-        tag: 'v0.3.6',
+        version: '0.3.7',
+        tag: 'v0.3.7',
         url: 'https://evil.example.invalid/should-not-be-used'
       }
     })
@@ -4098,7 +4098,7 @@ window.orca.shell.openExternal = async function (url) {
         };
       })()`)
       assert.equal(headerState.hasDot, true)
-      assert.equal(headerState.aria, 'Settings (update available: v0.3.6)')
+      assert.equal(headerState.aria, 'Settings (update available: v0.3.7)')
       assert.equal(headerState.overflow, false)
 
       await evalInFrame('document.querySelector(\'[data-action="open-settings"]\').click()')
@@ -4128,9 +4128,9 @@ window.orca.shell.openExternal = async function (url) {
             hasCheckbox: Boolean(document.querySelector('input[data-setting="checkForUpdates"]'))
           };
         })()`)
-        assert.equal(check.mark, 'Update available: v0.3.6')
+        assert.equal(check.mark, 'Update available: v0.3.7')
         assert.ok(check.notice.includes('Orca installs updates from its catalog. To update now: Orca Settings > Plugins > Delivery Desk > Check for update. A new version can take a while to appear there.'))
-        assert.equal(check.linkUrl, 'https://github.com/oddieradhie/orca-delivery-desk/releases/tag/v0.3.6')
+        assert.equal(check.linkUrl, 'https://github.com/oddieradhie/orca-delivery-desk/releases/tag/v0.3.7')
         assert.equal(check.overflow, false, `horizontal overflow at ${width}px`)
         assert.equal(check.drawerOverflow, false, `drawer overflow at ${width}px`)
         assert.equal(check.hasCheckbox, true)
@@ -4140,7 +4140,7 @@ window.orca.shell.openExternal = async function (url) {
       await evalInFrame('document.querySelector(\'[data-update-notice="true"] [data-action="open-external"]\').click()')
       await waitFrame('window.__openedUrls.length === 1')
       const opened = await evalInFrame<string[]>('window.__openedUrls')
-      assert.deepEqual(opened, ['https://github.com/oddieradhie/orca-delivery-desk/releases/tag/v0.3.6'])
+      assert.deepEqual(opened, ['https://github.com/oddieradhie/orca-delivery-desk/releases/tag/v0.3.7'])
     } finally {
       cdp.close()
       await fetch(`http://127.0.0.1:${debugPort}/json/close/${info.id}`).catch(() => undefined)
@@ -6965,6 +6965,188 @@ window.orca.shell.openExternal = async function (url) {
         window.__emitPlugin('delivery.state', JSON.parse(JSON.stringify(window.__snapshot)));
       })()`)
       await waitFor(page, 'Boolean(document.querySelector(\'.detail [data-action="toggle-follow"][data-key="SYN-1"]\'))')
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('v0.3.6 MR branches: row, event card, and step show source → target, wrap long names, keep Build as Branch:, escape HTML, support fallback & search, no overflow at 320 px and wide', async () => {
+    const now = Date.now() - 30_000
+    const longBranch = 'feature/DEMO-102-a-very-long-description-of-the-change'
+    const xssBranch = 'feat/<img src=x onerror="window.__xss=1">'
+    const snap = makeSnapshot({
+      mode: 'live',
+      tickets: [
+        {
+          key: 'DEMO-102',
+          title: 'Date range filter',
+          state: 'In review',
+          provider: 'kerjan',
+          statusBucket: 'review',
+          tone: 'amber',
+          repo: 'web-app',
+          follow: false,
+          mr: {
+            provider: 'gitlab',
+            iid: 57,
+            repo: 'web-app',
+            sourceBranch: longBranch,
+            targetBranch: 'development',
+            reviewLabel: 'Changes requested',
+            reviewTone: 'amber',
+            sha: 'f0e1d2c3b4a5',
+            url: 'https://gitlab.example.invalid/demo-team/web-app/-/merge_requests/57'
+          },
+          correlation: { status: 'cocok', reason: 'r' },
+          updatedAt: now
+        }
+      ],
+      events: [
+        {
+          id: 'gl:57',
+          provider: 'gitlab',
+          ticketKey: 'DEMO-102',
+          kind: 'mr',
+          title: 'MR !57 open',
+          author: 'Alex',
+          subtitle: 'web-app → development',
+          body: 'Long branch MR',
+          url: 'https://gitlab.example.invalid/demo-team/web-app/-/merge_requests/57',
+          repo: 'web-app',
+          sourceBranch: longBranch,
+          branch: 'development',
+          sha: 'f0e1d2c3b4a5',
+          mrIid: 57,
+          stateLabel: 'Changes requested',
+          stateTone: 'amber',
+          timestamp: now,
+          unread: true,
+          correlation: { status: 'cocok', reason: 'r' }
+        },
+        {
+          id: 'gl:old',
+          provider: 'gitlab',
+          ticketKey: null,
+          kind: 'mr',
+          title: 'MR !10 legacy',
+          author: 'Sam',
+          subtitle: 'api-service → main',
+          body: 'No sourceBranch stored',
+          url: 'https://gitlab.example.invalid/demo-team/api-service/-/merge_requests/10',
+          repo: 'api-service',
+          branch: 'main',
+          mrIid: 10,
+          timestamp: now - 5000,
+          unread: false,
+          correlation: { status: 'belum_terhubung', reason: 'r' }
+        },
+        {
+          id: 'gl:xss',
+          provider: 'gitlab',
+          ticketKey: null,
+          kind: 'mr',
+          title: 'MR !11 xss',
+          author: 'Sam',
+          subtitle: 'sec-service → main',
+          body: 'Branch has HTML',
+          url: 'https://gitlab.example.invalid/demo-team/sec-service/-/merge_requests/11',
+          repo: 'sec-service',
+          sourceBranch: xssBranch,
+          branch: 'main',
+          mrIid: 11,
+          timestamp: now - 10_000,
+          unread: false,
+          correlation: { status: 'belum_terhubung', reason: 'r' }
+        },
+        {
+          id: 'jk:99',
+          provider: 'jenkins',
+          ticketKey: null,
+          kind: 'build',
+          title: 'Build #99 passed',
+          author: 'web-app',
+          subtitle: 'web-app · ok',
+          body: 'Build ok',
+          url: 'https://jenkins.example.invalid/job/web-app/99/',
+          repo: 'web-app',
+          branch: 'main',
+          buildNumber: 99,
+          timestamp: now - 15_000,
+          unread: false,
+          correlation: { status: 'belum_terhubung', reason: 'r' }
+        }
+      ]
+    })
+    const page = await openPage(snap, `window.__xss = 0;`)
+    try {
+      for (const width of [320, 1280]) {
+        await page.cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false })
+        await click(page, '#tab-activity')
+        await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-event"][data-id="gl:57"]\'))')
+        const listCheck = await page.evaluate<{
+          rowText: string
+          titleAttr: string
+          srText: string
+          oldText: string
+          xss: number
+          hasImg: boolean
+          noOverflow: boolean
+        }>(`(() => {
+          const r57 = document.querySelector('[data-action="choose-event"][data-id="gl:57"]');
+          const pair = r57.querySelector('.branch-pair');
+          const sr = pair.querySelector('.sr-only');
+          const old = document.querySelector('[data-action="choose-event"][data-id="gl:old"] .sub');
+          return {
+            rowText: r57.textContent,
+            titleAttr: pair.getAttribute('title') || '',
+            srText: sr ? sr.textContent : '',
+            oldText: old ? old.textContent : '',
+            xss: window.__xss,
+            hasImg: Boolean(document.querySelector('[data-id="gl:xss"] img')),
+            noOverflow: document.documentElement.scrollWidth <= window.innerWidth + 1
+          };
+        })()`)
+        assert.equal(listCheck.xss, 0)
+        assert.equal(listCheck.hasImg, false)
+        assert.ok(listCheck.rowText.includes('web-app'))
+        assert.ok(listCheck.rowText.includes('development'))
+        assert.equal(listCheck.titleAttr, `${longBranch} → development`)
+        assert.equal(listCheck.srText, `from ${longBranch} to development`)
+        assert.equal(listCheck.oldText, 'api-service → main')
+        assert.equal(listCheck.oldText.includes('undefined'), false)
+        assert.equal(listCheck.noOverflow, true, `overflow at ${width} px`)
+      }
+
+      // Open MR event card and ticket activity step -> full source and target wrapped, Build keeps "Branch: main".
+      await click(page, '[data-action="choose-event"][data-id="gl:57"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'.detail .event\'))')
+      const detailCheck = await page.evaluate<{
+        eventFoot: string
+        stepText: string
+        hasNoBranchLabel: boolean
+      }>(`(() => ({
+        eventFoot: document.querySelector('.detail .event .event-foot').textContent,
+        stepText: document.querySelector('.detail .track').textContent,
+        hasNoBranchLabel: !document.querySelector('.detail .event .event-foot').textContent.includes('Branch:')
+      }))()`)
+      assert.equal(detailCheck.hasNoBranchLabel, true)
+      assert.ok(detailCheck.eventFoot.includes(longBranch))
+      assert.ok(detailCheck.eventFoot.includes('development'))
+      assert.ok(detailCheck.stepText.includes(longBranch))
+      assert.ok(detailCheck.stepText.includes('development'))
+
+      // Build event keeps "Branch: main".
+      await click(page, '[data-action="choose-event"][data-id="jk:99"]')
+      await waitFor(page, `document.querySelector('.detail .event .event-foot').textContent.includes('Branch: main')`)
+
+      // Activity search matches sourceBranch.
+      await page.evaluate(`(() => {
+        const inp = document.getElementById('searchInput');
+        inp.value = 'very-long-description';
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`)
+      await waitFor(page, 'document.querySelectorAll(\'[data-action="choose-event"]\').length === 1')
+      assert.equal(await page.evaluate<string>(`document.querySelector('[data-action="choose-event"]').getAttribute('data-id')`), 'gl:57')
     } finally {
       await page.close()
     }

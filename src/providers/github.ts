@@ -793,6 +793,7 @@ async function fetchPullsForRepo(
     const sha = pr.head?.sha
     const targetBranch = pr.base?.ref ?? 'main'
     const sourceBranch = pr.head?.ref ?? ''
+    const safeSourceBranch = sourceBranch.trim() ? redactSecrets(sourceBranch.trim(), extraSecrets) : undefined
     const title = truncateText(redactSecrets(pr.title ?? `PR #${pr.number}`, extraSecrets), 180)
     const author = redactSecrets(pr.user?.login ?? 'GitHub', extraSecrets)
     const webUrl = validateExternalLink(pr.html_url)
@@ -819,6 +820,7 @@ async function fetchPullsForRepo(
       url: webUrl,
       repo,
       branch: targetBranch,
+      ...(safeSourceBranch ? { sourceBranch: safeSourceBranch } : {}),
       sha,
       mrIid: pr.number,
       stateLabel: stateInfo.label,
@@ -859,6 +861,7 @@ async function fetchPullsForRepo(
           url: validateExternalLink(rv.html_url ?? pr.html_url),
           repo,
           branch: targetBranch,
+          ...(safeSourceBranch ? { sourceBranch: safeSourceBranch } : {}),
           sha: rv.commit_id ?? sha,
           mrIid: pr.number,
           stateLabel: rvMeta.label,

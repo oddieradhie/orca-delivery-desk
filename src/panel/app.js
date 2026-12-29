@@ -726,6 +726,8 @@
         displayEventBody(ev),
         ev.subtitle,
         displayEventSubtitle(ev),
+        ev.sourceBranch || '',
+        ev.branch || '',
         ev.author,
         PROVIDER_NAMES[ev.provider] || ''
       ].join(' ').toLowerCase();
@@ -1339,7 +1341,14 @@
               (e.unread ? '<span class="unread" title="Unread"></span>' : '') +
               '</span><span class="tiny">' + esc(relTime(e.timestamp)) + '</span></span>' +
               '<span class="cut title ' + (!e.unread && !focus ? 'read' : '') + '">' + esc(displayEventTitle(e)) + (e.ticketKey ? draftBadge(e.ticketKey) : '') + '</span>' +
-              '<span class="cut sub">' + esc(displayEventSubtitle(e)) + '</span>' +
+              ((e.kind === 'mr' || e.kind === 'note') && e.sourceBranch && e.branch
+                ? '<span class="sub sub-mr" data-mr-branches="true">' +
+                  (e.kind === 'note'
+                    ? '<span class="cut">' + esc(e.author + (e.mrIid ? ' · ' + (e.provider === 'github' ? 'PR #' : 'MR !') + e.mrIid : '') + (e.repo ? ' · ' + e.repo : '')) + '</span>'
+                    : (e.repo ? '<span class="cut">' + esc(e.repo) + '</span>' : '')) +
+                  renderBranchPairHtml(e.sourceBranch, e.branch, false) +
+                  '</span>'
+                : '<span class="cut sub">' + esc(displayEventSubtitle(e)) + '</span>') +
               '</span></button>'
             );
           }).join('');
@@ -1440,12 +1449,27 @@
     );
   }
 
-  function renderStep(provider, heading, sub, badgeHtml, url) {
+  function renderBranchPairHtml(source, target, wrap) {
+    if (!source || !target) return '';
+    return (
+      '<span class="branch-pair' + (wrap ? ' wrap' : '') + '" title="' + esc(source + ' → ' + target) + '">' +
+      '<span class="sr-only">from ' + esc(source) + ' to ' + esc(target) + '</span>' +
+      '<span class="branch-src" aria-hidden="true">' + esc(source) + '</span>' +
+      '<span class="branch-arrow" aria-hidden="true"> → </span>' +
+      '<span class="branch-tgt" aria-hidden="true">' + esc(target) + '</span>' +
+      '</span>'
+    );
+  }
+
+  function renderStep(provider, heading, sub, badgeHtml, url, subHtml) {
     const href = safeHref(url);
     return (
       '<div class="step">' + mark(provider) +
-      '<div class="grow"><div class="name cut">' + esc(heading) + '</div>' +
-      '<div class="s cut">' + esc(sub) + '</div></div>' +
+      '<div class="grow" style="min-width:0"><div class="name cut">' + esc(heading) + '</div>' +
+      (subHtml
+        ? '<div class="s branch-wrap">' + subHtml + '</div>'
+        : '<div class="s cut">' + esc(sub) + '</div>') +
+      '</div>' +
       '<div class="step-right">' + (badgeHtml || '') +
       (href ? '<button type="button" class="icon" title="Open source" aria-label="Open source ' + esc(heading) + '" data-action="open-external" data-url="' + esc(href) + '">' + icon('external', 14) + '</button>' : '') +
       '</div></div>'
@@ -1455,6 +1479,10 @@
   function renderEventCard(ev) {
     const href = safeHref(ev.url);
     const isDemoUrl = ev.url && ev.url.includes('.example.invalid');
+    const isMrBranchPair = (ev.kind === 'mr' || ev.kind === 'note') && Boolean(ev.sourceBranch && ev.branch);
+    const footBranchHtml = isMrBranchPair
+      ? '<span class="tiny branch-foot" data-mr-branches="true">' + renderBranchPairHtml(ev.sourceBranch, ev.branch, true) + (ev.sha ? ' · ' + esc(ev.sha.slice(0, 7)) : '') + '</span>'
+      : '<span class="tiny cut">' + esc(ev.branch ? 'Branch: ' + ev.branch : (ev.repo || '')) + (ev.sha ? ' · ' + esc(ev.sha.slice(0, 7)) : '') + '</span>';
     return (
       '<div class="event">' +
       '<div class="spread">' +
@@ -1467,7 +1495,7 @@
       (ev.logSnippet ? '<pre>' + esc(ev.logSnippet) + '</pre>' : '') +
       (ev.url
         ? '<div class="event-foot">' +
-          '<span class="tiny cut">' + esc(ev.branch ? 'Branch: ' + ev.branch : (ev.repo || '')) + (ev.sha ? ' · ' + esc(ev.sha.slice(0, 7)) : '') + '</span>' +
+          footBranchHtml +
           (href
             ? '<button type="button" class="textbtn" data-action="open-external" data-url="' + esc(href) + '">' + icon('external', 13) + 'Open source</button>'
             : (isDemoUrl ? '<span class="tiny">Synthetic source link (demo)</span>' : '')) +
@@ -2619,7 +2647,10 @@
         (mrIsGitHub ? 'GitHub PR' : 'GitLab') + (ticket.mr ? (mrIsGitHub ? ' · #' : ' · !') + ticket.mr.iid : ''),
         ticket.mr ? ticket.mr.repo + ' → ' + ticket.mr.targetBranch : 'No merge request yet',
         ticket.mr ? tag(displayStatus(ticket.mr.reviewLabel), ticket.mr.reviewTone) : '',
-        ticket.mr && ticket.mr.url
+        ticket.mr && ticket.mr.url,
+        ticket.mr && ticket.mr.sourceBranch
+          ? (esc(ticket.mr.repo) + ' · ' + renderBranchPairHtml(ticket.mr.sourceBranch, ticket.mr.targetBranch, true))
+          : undefined
       ) +
       renderStep(
         buildProvider,
@@ -2714,7 +2745,7 @@
     if (state.loading && !state.snapshot) {
       base.innerHTML =
         '<div class="empty" style="padding-top:90px">' + icon('refresh', 26) +
-        '<p style="margin-top:12px">Loading Delivery Desk v0.3.5…</p></div>';
+        '<p style="margin-top:12px">Loading Delivery Desk v0.3.6…</p></div>';
       return;
     }
     if (state.loadError && !state.snapshot) {

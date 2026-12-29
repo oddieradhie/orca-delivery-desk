@@ -1,9 +1,9 @@
-# Delivery Desk v0.3.5
+# Delivery Desk v0.3.6
 
 An Orca plugin that monitors activity from **Jira Cloud**, **Linear**, **GitHub**, **Kerjan (MCP)**, **GitLab** (GitLab.com and self-managed), and **Jenkins** (including multibranch jobs) in one Inbox. Every source is **read-only by default**. Optional ticket updates (status changes, comments, and edits) can be enabled in Settings for **Kerjan**, **Jira Cloud**, and **Linear**; **GitHub**, **GitLab**, and **Jenkins** stay read-only. The plugin correlates activity across sources, then prepares **manual** sending to an Orca Bot or Agent. Nothing is sent automatically.
 
 - Repository: https://github.com/oddieradhie/orca-delivery-desk
-- Version: **0.3.5** (`orca-plugin.json`, `CHANGELOG.md`)
+- Version: **0.3.6** (`orca-plugin.json`, `CHANGELOG.md`)
 - License: [MIT](./LICENSE)
 - Status: published to the Orca catalog at <https://orca.dev/plugins/oddieradhie/orca-delivery-desk>.
 
@@ -285,7 +285,7 @@ All sources are optional and off by default. Enable only the ones you need. The 
   - **Linear**: `searchIssues` GraphQL query with variables and configured team filter.
   - **GitHub Issues**: `GET /search/issues` scoped with `is:issue`, `repo:` qualifiers, and quoted search terms (respecting GitHub search rate limits).
   - **Demo mode**: searches synthetic demo tickets locally with no network access.
-- **Activity**: the live event stream (comments, status changes, merge requests/PRs, notes, builds) with search, filters (`All`, `Unread`, `Following`, `Kerjan`, `GitLab`, `Jenkins`, `Jira`, `Linear`, `GitHub`), notifications, Unlinked items, **Mark all as read**, and the unread count badge. Plain repeating `ticket` events are excluded.
+- **Activity**: the live event stream (comments, status changes, merge requests/PRs showing `source → target` branches, notes, builds) with search, filters (`All`, `Unread`, `Following`, `Kerjan`, `GitLab`, `Jenkins`, `Jira`, `Linear`, `GitHub`), notifications, Unlinked items, **Mark all as read**, and the unread count badge. Plain repeating `ticket` events are excluded.
 - Board, Sprint, and Backlog load on demand (never on every poll), use a 60-second in-memory cache bound to URL, token, and scope, are never persisted to storage, and cap large results with an explicit `Showing N of M tickets.` notice. Jira and Linear field names follow the Jira Cloud REST API v3 (`/rest/api/3/field`, `com.pyxis.greenhopper.jira:gh-sprint`, `assignee = currentUser()`, `openSprints()`, `sprint IS EMPTY`) and Linear GraphQL API (`IssueFilter.assignee.isMe`, `cycles` with `startsAt`, `endsAt`, `completedAt`, `description`, `isActive`).
 - **Ticket detail**: opening a ticket from Inbox, Board, Sprint, Backlog, or Activity loads the full description and all comments (oldest first, with author and date/time, line breaks kept) via read-only `delivery.getTicketDetail` for **Kerjan**, **Jira Cloud**, **Linear**, and **GitHub Issues**. Full text and comments are never saved to disk (bounded in-memory cache only, up to 10 comment pages / 200 comments / 512 KiB per ticket with an explicit **Open in &lt;source&gt;** notice if capped). The **Add a comment** box sits directly below the comments (with a shortcut to Settings when **Allow ticket updates** is off, and read-only guidance on GitHub). The **Edit ticket** form stays closed behind an **Edit ticket** button until clicked, and closing it with **Cancel** keeps any unsaved draft.
 - **Follow**: a button on a ticket to follow its changes. Activity from followed tickets is marked under the `Following` filter.
@@ -381,7 +381,7 @@ git diff --check                      # whitespace and line endings
 
 ## Repository Layout
 
-- `orca-plugin.json`: manifest v2 (`id: delivery-desk`, `version: 0.3.5`).
+- `orca-plugin.json`: manifest v2 (`id: delivery-desk`, `version: 0.3.6`).
 - `src/protocol.ts`: data contract, version, and request/event types.
 - `src/worker.ts`: worker entry, panel handlers, polling, and status bar.
 - `src/core/`: redaction and security, correlation, polling coordinator, separate storage, work views, optional ticket writes (`ticketWrites.ts`), demo dataset, and the Orca bridge.

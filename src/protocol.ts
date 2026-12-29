@@ -1,7 +1,7 @@
 export const APP_ID = 'delivery-desk'
 export const APP_BRAND = 'Delivery Desk'
-export const APP_VERSION = '0.3.5'
-export const APP_VERSION_LABEL = 'v0.3.5'
+export const APP_VERSION = '0.3.6'
+export const APP_VERSION_LABEL = 'v0.3.6'
 
 export type ProviderId = 'kerjan' | 'gitlab' | 'jenkins' | 'jira' | 'linear' | 'github'
 export const PROVIDER_IDS: readonly ProviderId[] = ['kerjan', 'gitlab', 'jenkins', 'jira', 'linear', 'github']
@@ -60,6 +60,7 @@ export interface ActivityEvent {
   repo?: string
   sha?: string
   branch?: string
+  sourceBranch?: string
   mrIid?: number
   buildNumber?: number
   stateLabel?: string
@@ -88,6 +89,7 @@ export interface TicketRecord {
     provider?: ProviderId
     iid: number
     repo: string
+    sourceBranch?: string
     targetBranch: string
     reviewLabel: string
     reviewTone: BadgeTone

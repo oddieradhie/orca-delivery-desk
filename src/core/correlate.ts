@@ -201,6 +201,7 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
       repo: string
       sha?: string
       iid: number
+      sourceBranch?: string
       targetBranch: string
       reviewLabel: string
       reviewTone: TicketRecord['tone']
@@ -395,15 +396,19 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
     if (resolvedKey && isMrOrReviewEvent(rawEv) && rawEv.mrIid) {
       const prev = mrByTicket.get(resolvedKey)
       if (!prev || rawEv.timestamp >= prev.timestamp) {
+        const sameMr = Boolean(prev && prev.provider === rawEv.provider && prev.iid === rawEv.mrIid && prev.repo === (rawEv.repo ?? ''))
+        const hasEventBranch = Boolean(rawEv.branch)
         mrByTicket.set(resolvedKey, {
           provider: rawEv.provider,
           iid: rawEv.mrIid,
           repo: rawEv.repo ?? '',
-          targetBranch: rawEv.branch ?? (prev?.targetBranch ?? 'development'),
-          reviewLabel: rawEv.stateLabel ?? (prev?.reviewLabel ?? 'Waiting for review'),
-          reviewTone: rawEv.stateTone ?? (prev?.reviewTone ?? 'gray'),
-          sha: rawEv.sha ?? prev?.sha,
-          url: rawEv.url ?? prev?.url,
+          // Always pair sourceBranch with targetBranch from the same event; never mix two MRs.
+          sourceBranch: hasEventBranch ? rawEv.sourceBranch : (sameMr ? prev?.sourceBranch : undefined),
+          targetBranch: hasEventBranch ? rawEv.branch! : (sameMr ? prev!.targetBranch : 'development'),
+          reviewLabel: rawEv.stateLabel ?? (sameMr ? prev!.reviewLabel : 'Waiting for review'),
+          reviewTone: rawEv.stateTone ?? (sameMr ? prev!.reviewTone : 'gray'),
+          sha: rawEv.sha ?? (sameMr ? prev?.sha : undefined),
+          url: rawEv.url ?? (sameMr ? prev?.url : undefined),
           timestamp: rawEv.timestamp
         })
       }
@@ -514,6 +519,7 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
         provider: mr.provider,
         iid: mr.iid,
         repo: mr.repo,
+        ...(mr.sourceBranch ? { sourceBranch: mr.sourceBranch } : {}),
         targetBranch: mr.targetBranch,
         reviewLabel: mr.reviewLabel,
         reviewTone: mr.reviewTone,

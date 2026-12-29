@@ -69,7 +69,7 @@ describe('demo dataset upgrade from 0.2.0', () => {
     })
 
     const v3 = upgradeDemoState(v2State, NOW)
-    assert.equal(v3.datasetVersion, 3)
+    assert.equal(v3.datasetVersion, DEMO_DATASET_VERSION)
     assert.equal(v3.events.length, v2Events.length + 2)
     assert.ok(v3.events.some((e) => e.id === 'demo:github:example/synthetic-service#24:pr:open'))
     assert.ok(v3.events.some((e) => e.id === 'demo:github:example/synthetic-service:run:55:completed:failure'))

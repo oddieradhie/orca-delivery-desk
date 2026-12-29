@@ -1240,6 +1240,7 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
       const repo = projectRef
       const targetBranch = mr.target_branch ?? 'main'
       const sourceBranch = mr.source_branch ?? ''
+      const safeSourceBranch = sourceBranch.trim() ? redactSecrets(sourceBranch.trim(), extraSecrets) : undefined
       const title = truncateText(redactSecrets(mr.title ?? `MR !${mr.iid}`, extraSecrets), 180)
       const author = redactSecrets(mr.author?.name ?? mr.author?.username ?? 'Reviewer', extraSecrets)
       const webUrl = validateExternalLink(mr.web_url)
@@ -1302,6 +1303,7 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
         url: webUrl,
         repo,
         branch: targetBranch,
+        ...(safeSourceBranch ? { sourceBranch: safeSourceBranch } : {}),
         sha,
         mrIid: mr.iid,
         stateLabel: review.label,
@@ -1334,6 +1336,7 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
           url: webUrl ? `${webUrl}#note_${note.id}` : undefined,
           repo,
           branch: targetBranch,
+          ...(safeSourceBranch ? { sourceBranch: safeSourceBranch } : {}),
           sha,
           mrIid: mr.iid,
           stateLabel: review.label,
