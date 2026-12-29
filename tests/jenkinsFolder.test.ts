@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import { DEFAULT_SETTINGS, type ProviderHealth, type ProviderId } from '../src/protocol'
 import { createDemoDataset } from '../src/core/demo'
+import { correlateData, eventBaselineScope } from '../src/core/correlate'
 import { PollingCoordinator, type ProviderRunner } from '../src/core/poller'
 import { createEmptyModeState } from '../src/core/store'
 import { buildJenkinsBuildLogUrl, buildJenkinsJobApiUrl, fetchJenkins, normalizeJenkinsJobPath } from '../src/providers/jenkins'
@@ -296,7 +297,13 @@ describe('v0.3.6 Jenkins folder scope discovery', () => {
       _class: 'org.jenkinsci.plugins.workflow.job.WorkflowJob',
       name: 'main',
       fullName: 'team/sample-service/main',
-      lastBuild: { number: 12, result: 'SUCCESS', timestamp: now - 5000, duration: 120_000 }
+      lastBuild: {
+        number: 12,
+        result: 'SUCCESS',
+        timestamp: now - 5000,
+        duration: 120_000,
+        actions: [{ lastBuiltRevision: { branch: [{ name: 'origin/main' }] } }]
+      }
     }
     const encodedBranchNode = {
       _class: 'org.jenkinsci.plugins.workflow.job.WorkflowJob',
@@ -357,6 +364,218 @@ describe('v0.3.6 Jenkins folder scope discovery', () => {
     })
     assert.equal(viaSingle.events.length, 1)
     assert.deepEqual(viaSingle.events[0], viaFolder)
+  })
+
+  test('plain jobs in folders preserve job name, multibranch & PR-12 keep repo, single scope matches, baseline stays folder-scoped, v0.3.5 upgrade is silent, and plain job links by repo+SHA', async () => {
+    const now = Date.now()
+    const plainApiNode = {
+      _class: 'org.jenkinsci.plugins.workflow.job.WorkflowJob',
+      name: 'deploy-api',
+      fullName: 'team-folder/deploy-api',
+      lastBuild: {
+        number: 21,
+        result: 'SUCCESS',
+        timestamp: now - 1000,
+        duration: 120_000,
+        actions: [{ lastBuiltRevision: { SHA1: 'abc123def456', branch: [{ name: 'origin/main' }] } }]
+      }
+    }
+    const plainWorkerNode = {
+      _class: 'org.jenkinsci.plugins.workflow.job.WorkflowJob',
+      name: 'deploy-worker',
+      fullName: 'team-folder/deploy-worker',
+      lastBuild: {
+        number: 22,
+        result: 'SUCCESS',
+        timestamp: now - 2000,
+        duration: 90_000,
+        actions: [{ lastBuiltRevision: { branch: [{ name: 'origin/main' }] } }]
+      }
+    }
+    const plainNoBranchNode = {
+      _class: 'hudson.model.FreeStyleProject',
+      name: 'cleanup-job',
+      fullName: 'team-folder/cleanup-job',
+      lastBuild: {
+        number: 23,
+        result: 'SUCCESS',
+        timestamp: now - 3000,
+        duration: 30_000
+      }
+    }
+    const mbMainNode = {
+      _class: 'org.jenkinsci.plugins.workflow.job.WorkflowJob',
+      name: 'main',
+      fullName: 'team-folder/sample-service/main',
+      lastBuild: {
+        number: 31,
+        result: 'SUCCESS',
+        timestamp: now - 4000,
+        duration: 120_000,
+        actions: [{ lastBuiltRevision: { branch: [{ name: 'origin/main' }] } }]
+      }
+    }
+    const mbPrNode = {
+      _class: 'org.jenkinsci.plugins.workflow.job.WorkflowJob',
+      name: 'PR-12',
+      fullName: 'team-folder/sample-service/PR-12',
+      lastBuild: {
+        number: 32,
+        result: 'SUCCESS',
+        timestamp: now - 5000,
+        duration: 60_000
+      }
+    }
+    const mbProjectNode = {
+      _class: 'org.jenkinsci.plugins.workflow.multibranch.WorkflowMultiBranchProject',
+      name: 'sample-service',
+      fullName: 'team-folder/sample-service',
+      jobs: [mbMainNode, mbPrNode]
+    }
+
+    let includeWorker = false
+    const fetchImpl: typeof fetch = async (input) => {
+      const u = String(input)
+      if (u.includes('/job/team-folder/job/deploy-api/api/json')) return jsonRes(plainApiNode)
+      if (u.includes('/job/team-folder/job/cleanup-job/api/json')) return jsonRes(plainNoBranchNode)
+      if (u.includes('/job/team-folder/job/sample-service/job/main/api/json')) return jsonRes(mbMainNode)
+      if (u.includes('/job/team-folder/job/sample-service/api/json')) return jsonRes(mbProjectNode)
+      if (u.includes('/job/team-folder/api/json')) {
+        return jsonRes({
+          _class: 'com.cloudbees.hudson.plugins.folder.Folder',
+          fullName: 'team-folder',
+          jobs: [
+            plainApiNode,
+            ...(includeWorker ? [plainWorkerNode] : []),
+            plainNoBranchNode,
+            { _class: 'org.jenkinsci.plugins.workflow.multibranch.WorkflowMultiBranchProject', name: 'sample-service', fullName: 'team-folder/sample-service' }
+          ]
+        })
+      }
+      return jsonRes({}, 404)
+    }
+
+    includeWorker = true
+    const folderRes = await fetchJenkins({
+      settings: { ...DEFAULT_SETTINGS, jenkinsEnabled: true, jenkinsUrl: 'https://jenkins.example.invalid', jenkinsJobs: 'team-folder' },
+      token: 'tok',
+      fetchImpl
+    })
+    const evApi = folderRes.events.find((e) => e.id === 'jenkins:build:team-folder/deploy-api:21:SUCCESS')!
+    const evWorker = folderRes.events.find((e) => e.id === 'jenkins:build:team-folder/deploy-worker:22:SUCCESS')!
+    const evNoBranch = folderRes.events.find((e) => e.id === 'jenkins:build:team-folder/cleanup-job:23:SUCCESS')!
+    const evMbMain = folderRes.events.find((e) => e.id === 'jenkins:build:team-folder/sample-service/main:31:SUCCESS')!
+    const evMbPr = folderRes.events.find((e) => e.id === 'jenkins:build:team-folder/sample-service/PR-12:32:SUCCESS')!
+
+    assert.equal(evApi.repo, 'team-folder/deploy-api')
+    assert.equal(evApi.branch, 'main')
+    assert.equal(evApi.subtitle, 'team-folder/deploy-api · main · 120 s')
+
+    assert.equal(evWorker.repo, 'team-folder/deploy-worker')
+    assert.equal(evWorker.branch, 'main')
+    assert.equal(evWorker.subtitle, 'team-folder/deploy-worker · main · 90 s')
+
+    assert.equal(evNoBranch.repo, 'team-folder/cleanup-job')
+    assert.equal(evNoBranch.branch, undefined)
+    assert.equal(evNoBranch.subtitle, 'team-folder/cleanup-job · 30 s')
+
+    assert.equal(evMbMain.repo, 'team-folder/sample-service')
+    assert.equal(evMbMain.branch, 'main')
+
+    assert.equal(evMbPr.repo, 'team-folder/sample-service')
+    assert.equal(evMbPr.branch, 'PR-12')
+
+    // Single job scope matches folder discovery for plain (with/without branch) and multibranch branch jobs.
+    const singleApi = await fetchJenkins({
+      settings: { ...DEFAULT_SETTINGS, jenkinsEnabled: true, jenkinsUrl: 'https://jenkins.example.invalid', jenkinsJobs: 'team-folder/deploy-api' },
+      token: 'tok',
+      fetchImpl
+    })
+    assert.deepEqual(singleApi.events[0], evApi)
+
+    const singleNoBranch = await fetchJenkins({
+      settings: { ...DEFAULT_SETTINGS, jenkinsEnabled: true, jenkinsUrl: 'https://jenkins.example.invalid', jenkinsJobs: 'team-folder/cleanup-job' },
+      token: 'tok',
+      fetchImpl
+    })
+    assert.deepEqual(singleNoBranch.events[0], evNoBranch)
+
+    const singleMbMain = await fetchJenkins({
+      settings: { ...DEFAULT_SETTINGS, jenkinsEnabled: true, jenkinsUrl: 'https://jenkins.example.invalid', jenkinsJobs: 'team-folder/sample-service/main' },
+      token: 'tok',
+      fetchImpl
+    })
+    assert.deepEqual(singleMbMain.events[0], evMbMain)
+
+    // eventBaselineScope uses the parent folder, not the plain job path.
+    assert.equal(eventBaselineScope(evApi), 'jenkins:folder:team-folder')
+    assert.equal(eventBaselineScope(evNoBranch), 'jenkins:folder:team-folder')
+    assert.equal(eventBaselineScope(evMbMain), 'jenkins:folder:team-folder/sample-service')
+    assert.equal(eventBaselineScope(evMbPr), 'jenkins:folder:team-folder/sample-service')
+
+    // First build of a brand-new plain job inside an already-read folder is unread and notified.
+    const poller = new PollingCoordinator()
+    const settings = { ...DEFAULT_SETTINGS, jenkinsEnabled: true, jenkinsUrl: 'https://jenkins.example.invalid', jenkinsJobs: 'team-folder' }
+    const hasSecret: Record<ProviderId, boolean> = { kerjan: false, gitlab: false, jenkins: true, jira: false, linear: false, github: false }
+    const state = createEmptyModeState()
+    state.providerHealth.jenkins = {
+      provider: 'jenkins', state: 'ok', lastAttemptAt: null, lastSuccessAt: null,
+      nextRetryAt: null, consecutiveErrors: 0, lastError: null, baselineDone: true, itemCount: 0
+    }
+    includeWorker = false
+    const p1 = await poller.runOnce({ state, settings, runners: makeRunners(() => fetchJenkins({ settings, token: 'tok', fetchImpl })), hasSecret, now })
+    assert.equal(p1.newEvents.length, 0)
+    assert.ok(state.baselineScopes?.includes('jenkins:folder:team-folder'))
+    includeWorker = true
+    const p2 = await poller.runOnce({ state, settings, runners: makeRunners(() => fetchJenkins({ settings, token: 'tok', fetchImpl })), hasSecret, now: now + 5000 })
+    assert.equal(p2.newEvents.length, 1, 'new plain job in an already-read folder must notify')
+    assert.equal(p2.newEvents[0].id, 'jenkins:build:team-folder/deploy-worker:22:SUCCESS')
+
+    // Upgrade from v0.3.5 state with old repo="team-folder" gets no unread, no notification, no duplicates.
+    const upgState = createEmptyModeState()
+    upgState.baselineDone = ['jenkins']
+    upgState.seenIds.jenkins = ['jenkins:build:team-folder/deploy-api:21:SUCCESS']
+    upgState.events = [{
+      ...evApi,
+      repo: 'team-folder',
+      unread: false,
+      isBaseline: true,
+      correlation: { status: 'belum_terhubung', reason: 'r' }
+    }]
+    upgState.providerHealth.jenkins = {
+      provider: 'jenkins', state: 'ok', lastAttemptAt: null, lastSuccessAt: null,
+      nextRetryAt: null, consecutiveErrors: 0, lastError: null, baselineDone: true, itemCount: 1
+    }
+    const upgPoller = new PollingCoordinator()
+    const u1 = await upgPoller.runOnce({
+      state: upgState,
+      settings: { ...settings, jenkinsJobs: 'team-folder/deploy-api' },
+      runners: makeRunners(() => fetchJenkins({ settings: { ...settings, jenkinsJobs: 'team-folder/deploy-api' }, token: 'tok', fetchImpl })),
+      hasSecret,
+      now: now + 10_000
+    })
+    assert.equal(u1.newEvents.length, 0)
+    assert.equal(upgState.events.length, 1, 'must not duplicate upgraded event')
+    assert.equal(upgState.events[0].unread, false)
+    assert.equal(upgState.events[0].repo, 'team-folder/deploy-api')
+
+    // Linking a plain job build to a ticket by repo and SHA.
+    const correlated = correlateData({
+      rawTickets: [{ key: 'SYN-42', title: 'Deploy API', state: 'In progress', tone: 'blue', repo: 'team-folder/deploy-api', updatedAt: now }],
+      rawEvents: [
+        {
+          id: 'gl:mr:42', provider: 'gitlab', ticketKey: 'SYN-42', kind: 'mr', title: 'MR !42 SYN-42',
+          author: 'A', subtitle: 's', body: 'SYN-42', repo: 'team-folder/deploy-api', sha: 'abc123def456', timestamp: now - 2000
+        },
+        evApi
+      ],
+      followedKeys: new Set(),
+      existingUnreadById: new Map(),
+      baselineDone: new Set(['jenkins', 'gitlab'])
+    })
+    const linkedBuild = correlated.events.find((e) => e.id === evApi.id)!
+    assert.equal(linkedBuild.ticketKey, 'SYN-42')
+    assert.equal(linkedBuild.correlation.status, 'cocok')
   })
 
   test('demo Actions build #55 has no sourceBranch while PR #24 keeps it', () => {

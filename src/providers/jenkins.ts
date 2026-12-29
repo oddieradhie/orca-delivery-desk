@@ -66,6 +66,7 @@ interface JenkinsJobNode {
 interface CandidateBuild {
   fullName: string
   build: JenkinsBuild
+  parentIsMultibranch: boolean | null
   timestamp: number
 }
 
@@ -200,6 +201,10 @@ function extractBuildShaAndBranch(build: JenkinsBuild): { sha?: string; branch?:
   return { sha, branch, cause }
 }
 
+function isMultibranchContainer(node: JenkinsJobNode): boolean {
+  return (node._class ?? '').toLowerCase().includes('multibranch')
+}
+
 function isContainerJob(node: JenkinsJobNode): boolean {
   const cls = (node._class ?? '').toLowerCase()
   return Array.isArray(node.jobs) || cls.includes('multibranch') || cls.includes('folder') || cls.includes('organizationfolder')
@@ -294,7 +299,14 @@ export async function fetchJenkins(options: JenkinsProviderOptions): Promise<Pro
     isRoot: true
   }))
 
-  const processNode = (node: JenkinsJobNode, path: string, depth: number, rootScope: string, enqueue: QueueItem[]): void => {
+  const processNode = (
+    node: JenkinsJobNode,
+    path: string,
+    depth: number,
+    rootScope: string,
+    parentIsMultibranch: boolean | null,
+    enqueue: QueueItem[]
+  ): void => {
     const fullName = node.fullName ? normalizeJenkinsJobPath(node.fullName) : path
     if (!fullName) {
       // Hostile fullName from server (e.g. ".." / traversal): skip safely.
@@ -306,6 +318,7 @@ export async function fetchJenkins(options: JenkinsProviderOptions): Promise<Pro
       if (Array.isArray(node.jobs)) {
         visitedContainers.add(fullName)
         completedFolders.add(fullName.toLowerCase())
+        const childParentIsMb = isMultibranchContainer(node)
         for (const child of node.jobs) {
           if (!child || typeof child !== 'object') continue
           const rawChildPath = child.fullName || (child.name ? `${fullName}/${child.name}` : '')
@@ -316,7 +329,7 @@ export async function fetchJenkins(options: JenkinsProviderOptions): Promise<Pro
               enqueue.push({ path: childPath, depth: depth + 1, rootScope, isRoot: false })
             }
           } else {
-            processNode(child, childPath, depth + 1, rootScope, enqueue)
+            processNode(child, childPath, depth + 1, rootScope, childParentIsMb, enqueue)
           }
         }
       } else {
@@ -327,11 +340,19 @@ export async function fetchJenkins(options: JenkinsProviderOptions): Promise<Pro
 
     const build = node.lastBuild
     if (!build || typeof build.number !== 'number') return
-    if (candidates.has(fullName)) return
+    const existing = candidates.get(fullName)
+    if (existing) {
+      // Prefer known parent container classification over unknown single-job scope.
+      if (existing.parentIsMultibranch === null && parentIsMultibranch !== null) {
+        existing.parentIsMultibranch = parentIsMultibranch
+      }
+      return
+    }
     const ts = typeof build.timestamp === 'number' && Number.isFinite(build.timestamp) ? build.timestamp : Date.now()
     candidates.set(fullName, {
       fullName,
       build,
+      parentIsMultibranch,
       timestamp: ts
     })
   }
@@ -381,6 +402,7 @@ export async function fetchJenkins(options: JenkinsProviderOptions): Promise<Pro
       if (Array.isArray(parsed.jobs)) {
         const baseFull = parsed.fullName ? normalizeJenkinsJobPath(parsed.fullName) : item.path
         if (baseFull) completedFolders.add(baseFull.toLowerCase())
+        const childParentIsMb = isMultibranchContainer(parsed)
         for (const child of parsed.jobs) {
           if (!child || typeof child !== 'object') continue
           if (!baseFull) continue
@@ -392,7 +414,7 @@ export async function fetchJenkins(options: JenkinsProviderOptions): Promise<Pro
               upcoming.push({ path: childPath, depth: item.depth + 1, rootScope: item.rootScope, isRoot: false })
             }
           } else {
-            processNode(child, childPath, item.depth + 1, item.rootScope, upcoming)
+            processNode(child, childPath, item.depth + 1, item.rootScope, childParentIsMb, upcoming)
           }
         }
       } else {
@@ -401,7 +423,7 @@ export async function fetchJenkins(options: JenkinsProviderOptions): Promise<Pro
           const parts = baseFull.split('/').map((p) => p.trim()).filter(Boolean)
           const folderKey = parts.length >= 2 ? parts.slice(0, -1).join('/').toLowerCase() : baseFull.toLowerCase()
           completedFolders.add(folderKey)
-          processNode(parsed, baseFull, item.depth, item.rootScope, upcoming)
+          processNode(parsed, baseFull, item.depth, item.rootScope, null, upcoming)
         }
       }
     })
@@ -460,7 +482,12 @@ export async function fetchJenkins(options: JenkinsProviderOptions): Promise<Pro
     const status = mapBuildResult(build)
     const meta = extractBuildShaAndBranch(build)
     const parts = fullName.split('/').map((p) => p.trim()).filter(Boolean)
-    const derived = parts.length >= 2 ? deriveRepoAndBranch(fullName, meta.branch) : { repo: fullName, branch: meta.branch }
+    const lastDecoded = parts.length >= 2 ? safeDecodeSegment(parts[parts.length - 1]) : ''
+    const isBranchJob =
+      parts.length >= 2 &&
+      (c.parentIsMultibranch === true ||
+        (c.parentIsMultibranch === null && Boolean(meta.branch) && lastDecoded === meta.branch))
+    const derived = isBranchJob ? deriveRepoAndBranch(fullName, meta.branch) : { repo: fullName, branch: meta.branch }
     const commits = build.changeSets?.flatMap((cs) => cs.items ?? []) ?? []
     const commitMsgs = commits.map((cm) => cm.msg ?? '').filter(Boolean).join(' | ')
     const commitAuthor = commits[0]?.author?.fullName

@@ -122,7 +122,20 @@ export function repoMatches(
   return compareRepos(a, b, knownNamespacedPaths) === 'match'
 }
 
-export function eventBaselineScope(ev: Pick<ActivityEvent, 'provider' | 'repo' | 'kind'>): string | null {
+function parseJenkinsFullNameFromEventId(id: string | undefined): string | null {
+  if (!id || !id.startsWith('jenkins:build:')) return null
+  const rest = id.slice('jenkins:build:'.length)
+  const lastColon = rest.lastIndexOf(':')
+  if (lastColon <= 0) return null
+  const secondLastColon = rest.lastIndexOf(':', lastColon - 1)
+  if (secondLastColon <= 0) return null
+  const numPart = rest.slice(secondLastColon + 1, lastColon)
+  if (!/^\d+$/.test(numPart)) return null
+  const fullName = rest.slice(0, secondLastColon).trim()
+  return fullName || null
+}
+
+export function eventBaselineScope(ev: Pick<ActivityEvent, 'provider' | 'repo' | 'kind'> & { id?: string }): string | null {
   if (!ev.repo) return null
   if (ev.provider === 'github') {
     const feature = ev.kind === 'mr' || ev.kind === 'note' ? 'pulls' : ev.kind === 'build' ? 'actions' : 'issues'
@@ -132,6 +145,12 @@ export function eventBaselineScope(ev: Pick<ActivityEvent, 'provider' | 'repo' |
     return `gitlab:${ev.repo.toLowerCase()}:mr`
   }
   if (ev.provider === 'jenkins') {
+    const fullName = parseJenkinsFullNameFromEventId(ev.id)
+    if (fullName) {
+      const parts = fullName.split('/').map((p) => p.trim()).filter(Boolean)
+      const folder = parts.length >= 2 ? parts.slice(0, -1).join('/') : fullName
+      return `jenkins:folder:${folder.toLowerCase()}`
+    }
     return `jenkins:folder:${ev.repo.toLowerCase()}`
   }
   return null

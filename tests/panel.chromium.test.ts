@@ -7198,6 +7198,41 @@ window.orca.shell.openExternal = async function (url) {
           correlation: { status: 'cocok', reason: 'r' }
         },
         {
+          id: 'jk:plain',
+          provider: 'jenkins',
+          ticketKey: null,
+          kind: 'build',
+          title: 'Build #21 succeeded',
+          author: 'team-folder/deploy-api',
+          subtitle: 'team-folder/deploy-api · main · 120 s',
+          body: 'Plain job ok',
+          repo: 'team-folder/deploy-api',
+          branch: 'main',
+          buildNumber: 21,
+          stateLabel: 'Succeeded',
+          stateTone: 'green',
+          timestamp: now - 1000,
+          unread: false,
+          correlation: { status: 'belum_terhubung', reason: 'r' }
+        },
+        {
+          id: 'jk:plain-nobranch',
+          provider: 'jenkins',
+          ticketKey: null,
+          kind: 'build',
+          title: 'Build #23 succeeded',
+          author: 'team-folder/cleanup-job',
+          subtitle: 'team-folder/cleanup-job · 30 s',
+          body: 'Plain job without branch',
+          repo: 'team-folder/cleanup-job',
+          buildNumber: 23,
+          stateLabel: 'Succeeded',
+          stateTone: 'green',
+          timestamp: now - 2000,
+          unread: false,
+          correlation: { status: 'belum_terhubung', reason: 'r' }
+        },
+        {
           id: 'jk:single',
           provider: 'jenkins',
           ticketKey: null,
@@ -7258,6 +7293,9 @@ window.orca.shell.openExternal = async function (url) {
         const check = await page.evaluate<{
           encSub: string
           encTitle: string
+          plainSub: string
+          plainTitle: string
+          plainNoBranchSub: string
           singleSub: string
           singleTitle: string
           badPctSub: string
@@ -7266,11 +7304,16 @@ window.orca.shell.openExternal = async function (url) {
           noOverflow: boolean
         }>(`(() => {
           const enc = document.querySelector('[data-action="choose-event"][data-id="jk:enc"] .sub');
+          const plain = document.querySelector('[data-action="choose-event"][data-id="jk:plain"] .sub');
+          const plainNb = document.querySelector('[data-action="choose-event"][data-id="jk:plain-nobranch"] .sub');
           const single = document.querySelector('[data-action="choose-event"][data-id="jk:single"] .sub');
           const badPct = document.querySelector('[data-action="choose-event"][data-id="jk:badpct"] .sub');
           return {
             encSub: enc.textContent,
             encTitle: enc.getAttribute('title') || '',
+            plainSub: plain.textContent,
+            plainTitle: plain.getAttribute('title') || '',
+            plainNoBranchSub: plainNb.textContent,
             singleSub: single.textContent,
             singleTitle: single.getAttribute('title') || '',
             badPctSub: badPct.textContent,
@@ -7281,6 +7324,9 @@ window.orca.shell.openExternal = async function (url) {
         })()`)
         assert.equal(check.encSub, 'sample-service · main · 120 s')
         assert.equal(check.encTitle, 'team-folder/group/sample-service')
+        assert.equal(check.plainSub, 'deploy-api · main · 120 s')
+        assert.equal(check.plainTitle, 'team-folder/deploy-api')
+        assert.equal(check.plainNoBranchSub, 'cleanup-job · 30 s')
         assert.equal(check.singleSub, 'sample-service · main · 45 s')
         assert.equal(check.singleTitle, 'team-folder/sample-service/main')
         assert.equal(check.badPctSub, 'bad%ZZ-job · main · 15 s')
