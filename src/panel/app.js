@@ -1432,7 +1432,7 @@
               '</span><span class="tiny">' + esc(relTime(e.timestamp)) + '</span></span>' +
               '<span class="cut title ' + (!e.unread && !focus ? 'read' : '') + '">' + esc(displayEventTitle(e)) + (e.ticketKey ? draftBadge(e.ticketKey) : '') + '</span>' +
               ((e.kind === 'mr' || e.kind === 'note') && e.sourceBranch && e.branch
-                ? '<span class="sub sub-mr" data-mr-branches="true">' +
+                ? '<span class="sub sub-mr">' +
                   (e.kind === 'note'
                     ? '<span class="cut">' + esc(e.author + (e.mrIid ? ' · ' + (e.provider === 'github' ? 'PR #' : 'MR !') + e.mrIid : '') + (e.repo ? ' · ' + e.repo : '')) + '</span>'
                     : (e.repo ? '<span class="cut">' + esc(e.repo) + '</span>' : '')) +
@@ -1573,7 +1573,7 @@
     const isDemoUrl = ev.url && ev.url.includes('.example.invalid');
     const isMrBranchPair = (ev.kind === 'mr' || ev.kind === 'note') && Boolean(ev.sourceBranch && ev.branch);
     const footBranchHtml = isMrBranchPair
-      ? '<span class="tiny branch-foot" data-mr-branches="true">' + renderBranchPairHtml(ev.sourceBranch, ev.branch, true) + (ev.sha ? ' · ' + esc(ev.sha.slice(0, 7)) : '') + '</span>'
+      ? '<span class="tiny branch-foot">' + renderBranchPairHtml(ev.sourceBranch, ev.branch, true) + (ev.sha ? ' · ' + esc(ev.sha.slice(0, 7)) : '') + '</span>'
       : '<span class="tiny cut">' + esc(ev.branch ? 'Branch: ' + ev.branch : (ev.repo || '')) + (ev.sha ? ' · ' + esc(ev.sha.slice(0, 7)) : '') + '</span>';
     const buildBtnHtml = canShowJenkinsBuildButton(ev, state.snapshot)
       ? '<button type="button" class="btn btn-sm jk-build-btn" data-action="open-jenkins-build" data-event-id="' + esc(ev.id) + '">Build now</button>'

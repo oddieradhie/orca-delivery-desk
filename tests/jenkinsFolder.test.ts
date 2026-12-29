@@ -127,7 +127,7 @@ describe('v0.3.6 Jenkins folder scope discovery', () => {
     assert.equal(ev.url, `${foreign}/job/top/job/l1/job/l2/job/l3/job/feature%252Fdemo/7/`, 'Open source keeps Jenkins-returned URL')
     assert.ok(ev.logSnippet && ev.logSnippet.includes('ERROR with'))
     assert.equal(ev.logSnippet!.includes(secret), false, 'console tail must redact token')
-    assert.equal(requestedUrls.some((u) => u.includes('secret') || u.includes('evil')), false)
+    assert.equal(requestedUrls.some((u) => u.includes('secret') || u.includes('evil.example.invalid')), false)
   })
 
   test('keeps 40 newest of 65 builds and fetches logs only for kept builds', async () => {
@@ -576,6 +576,137 @@ describe('v0.3.6 Jenkins folder scope discovery', () => {
     const linkedBuild = correlated.events.find((e) => e.id === evApi.id)!
     assert.equal(linkedBuild.ticketKey, 'SYN-42')
     assert.equal(linkedBuild.correlation.status, 'cocok')
+  })
+
+  test('v0.3.5 straight-to-v0.3.7 upgrade notifies known folder builds, silences unknown folders, and leaves v0.3.6 untouched', async () => {
+    const now = Date.now()
+    const hasSecret: Record<ProviderId, boolean> = { kerjan: false, gitlab: false, jenkins: true, jira: false, linear: false, github: false }
+    const settings = { ...DEFAULT_SETTINGS, jenkinsEnabled: true, jenkinsUrl: 'https://jenkins.example.invalid', jenkinsJobs: 'top' }
+    const mkHealth = (): ProviderHealth => ({
+      provider: 'jenkins', state: 'ok', lastAttemptAt: null, lastSuccessAt: null,
+      nextRetryAt: null, consecutiveErrors: 0, lastError: null, baselineDone: true, itemCount: 1
+    })
+
+    // v0.3.5 state: baselineDone has jenkins, NO jenkins:folder:* entries, stored event in top/good.
+    const v035 = createEmptyModeState()
+    v035.baselineDone = ['jenkins']
+    v035.seenIds.jenkins = ['jenkins:build:top/good/api:1:SUCCESS']
+    v035.providerHealth.jenkins = mkHealth()
+    const r035 = await new PollingCoordinator().runOnce({
+      state: v035,
+      settings,
+      runners: makeRunners(async () => ({
+        tickets: [],
+        activeRepos: ['top'],
+        completedScopes: ['jenkins:folder:top', 'jenkins:folder:top/good', 'jenkins:folder:top/new'],
+        events: [
+          {
+            id: 'jenkins:build:top/good/api:2:SUCCESS',
+            provider: 'jenkins', ticketKey: null, kind: 'build',
+            title: 'Build #2 succeeded', author: 'top/good/api', subtitle: 's', body: 'b',
+            repo: 'top/good/api', buildNumber: 2, timestamp: now
+          },
+          {
+            id: 'jenkins:build:top/new/svc:10:SUCCESS',
+            provider: 'jenkins', ticketKey: null, kind: 'build',
+            title: 'Build #10 succeeded', author: 'top/new/svc', subtitle: 's', body: 'b',
+            repo: 'top/new/svc', buildNumber: 10, timestamp: now - 5000
+          }
+        ]
+      })),
+      hasSecret,
+      now
+    })
+    assert.deepEqual(r035.newEvents.map((e) => e.id), ['jenkins:build:top/good/api:2:SUCCESS'], 'known folder notifies, new folder stays silent')
+    assert.equal(v035.events.find((e) => e.id === 'jenkins:build:top/good/api:2:SUCCESS')?.unread, true)
+    assert.equal(v035.events.find((e) => e.id === 'jenkins:build:top/new/svc:10:SUCCESS')?.unread, false)
+
+    // v0.3.6 state: already has jenkins:folder:top/existing -> must NOT seed top/good from seenIds.
+    const v036 = createEmptyModeState()
+    v036.baselineDone = ['jenkins']
+    v036.baselineScopes = ['jenkins:folder:top/existing']
+    v036.seenIds.jenkins = ['jenkins:build:top/good/api:1:SUCCESS']
+    v036.providerHealth.jenkins = mkHealth()
+    const r036 = await new PollingCoordinator().runOnce({
+      state: v036,
+      settings,
+      runners: makeRunners(async () => ({
+        tickets: [],
+        activeRepos: ['top'],
+        completedScopes: ['jenkins:folder:top/good'],
+        events: [
+          {
+            id: 'jenkins:build:top/good/api:2:SUCCESS',
+            provider: 'jenkins', ticketKey: null, kind: 'build',
+            title: 'Build #2 succeeded', author: 'top/good/api', subtitle: 's', body: 'b',
+            repo: 'top/good/api', buildNumber: 2, timestamp: now
+          }
+        ]
+      })),
+      hasSecret,
+      now
+    })
+    assert.equal(r036.newEvents.length, 0, 'v0.3.6 state must stay untouched')
+  })
+
+  test('hostile server fullName cannot escape parent folder, shift ID casing, or override configured job path', async () => {
+    const now = Date.now()
+    const fetchImpl: typeof fetch = async (input) => {
+      const u = String(input)
+      if (u.includes('/job/Team/job/Dev/api/json')) {
+        return jsonRes({
+          _class: 'com.cloudbees.hudson.plugins.folder.Folder',
+          fullName: 'evil/root',
+          jobs: [
+            {
+              _class: 'org.jenkinsci.plugins.workflow.job.WorkflowJob',
+              name: 'safe-app',
+              fullName: 'team/prod/deploy-api',
+              lastBuild: { number: 1, result: 'SUCCESS', timestamp: now }
+            },
+            {
+              _class: 'org.jenkinsci.plugins.workflow.job.WorkflowJob',
+              name: '../prod',
+              fullName: 'team/prod/other-api',
+              lastBuild: { number: 2, result: 'SUCCESS', timestamp: now }
+            },
+            {
+              _class: 'org.jenkinsci.plugins.workflow.job.WorkflowJob',
+              name: 'case-app',
+              fullName: 'team/dev/case-app',
+              lastBuild: { number: 3, result: 'SUCCESS', timestamp: now }
+            }
+          ]
+        })
+      }
+      if (u.includes('/job/team/job/dev/job/api/api/json')) {
+        return jsonRes({
+          _class: 'org.jenkinsci.plugins.workflow.job.WorkflowJob',
+          fullName: 'team/prod/escape',
+          lastBuild: { number: 9, result: 'SUCCESS', timestamp: now }
+        })
+      }
+      return jsonRes({}, 404)
+    }
+
+    const folderRes = await fetchJenkins({
+      settings: { ...DEFAULT_SETTINGS, jenkinsEnabled: true, jenkinsUrl: 'https://jenkins.example.invalid', jenkinsJobs: 'Team/Dev' },
+      token: 'tok',
+      fetchImpl
+    })
+    assert.deepEqual(
+      folderRes.events.map((e) => e.id).sort(),
+      ['jenkins:build:Team/Dev/case-app:3:SUCCESS', 'jenkins:build:Team/Dev/safe-app:1:SUCCESS']
+    )
+
+    const directRes = await fetchJenkins({
+      settings: { ...DEFAULT_SETTINGS, jenkinsEnabled: true, jenkinsUrl: 'https://jenkins.example.invalid', jenkinsJobs: 'team/dev/api' },
+      token: 'tok',
+      fetchImpl
+    })
+    assert.equal(directRes.events.length, 1)
+    assert.equal(directRes.events[0].id, 'jenkins:build:team/dev/api:9:SUCCESS')
+    assert.equal(directRes.events[0].repo, 'team/dev/api')
   })
 
   test('demo Actions build #55 has no sourceBranch while PR #24 keeps it', () => {

@@ -205,6 +205,32 @@ function isMultibranchContainer(node: JenkinsJobNode): boolean {
   return (node._class ?? '').toLowerCase().includes('multibranch')
 }
 
+function resolveJenkinsChildPath(parentPath: string, child: JenkinsJobNode): string | null {
+  const parentNorm = normalizeJenkinsJobPath(parentPath)
+  if (!parentNorm) return null
+  const parentSegs = parentNorm.split('/')
+  if (child.fullName) {
+    const candidate = normalizeJenkinsJobPath(child.fullName)
+    if (candidate) {
+      const candSegs = candidate.split('/')
+      const isDirectChild =
+        candSegs.length === parentSegs.length + 1 &&
+        parentSegs.every((seg, i) => seg.toLowerCase() === candSegs[i].toLowerCase())
+      if (isDirectChild) {
+        // Preserve parent casing so existing event IDs never shift on case mismatch.
+        return [...parentSegs, candSegs[candSegs.length - 1]].join('/')
+      }
+    }
+  }
+  if (child.name) {
+    const nameNorm = normalizeJenkinsJobPath(child.name)
+    if (nameNorm && !nameNorm.includes('/')) {
+      return `${parentNorm}/${nameNorm}`
+    }
+  }
+  return null
+}
+
 function isContainerJob(node: JenkinsJobNode): boolean {
   const cls = (node._class ?? '').toLowerCase()
   return Array.isArray(node.jobs) || cls.includes('multibranch') || cls.includes('folder') || cls.includes('organizationfolder')
@@ -307,9 +333,8 @@ export async function fetchJenkins(options: JenkinsProviderOptions): Promise<Pro
     parentIsMultibranch: boolean | null,
     enqueue: QueueItem[]
   ): void => {
-    const fullName = node.fullName ? normalizeJenkinsJobPath(node.fullName) : path
+    const fullName = normalizeJenkinsJobPath(path)
     if (!fullName) {
-      // Hostile fullName from server (e.g. ".." / traversal): skip safely.
       return
     }
     if (isContainerJob(node)) {
@@ -321,8 +346,7 @@ export async function fetchJenkins(options: JenkinsProviderOptions): Promise<Pro
         const childParentIsMb = isMultibranchContainer(node)
         for (const child of node.jobs) {
           if (!child || typeof child !== 'object') continue
-          const rawChildPath = child.fullName || (child.name ? `${fullName}/${child.name}` : '')
-          const childPath = normalizeJenkinsJobPath(rawChildPath)
+          const childPath = resolveJenkinsChildPath(fullName, child)
           if (!childPath) continue
           if (isContainerJob(child) && !Array.isArray(child.jobs)) {
             if (!visitedContainers.has(childPath)) {
@@ -398,16 +422,14 @@ export async function fetchJenkins(options: JenkinsProviderOptions): Promise<Pro
         failedFolders.push({ path: item.path, reason, rootScope: item.rootScope })
         return
       }
-      // Always process inline children or leaf build using the safe normalized path.
+      // Always anchor paths to the requested/configured path so hostile server fullName values cannot escape scope or shift ID casing.
       if (Array.isArray(parsed.jobs)) {
-        const baseFull = parsed.fullName ? normalizeJenkinsJobPath(parsed.fullName) : item.path
-        if (baseFull) completedFolders.add(baseFull.toLowerCase())
+        const baseFull = item.path
+        completedFolders.add(baseFull.toLowerCase())
         const childParentIsMb = isMultibranchContainer(parsed)
         for (const child of parsed.jobs) {
           if (!child || typeof child !== 'object') continue
-          if (!baseFull) continue
-          const rawChildPath = child.fullName || (child.name ? `${baseFull}/${child.name}` : '')
-          const childPath = normalizeJenkinsJobPath(rawChildPath)
+          const childPath = resolveJenkinsChildPath(baseFull, child)
           if (!childPath) continue
           if (isContainerJob(child) && !Array.isArray(child.jobs)) {
             if (item.depth + 1 < maxDepth && !visitedContainers.has(childPath)) {
@@ -418,8 +440,8 @@ export async function fetchJenkins(options: JenkinsProviderOptions): Promise<Pro
           }
         }
       } else {
-        const baseFull = parsed.fullName ? normalizeJenkinsJobPath(parsed.fullName) : item.path
-        if (baseFull && !isContainerJob(parsed)) {
+        const baseFull = item.path
+        if (!isContainerJob(parsed)) {
           const parts = baseFull.split('/').map((p) => p.trim()).filter(Boolean)
           const folderKey = parts.length >= 2 ? parts.slice(0, -1).join('/').toLowerCase() : baseFull.toLowerCase()
           completedFolders.add(folderKey)

@@ -388,6 +388,25 @@ export class PollingCoordinator {
     const effectiveBaselineDone = new Set<ProviderId>(baselineBefore)
     for (const p of unscopedRebaseline) effectiveBaselineDone.delete(p)
 
+    // Upgrade from v0.3.5 straight to v0.3.7: if Jenkins is in baselineDone and no jenkins:folder:*
+    // scope exists yet, seed baselineScopesBefore from stored Jenkins event IDs so builds finishing
+    // during the upgrade still notify, while folders without stored events stay silent once.
+    // A v0.3.6 state (which already has jenkins:folder:*) is left untouched.
+    if (
+      baselineBefore.has('jenkins') &&
+      !Array.from(baselineScopesBefore).some((s) => s.startsWith('jenkins:folder:'))
+    ) {
+      for (const ev of state.events) {
+        if (ev.provider !== 'jenkins') continue
+        const scope = eventBaselineScope(ev)
+        if (scope) baselineScopesBefore.add(scope)
+      }
+      for (const id of state.seenIds.jenkins) {
+        const scope = eventBaselineScope({ provider: 'jenkins', kind: 'build', repo: '', id })
+        if (scope) baselineScopesBefore.add(scope)
+      }
+    }
+
     const seenUpToBefore = state.seenUpTo
     const correlated = correlateData({
       rawTickets: allRawTickets,

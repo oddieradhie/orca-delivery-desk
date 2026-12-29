@@ -136,14 +136,6 @@ export function parseJenkinsFullNameFromEventId(id: string | undefined): string 
 }
 
 export function eventBaselineScope(ev: Pick<ActivityEvent, 'provider' | 'repo' | 'kind'> & { id?: string }): string | null {
-  if (!ev.repo) return null
-  if (ev.provider === 'github') {
-    const feature = ev.kind === 'mr' || ev.kind === 'note' ? 'pulls' : ev.kind === 'build' ? 'actions' : 'issues'
-    return `github:${ev.repo.toLowerCase()}:${feature}`
-  }
-  if (ev.provider === 'gitlab') {
-    return `gitlab:${ev.repo.toLowerCase()}:mr`
-  }
   if (ev.provider === 'jenkins') {
     const fullName = parseJenkinsFullNameFromEventId(ev.id)
     if (fullName) {
@@ -151,7 +143,15 @@ export function eventBaselineScope(ev: Pick<ActivityEvent, 'provider' | 'repo' |
       const folder = parts.length >= 2 ? parts.slice(0, -1).join('/') : fullName
       return `jenkins:folder:${folder.toLowerCase()}`
     }
-    return `jenkins:folder:${ev.repo.toLowerCase()}`
+    return ev.repo ? `jenkins:folder:${ev.repo.toLowerCase()}` : null
+  }
+  if (!ev.repo) return null
+  if (ev.provider === 'github') {
+    const feature = ev.kind === 'mr' || ev.kind === 'note' ? 'pulls' : ev.kind === 'build' ? 'actions' : 'issues'
+    return `github:${ev.repo.toLowerCase()}:${feature}`
+  }
+  if (ev.provider === 'gitlab') {
+    return `gitlab:${ev.repo.toLowerCase()}:mr`
   }
   return null
 }
