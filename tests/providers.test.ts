@@ -515,10 +515,15 @@ describe('providers (synthetic fixtures)', () => {
         }),
       /redirect/i
     )
+    const requestedConsoleUrls: string[] = []
     const crossOriginBuildFetch: typeof fetch = async (url) => {
       const u = String(url)
       if (u.includes('10.0.0.99')) {
         throw new Error('should not fetch cross-origin consoleText')
+      }
+      if (u.endsWith('/consoleText')) {
+        requestedConsoleUrls.push(u)
+        return makeResponse('Step 1\nERROR build failed\n', { status: 200, headers: { 'Content-Type': 'text/plain' } })
       }
       return makeResponse(
         JSON.stringify({
@@ -542,7 +547,8 @@ describe('providers (synthetic fixtures)', () => {
       fetchImpl: crossOriginBuildFetch
     })
     assert.equal(crossRes.events.length, 1)
-    assert.equal(crossRes.events[0].logSnippet, undefined)
+    assert.deepEqual(requestedConsoleUrls, ['http://10.0.0.10:8080/job/team/job/api-service/13/consoleText'])
+    assert.match(crossRes.events[0].logSnippet ?? '', /ERROR build failed/)
   })
 
   test('configurable sources respect allowPrivateHttp consistently while Jira Cloud stays HTTPS-only', async () => {

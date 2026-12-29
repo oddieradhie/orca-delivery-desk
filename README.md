@@ -230,12 +230,13 @@ All sources are optional and off by default. Enable only the ones you need. The 
 |---|---|
 | Enable Jenkins | on |
 | Jenkins base URL | `https://jenkins.example.invalid` |
-| Jenkins job scope | `team/api-service` (job or multibranch folder, comma-separated) |
+| Jenkins job scope | `team-folder`, `team-folder/sample-service`, or `team-folder/sample-service/main` (comma-separated) |
 | Jenkins username (optional) | `read-only-user` (used with the API token for Basic auth; without a username, Bearer is used) |
 | Token | stored in Orca secrets (`jenkins.token`) |
 | Fetch failed build log excerpts (redacted) | off by default |
 
-- Endpoint read: the Remote API `api/json` with a limited `tree`, including `lastBuild`.
+- Endpoint read: the Remote API `api/json` with a limited `tree`, including `lastBuild`. Child folder and console log requests are always built from your configured Jenkins base URL (never from response URLs).
+- Accepted job scopes (comma-separated): a **folder** (e.g. `team-folder`, walked up to 8 levels / 60 requests per poll, keeping the 40 most recent builds), a **multibranch job** (e.g. `team-folder/sample-service`), or a **single job** (e.g. `team-folder/sample-service/main`). For a branch or job name containing a literal `%2F` (such as `team-folder/sample-service/feature%2Fdemo`), write `%2F` as-is — the plugin encodes it to `%252F` automatically.
 - How to get a token: Jenkins → username (top-right) → **Security** (`/me/security`) → **API Token** → **Add new Token** → **Generate** (`https://www.jenkins.io/doc/book/system-administration/authenticating-scripted-clients/`). Copy it immediately; Jenkins hashes and hides it afterward.
 - Minimum scope: an API token with **Overall/Read** and **Job/Read** only.
 - Log excerpts are opt-in. The plugin reads at most the last **64 KiB** of a log and redacts credentials before showing it.

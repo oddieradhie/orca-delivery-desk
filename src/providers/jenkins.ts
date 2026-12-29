@@ -3,14 +3,19 @@ import { extractTicketKeys } from '../core/correlate'
 import { formatStatusLabel, formatStatusSuffix } from '../core/ticketStatus'
 import {
   extractLogTail,
-  isSameOrigin,
   redactSecrets,
+  sanitizeErrorMessage,
   truncateText,
   validateExternalLink,
   validateServiceUrl
 } from '../core/security'
 import { parseScopeList } from './gitlab'
-import { safeFetchText } from './http'
+import { ProviderHttpError, safeFetchText } from './http'
+
+export const JENKINS_MAX_JOBS = 40
+export const JENKINS_MAX_DEPTH = 8
+export const JENKINS_MAX_REQUESTS = 60
+export const JENKINS_CONCURRENCY = 4
 
 export interface JenkinsProviderOptions {
   settings: DeliverySettings
@@ -19,6 +24,8 @@ export interface JenkinsProviderOptions {
   timeoutMs?: number
   maxJobs?: number
   maxDepth?: number
+  maxRequests?: number
+  concurrency?: number
 }
 
 interface JenkinsChangeItem {
@@ -56,8 +63,53 @@ interface JenkinsJobNode {
   lastBuild?: JenkinsBuild | null
 }
 
+interface CandidateBuild {
+  fullName: string
+  scopePaths: Set<string>
+  build: JenkinsBuild
+  isMultibranchLeaf: boolean
+  timestamp: number
+}
+
 const BUILD_TREE =
   'lastBuild[number,result,building,timestamp,duration,url,displayName,changeSets[items[commitId,msg,author[fullName]]],actions[lastBuiltRevision[SHA1,branch[name]],causes[shortDescription]]]'
+const NODE_TREE = `_class,name,fullName,url,jobs[_class,name,fullName,url,${BUILD_TREE}],${BUILD_TREE}`
+
+export function normalizeJenkinsJobPath(rawPath: string): string | null {
+  const raw = String(rawPath ?? '').trim()
+  if (!raw) return null
+  if (raw.includes('\\') || raw.includes('?') || raw.includes('#')) return null
+  const segments = raw
+    .split('/')
+    .map((s) => s.trim())
+    .filter(Boolean)
+  if (segments.length === 0) return null
+  for (const seg of segments) {
+    if (seg === '.' || seg === '..') return null
+    if (/[\u0000-\u001f\u007f]/.test(seg)) return null
+    try {
+      const decoded = decodeURIComponent(seg)
+      if (decoded === '.' || decoded === '..') return null
+      if (decoded.includes('\\') || decoded.includes('?') || decoded.includes('#')) return null
+      if (/[\u0000-\u001f\u007f]/.test(decoded)) return null
+      if (decoded.split('/').some((p) => p === '.' || p === '..')) return null
+    } catch {
+      return null
+    }
+  }
+  return segments.join('/')
+}
+
+function encodeJenkinsJobSegments(jobPath: string): string {
+  const normalized = normalizeJenkinsJobPath(jobPath)
+  if (!normalized) {
+    throw new Error('Jenkins job path contains invalid segments.')
+  }
+  return normalized
+    .split('/')
+    .map((s) => `job/${encodeURIComponent(s)}`)
+    .join('/')
+}
 
 export function validateJenkinsConfig(settings: DeliverySettings, hasToken: boolean): { ok: boolean; reason?: string } {
   const urlCheck = validateServiceUrl(settings.jenkinsUrl, {
@@ -70,6 +122,9 @@ export function validateJenkinsConfig(settings: DeliverySettings, hasToken: bool
   if (jobs.length === 0) {
     return { ok: false, reason: 'Jenkins job scope is not set.' }
   }
+  if (jobs.some((j) => normalizeJenkinsJobPath(j) === null)) {
+    return { ok: false, reason: 'Jenkins job scope contains an invalid path segment.' }
+  }
   if (!hasToken) {
     return { ok: false, reason: 'The Jenkins token is not saved in Orca secrets.' }
   }
@@ -77,14 +132,16 @@ export function validateJenkinsConfig(settings: DeliverySettings, hasToken: bool
 }
 
 export function buildJenkinsJobApiUrl(baseUrl: string, jobPath: string): string {
-  const segments = jobPath
-    .split('/')
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .map((s) => `job/${encodeURIComponent(s)}`)
-  const prefix = segments.length > 0 ? '/' + segments.join('/') : ''
-  const tree = encodeURIComponent(`_class,name,fullName,url,jobs[_class,name,fullName,url,${BUILD_TREE}],${BUILD_TREE}`)
-  return `${baseUrl}${prefix}/api/json?tree=${tree}`
+  const prefix = '/' + encodeJenkinsJobSegments(jobPath)
+  return `${baseUrl.replace(/\/+$/, '')}${prefix}/api/json?tree=${encodeURIComponent(NODE_TREE)}`
+}
+
+export function buildJenkinsBuildLogUrl(baseUrl: string, jobPath: string, buildNumber: number): string | null {
+  if (!Number.isInteger(buildNumber) || buildNumber < 1) return null
+  const normalized = normalizeJenkinsJobPath(jobPath)
+  if (!normalized) return null
+  const prefix = '/' + normalized.split('/').map((s) => `job/${encodeURIComponent(s)}`).join('/')
+  return `${baseUrl.replace(/\/+$/, '')}${prefix}/${buildNumber}/consoleText`
 }
 
 function buildAuthHeaders(username: string, token: string): Record<string, string> {
@@ -150,14 +207,37 @@ function isContainerJob(node: JenkinsJobNode): boolean {
   return Array.isArray(node.jobs) || cls.includes('multibranch') || cls.includes('folder') || cls.includes('organizationfolder')
 }
 
+function safeDecodeSegment(seg: string): string {
+  try {
+    return decodeURIComponent(seg)
+  } catch {
+    return seg
+  }
+}
+
 function deriveRepoAndBranch(fullName: string, explicitBranch?: string): { repo: string; branch?: string } {
   const parts = fullName.split('/').map((p) => p.trim()).filter(Boolean)
   if (parts.length >= 2) {
-    const branch = explicitBranch || decodeURIComponent(parts[parts.length - 1])
+    const branch = explicitBranch || safeDecodeSegment(parts[parts.length - 1])
     const repo = parts.slice(0, -1).join('/')
     return { repo, branch }
   }
   return { repo: fullName || 'jenkins-job', branch: explicitBranch }
+}
+
+function isFatalJenkinsError(err: unknown): boolean {
+  return err instanceof ProviderHttpError && (err.status === 401 || err.status === 403 || err.status === 429)
+}
+
+async function runWithConcurrency<T>(items: readonly T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
+  let idx = 0
+  const workers = Array.from({ length: Math.min(Math.max(1, limit), items.length) }, async () => {
+    while (idx < items.length) {
+      const current = items[idx++]
+      await fn(current)
+    }
+  })
+  await Promise.all(workers)
 }
 
 export async function fetchJenkins(options: JenkinsProviderOptions): Promise<ProviderFetchResult> {
@@ -173,6 +253,14 @@ export async function fetchJenkins(options: JenkinsProviderOptions): Promise<Pro
   if (jobPaths.length === 0) {
     throw new Error('Jenkins job scope is not set.')
   }
+  const normalizedScopes: string[] = []
+  for (const jp of jobPaths) {
+    const norm = normalizeJenkinsJobPath(jp)
+    if (!norm) {
+      throw new Error(`Jenkins job scope "${jp}" contains an invalid path segment.`)
+    }
+    if (!normalizedScopes.includes(norm)) normalizedScopes.push(norm)
+  }
   const token = options.token?.trim()
   if (!token) {
     throw new Error('The Jenkins token is not available in Orca secrets.')
@@ -180,59 +268,196 @@ export async function fetchJenkins(options: JenkinsProviderOptions): Promise<Pro
 
   const headers = buildAuthHeaders(options.settings.jenkinsUsername, token)
   const extraSecrets = [token]
-  const maxJobs = options.maxJobs ?? 40
-  const maxDepth = options.maxDepth ?? 3
-  const seenJobNames = new Set<string>()
-  const events: Omit<ActivityEvent, 'unread' | 'isBaseline' | 'correlation'>[] = []
-  let inspectedJobs = 0
+  const timeoutMs = options.timeoutMs ?? 12_000
+  const maxJobs = Math.max(1, options.maxJobs ?? JENKINS_MAX_JOBS)
+  const maxDepth = Math.max(0, options.maxDepth ?? JENKINS_MAX_DEPTH)
+  const maxRequests = Math.max(1, options.maxRequests ?? JENKINS_MAX_REQUESTS)
+  const concurrency = Math.max(1, Math.min(options.concurrency ?? JENKINS_CONCURRENCY, 8))
 
-  const visitJobNode = async (node: JenkinsJobNode, fallbackPath: string, depth: number): Promise<void> => {
-    if (inspectedJobs >= maxJobs) return
-    const fullName = node.fullName || fallbackPath
-    if (isContainerJob(node) && depth < maxDepth) {
-      let children = node.jobs
-      if (!children && node.url && isSameOrigin(urlCheck.origin!, node.url)) {
-        try {
-          const childUrl = `${node.url.replace(/\/+$/, '')}/api/json?tree=${encodeURIComponent(`jobs[_class,name,fullName,url,${BUILD_TREE}]`)}`
-          const childRes = await safeFetchText(childUrl, {
-            headers,
-            expectedOrigin: urlCheck.origin!,
-            timeoutMs: options.timeoutMs ?? 12_000,
-            extraSecrets,
-            fetchImpl: options.fetchImpl
-          })
-          const parsed = JSON.parse(childRes.text) as JenkinsJobNode
-          children = parsed.jobs
-        } catch {
-          children = []
+  let requestCount = 0
+  let requestCapHit = false
+  const visitedContainers = new Set<string>()
+  const candidates = new Map<string, CandidateBuild>()
+  const failedFolders: Array<{ path: string; reason: string; rootScope: string }> = []
+  const completedScopes: string[] = []
+  const scopeHasBuilds = new Map<string, boolean>()
+
+  interface QueueItem {
+    path: string
+    depth: number
+    rootScope: string
+    isRoot: boolean
+  }
+
+  const nextLevel: QueueItem[] = normalizedScopes.map((p) => ({
+    path: p,
+    depth: 0,
+    rootScope: p,
+    isRoot: true
+  }))
+
+  const processNode = (node: JenkinsJobNode, path: string, depth: number, rootScope: string, enqueue: QueueItem[]): void => {
+    const fullName = node.fullName ? normalizeJenkinsJobPath(node.fullName) : path
+    if (!fullName) {
+      // Hostile fullName from server (e.g. ".." / traversal): skip safely.
+      return
+    }
+    if (isContainerJob(node)) {
+      if (visitedContainers.has(fullName)) return
+      if (depth >= maxDepth) return
+      if (Array.isArray(node.jobs)) {
+        visitedContainers.add(fullName)
+        for (const child of node.jobs) {
+          if (!child || typeof child !== 'object') continue
+          const rawChildPath = child.fullName || (child.name ? `${fullName}/${child.name}` : '')
+          const childPath = normalizeJenkinsJobPath(rawChildPath)
+          if (!childPath) continue
+          if (isContainerJob(child) && !Array.isArray(child.jobs)) {
+            if (!visitedContainers.has(childPath)) {
+              enqueue.push({ path: childPath, depth: depth + 1, rootScope, isRoot: false })
+            }
+          } else {
+            processNode(child, childPath, depth + 1, rootScope, enqueue)
+          }
         }
-      }
-      for (const child of children ?? []) {
-        if (inspectedJobs >= maxJobs) break
-        const childPath = child.fullName || (child.name ? `${fullName}/${child.name}` : '')
-        if (!childPath) continue
-        if (isContainerJob(child) && !child.jobs && child.url && isSameOrigin(urlCheck.origin!, child.url)) {
-          await visitJobNode(child, childPath, depth + 1)
-        } else {
-          await visitJobNode(child, childPath, depth + 1)
-        }
+      } else {
+        enqueue.push({ path: fullName, depth, rootScope, isRoot: false })
       }
       return
     }
 
-    if (seenJobNames.has(fullName)) return
-    seenJobNames.add(fullName)
-    inspectedJobs += 1
-
     const build = node.lastBuild
     if (!build || typeof build.number !== 'number') return
+    scopeHasBuilds.set(rootScope, true)
+    const existing = candidates.get(fullName)
+    if (existing) {
+      existing.scopePaths.add(rootScope)
+      return
+    }
+    const ts = typeof build.timestamp === 'number' && Number.isFinite(build.timestamp) ? build.timestamp : Date.now()
+    candidates.set(fullName, {
+      fullName,
+      scopePaths: new Set([rootScope]),
+      build,
+      isMultibranchLeaf: depth > 0,
+      timestamp: ts
+    })
+  }
 
+  let fatalError: unknown = null
+  let currentLevel: QueueItem[] = nextLevel
+  while (currentLevel.length > 0 && !fatalError) {
+    const batch: QueueItem[] = []
+    for (const item of currentLevel) {
+      if (!item.isRoot && visitedContainers.has(item.path)) continue
+      batch.push(item)
+    }
+    const upcoming: QueueItem[] = []
+    await runWithConcurrency(batch, concurrency, async (item) => {
+      if (fatalError) return
+      if (!item.isRoot && visitedContainers.has(item.path)) return
+      if (requestCount >= maxRequests) {
+        requestCapHit = true
+        return
+      }
+      requestCount += 1
+      visitedContainers.add(item.path)
+      let parsed: JenkinsJobNode
+      try {
+        const apiUrl = buildJenkinsJobApiUrl(urlCheck.url!, item.path)
+        const res = await safeFetchText(apiUrl, {
+          headers,
+          expectedOrigin: urlCheck.origin!,
+          timeoutMs,
+          extraSecrets,
+          fetchImpl: options.fetchImpl
+        })
+        parsed = JSON.parse(res.text) as JenkinsJobNode
+      } catch (err) {
+        if (item.isRoot || isFatalJenkinsError(err)) {
+          fatalError = err
+          return
+        }
+        const reason = sanitizeErrorMessage(err instanceof Error ? err.message : String(err), extraSecrets)
+        failedFolders.push({ path: item.path, reason, rootScope: item.rootScope })
+        return
+      }
+      if (item.isRoot) {
+        completedScopes.push(`jenkins:scope:${item.path}`)
+      }
+      // Always process inline children or leaf build using the safe normalized path.
+      if (Array.isArray(parsed.jobs)) {
+        for (const child of parsed.jobs) {
+          if (!child || typeof child !== 'object') continue
+          const baseFull = parsed.fullName ? normalizeJenkinsJobPath(parsed.fullName) : item.path
+          if (!baseFull) continue
+          const rawChildPath = child.fullName || (child.name ? `${baseFull}/${child.name}` : '')
+          const childPath = normalizeJenkinsJobPath(rawChildPath)
+          if (!childPath) continue
+          if (isContainerJob(child) && !Array.isArray(child.jobs)) {
+            if (item.depth + 1 < maxDepth && !visitedContainers.has(childPath)) {
+              upcoming.push({ path: childPath, depth: item.depth + 1, rootScope: item.rootScope, isRoot: false })
+            }
+          } else {
+            processNode(child, childPath, item.depth + 1, item.rootScope, upcoming)
+          }
+        }
+      } else {
+        const baseFull = parsed.fullName ? normalizeJenkinsJobPath(parsed.fullName) : item.path
+        if (baseFull && !isContainerJob(parsed)) {
+          processNode(parsed, baseFull, item.depth, item.rootScope, upcoming)
+        }
+      }
+    })
+    currentLevel = upcoming
+  }
+
+  if (fatalError) {
+    throw fatalError
+  }
+
+  // Keep the most recent maxJobs builds by build timestamp.
+  const sortedCandidates = Array.from(candidates.values()).sort((a, b) => {
+    if (a.timestamp !== b.timestamp) return b.timestamp - a.timestamp
+    return a.fullName.localeCompare(b.fullName)
+  })
+  const kept = sortedCandidates.slice(0, maxJobs)
+  const jobCapHit = sortedCandidates.length > maxJobs
+
+  // Fetch optional console log tails ONLY for kept builds, built strictly from configured base URL + job path.
+  const logByFullName = new Map<string, string>()
+  if (options.settings.fetchBuildLogs) {
+    const needLogs = kept.filter((c) => c.build.result === 'FAILURE' || c.build.result === 'UNSTABLE')
+    await runWithConcurrency(needLogs, concurrency, async (c) => {
+      const logUrl = buildJenkinsBuildLogUrl(urlCheck.url!, c.fullName, c.build.number)
+      if (!logUrl) return
+      try {
+        const logRes = await safeFetchText(logUrl, {
+          headers: { ...headers, Accept: 'text/plain' },
+          expectedOrigin: urlCheck.origin!,
+          timeoutMs: Math.min(timeoutMs, 8_000),
+          maxBytes: 64 * 1024,
+          readMode: 'tail',
+          extraSecrets,
+          fetchImpl: options.fetchImpl
+        })
+        const redactedTail = redactSecrets(logRes.text, extraSecrets)
+        const snippet = extractLogTail(redactedTail, 16, 1400, extraSecrets)
+        if (snippet) logByFullName.set(c.fullName, snippet)
+      } catch {
+        // Optional console tail; never fail the whole build event
+      }
+    })
+  }
+
+  const events: Omit<ActivityEvent, 'unread' | 'isBaseline' | 'correlation'>[] = kept.map((c) => {
+    const build = c.build
+    const fullName = c.fullName
     const status = mapBuildResult(build)
     const meta = extractBuildShaAndBranch(build)
-    const isMultibranchLeaf = depth > 0
-    const derived = isMultibranchLeaf ? deriveRepoAndBranch(fullName, meta.branch) : { repo: fullName, branch: meta.branch }
+    const derived = c.isMultibranchLeaf ? deriveRepoAndBranch(fullName, meta.branch) : { repo: fullName, branch: meta.branch }
     const commits = build.changeSets?.flatMap((cs) => cs.items ?? []) ?? []
-    const commitMsgs = commits.map((c) => c.msg ?? '').filter(Boolean).join(' | ')
+    const commitMsgs = commits.map((cm) => cm.msg ?? '').filter(Boolean).join(' | ')
     const commitAuthor = commits[0]?.author?.fullName
 
     const hintText = [fullName, build.displayName ?? '', meta.branch ?? '', meta.cause ?? '', commitMsgs].join(' ')
@@ -246,39 +471,12 @@ export async function fetchJenkins(options: JenkinsProviderOptions): Promise<Pro
       meta.sha ? `SHA: ${meta.sha.slice(0, 12)}` : ''
     ].filter(Boolean)
 
-    let logSnippet: string | undefined
-    const buildUrl = build.url && isSameOrigin(urlCheck.origin!, build.url) ? build.url.replace(/\/+$/, '') : undefined
-    if (
-      options.settings.fetchBuildLogs &&
-      buildUrl &&
-      (build.result === 'FAILURE' || build.result === 'UNSTABLE')
-    ) {
-      try {
-        // M3: Stream large console logs through fixed 64 KiB tail ring buffer (with or without Content-Length),
-        // then redact secrets strictly before selecting lines or returning snippets.
-        const logRes = await safeFetchText(`${buildUrl}/consoleText`, {
-          headers: { ...headers, Accept: 'text/plain' },
-          expectedOrigin: urlCheck.origin!,
-          timeoutMs: options.timeoutMs ?? 8_000,
-          maxBytes: 64 * 1024,
-          readMode: 'tail',
-          extraSecrets,
-          fetchImpl: options.fetchImpl
-        })
-        const redactedTail = redactSecrets(logRes.text, extraSecrets)
-        const snippet = extractLogTail(redactedTail, 16, 1400, extraSecrets)
-        if (snippet) logSnippet = snippet
-      } catch {
-        // Optional console tail; never fail the whole build event
-      }
-    }
-
     const durationSec = typeof build.duration === 'number' && build.duration > 0 ? Math.round(build.duration / 1000) : null
     const subParts = [derived.repo]
     if (derived.branch) subParts.push(derived.branch)
     if (durationSec !== null) subParts.push(`${durationSec} s`)
 
-    events.push({
+    return {
       id: `jenkins:build:${fullName}:${build.number}:${build.building ? 'RUNNING' : (build.result ?? 'UNKNOWN')}`,
       provider: 'jenkins',
       ticketKey: guessedKey,
@@ -287,7 +485,7 @@ export async function fetchJenkins(options: JenkinsProviderOptions): Promise<Pro
       author: redactSecrets(commitAuthor || derived.repo, extraSecrets),
       subtitle: subParts.join(' · '),
       body: bodyParts.join('\n') || `Build #${build.number} on ${fullName} has status ${status.label}.`,
-      logSnippet,
+      logSnippet: logByFullName.get(fullName),
       url: validateExternalLink(build.url),
       repo: derived.repo,
       branch: derived.branch,
@@ -295,22 +493,37 @@ export async function fetchJenkins(options: JenkinsProviderOptions): Promise<Pro
       buildNumber: build.number,
       stateLabel: status.label,
       stateTone: status.tone,
-      timestamp: typeof build.timestamp === 'number' && Number.isFinite(build.timestamp) ? build.timestamp : Date.now()
-    })
+      timestamp: c.timestamp
+    }
+  })
+
+  const notices: string[] = []
+  const failedFolderSet = new Set(failedFolders.map((f) => f.rootScope))
+  for (const ff of failedFolders.slice(0, 3)) {
+    notices.push(`Could not read Jenkins folder "${ff.path}": ${ff.reason}`)
+  }
+  if (failedFolders.length > 3) {
+    notices.push(`${failedFolders.length - 3} more Jenkins folder(s) could not be read.`)
+  }
+  if (requestCapHit) {
+    notices.push(`Reached Jenkins request limit (${maxRequests} requests); some folders were not checked.`)
+  }
+  if (jobCapHit) {
+    notices.push(`Showing the ${maxJobs} most recent of ${sortedCandidates.length} Jenkins builds.`)
+  }
+  for (const scope of normalizedScopes) {
+    if (!scopeHasBuilds.get(scope) && !failedFolderSet.has(scope) && !requestCapHit) {
+      notices.push(`No builds found in ${scope}. Check the job or folder path.`)
+    }
   }
 
-  for (const jobPath of jobPaths) {
-    const apiUrl = buildJenkinsJobApiUrl(urlCheck.url, jobPath)
-    const res = await safeFetchText(apiUrl, {
-      headers,
-      expectedOrigin: urlCheck.origin,
-      timeoutMs: options.timeoutMs ?? 12_000,
-      extraSecrets,
-      fetchImpl: options.fetchImpl
-    })
-    const rootNode = JSON.parse(res.text) as JenkinsJobNode
-    await visitJobNode(rootNode, jobPath, 0)
+  return {
+    tickets: [],
+    events,
+    completedScopes,
+    ...(failedFolders.length > 0
+      ? { failedFeatures: failedFolders.map((f) => ({ repo: f.path, kinds: ['build' as const] })) }
+      : {}),
+    ...(notices.length > 0 ? { notice: notices.join(' ') } : {})
   }
-
-  return { tickets: [], events }
 }

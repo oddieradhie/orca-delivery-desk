@@ -247,17 +247,26 @@ export class PollingCoordinator {
             this.lastRawTickets[p] = [...result.tickets, ...keptTickets]
           } else if (failedByRepo.size > 0) {
             const active = result.activeRepos ? new Set(result.activeRepos.map((r) => r.toLowerCase())) : null
+            const matchesFailed = (repoLower: string, kind: ActivityEvent['kind']): boolean => {
+              if (failedByRepo.get(repoLower)?.has(kind)) return true
+              if (p === 'jenkins') {
+                for (const [fk, kinds] of failedByRepo) {
+                  if (kinds.has(kind) && repoLower.startsWith(`${fk}/`)) return true
+                }
+              }
+              return false
+            }
             const keptEvents = this.lastRawEvents[p].filter((e) => {
               if (!e.repo) return false
               const repoLower = e.repo.toLowerCase()
               if (active && !active.has(repoLower)) return false
-              return Boolean(failedByRepo.get(repoLower)?.has(e.kind)) && e.timestamp >= failedCutoffMs
+              return matchesFailed(repoLower, e.kind) && e.timestamp >= failedCutoffMs
             })
             const keptTickets = this.lastRawTickets[p].filter((t) => {
               if (!t.repo) return false
               const repoLower = t.repo.toLowerCase()
               if (active && !active.has(repoLower)) return false
-              return Boolean(failedByRepo.get(repoLower)?.has('ticket')) && t.updatedAt >= failedCutoffMs
+              return matchesFailed(repoLower, 'ticket') && t.updatedAt >= failedCutoffMs
             })
             this.lastRawEvents[p] = [...result.events, ...keptEvents]
             this.lastRawTickets[p] = [...result.tickets, ...keptTickets]
