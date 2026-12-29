@@ -4135,7 +4135,7 @@
   function isJenkinsBuildStartReady() {
     const jb = state.jenkinsBuild;
     if (!jb || jb.loading || jb.starting || !jb.form || !jb.form.canBuild || !jb.form.formId) return false;
-    if (jb.result && jb.result.ok) return false;
+    if (jb.result && (jb.result.ok || jb.result.code === 'unconfirmed')) return false;
     if (jb.form.isProduction) {
       return String(jb.prodConfirm || '').trim() === String(jb.form.jobDisplayName || '').trim();
     }
@@ -4203,7 +4203,7 @@
         }
       }
       if (jb.result) {
-        const resOpenUrl = jb.result.openInJenkinsUrl ? safeHref(jb.result.openInJenkinsUrl) : '';
+        const resOpenUrl = safeHref(jb.result.openInJenkinsUrl || (form && form.openInJenkinsUrl) || '');
         body += '<div class="hint-box ' + (jb.result.ok ? 'ok' : 'warn') + '" role="' + (jb.result.ok ? 'status' : 'alert') + '" data-jk-result="true">' +
           esc(jb.result.message || '') +
           (resOpenUrl && !jb.result.ok ? '<div style="margin-top:6px"><button type="button" class="textbtn" data-action="open-external" data-url="' + esc(resOpenUrl) + '">' + icon('external', 13) + 'Open in Jenkins</button></div>' : '') +
@@ -4212,9 +4212,10 @@
     }
     body += '</div>';
 
+    const accepted = Boolean(jb.result && jb.result.ok);
     const footer =
-      '<button type="button" class="btn" data-action="close-layer" data-jk-cancel="true">Cancel</button>' +
-      (form && form.canBuild
+      '<button type="button" class="btn" data-action="close-layer" data-jk-cancel="true">' + (accepted ? 'Close' : 'Cancel') + '</button>' +
+      (form && form.canBuild && !accepted
         ? '<button type="button" class="btn primary" data-action="submit-jenkins-build"' + (isJenkinsBuildStartReady() ? '' : ' disabled') + '>' + (jb.starting ? 'Starting…' : 'Start build') + '</button>'
         : '');
 
@@ -4268,22 +4269,34 @@
     const jb = state.jenkinsBuild;
     if (!isJenkinsBuildStartReady()) return;
     const form = jb.form;
+    const formId = form.formId;
+    const reqId = ++jb.reqId;
+    const jobLabel = form.jobDisplayName || form.decodedJobPath || form.jobPath || 'Jenkins job';
+    const payload = {
+      formId,
+      values: { ...jb.values },
+      ...(form.isProduction ? { confirmJobName: String(jb.prodConfirm || '').trim() } : {})
+    };
     jb.starting = true;
     jb.result = null;
     renderJenkinsBuildDialog();
+    let res;
     try {
-      const res = await req('delivery.startJenkinsBuild', {
-        formId: form.formId,
-        values: { ...jb.values }
-      });
-      if (state.drawerKind !== 'jenkinsBuild') return;
-      jb.starting = false;
-      jb.result = res;
-    } catch (err) {
-      if (state.drawerKind !== 'jenkinsBuild') return;
-      jb.starting = false;
-      jb.result = { ok: false, message: safeErrText(err) };
+      res = await req('delivery.startJenkinsBuild', payload, { timeoutMs: 60000 });
+    } catch {
+      res = {
+        ok: false,
+        code: 'unconfirmed',
+        message: 'Jenkins did not confirm the build. Check Jenkins before you try again.',
+        ...(form.openInJenkinsUrl ? { openInJenkinsUrl: form.openInJenkinsUrl } : {})
+      };
     }
+    if (state.drawerKind !== 'jenkinsBuild' || state.jenkinsBuild.reqId !== reqId || !state.jenkinsBuild.form || state.jenkinsBuild.form.formId !== formId) {
+      toast(jobLabel + ': ' + ((res && res.message) || 'Check Jenkins for the build outcome.'));
+      return;
+    }
+    jb.starting = false;
+    jb.result = res;
     renderJenkinsBuildDialog();
   }
 

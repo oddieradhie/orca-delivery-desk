@@ -13,6 +13,7 @@ import { normalizeJenkinsJobPath } from './jenkins'
 
 export const JENKINS_BUILD_FORM_TTL_MS = 10 * 60_000
 export const JENKINS_BUILD_MAX_STRING_LENGTH = 2000
+export const JENKINS_BUILD_QUEUE_DEADLINE_MS = 20_000
 export const JENKINS_BUILD_QUEUE_POLL_DELAYS_MS: readonly number[] = [1500, 3000, 4500, 5000, 6000]
 
 export const SUPPORTED_JENKINS_PARAM_TYPES = [
@@ -199,7 +200,9 @@ export function isSupportedJenkinsParamType(type: unknown): type is SupportedJen
 
 export function extractJenkinsParameters(
   properties: RawJenkinsJobMeta['property']
-): { ok: true; parameters: JenkinsBuildParameterDef[] } | { ok: false; unsupportedName: string; unsupportedType: string } {
+):
+  | { ok: true; parameters: JenkinsBuildParameterDef[] }
+  | { ok: false; code: 'unsupported_parameter' | 'default_too_long'; message: string; unsupportedName: string; unsupportedType: string } {
   const out: JenkinsBuildParameterDef[] = []
   const seen = new Set<string>()
   for (const prop of properties ?? []) {
@@ -211,7 +214,14 @@ export function extractJenkinsParameters(
       if (!name) continue
       if (!isSupportedJenkinsParamType(type)) {
         // Never inspect or return defaultParameterValue for unsupported types (e.g. password/credentials).
-        return { ok: false, unsupportedName: name, unsupportedType: type || 'Unknown' }
+        const t = type || 'Unknown'
+        return {
+          ok: false,
+          code: 'unsupported_parameter',
+          unsupportedName: name,
+          unsupportedType: t,
+          message: `This job uses unsupported parameter "${name}" (${t}). Start it in Jenkins instead.`
+        }
       }
       if (seen.has(name)) continue
       seen.add(name)
@@ -228,7 +238,16 @@ export function extractJenkinsParameters(
         out.push({ name, type, description, choices, defaultValue })
       } else {
         const rawVal = def.defaultParameterValue?.value
-        const strVal = rawVal !== undefined && rawVal !== null ? String(rawVal).slice(0, JENKINS_BUILD_MAX_STRING_LENGTH) : ''
+        const strVal = rawVal !== undefined && rawVal !== null ? String(rawVal) : ''
+        if (strVal.length > JENKINS_BUILD_MAX_STRING_LENGTH) {
+          return {
+            ok: false,
+            code: 'default_too_long',
+            unsupportedName: name,
+            unsupportedType: type,
+            message: `Default value for parameter "${name}" exceeds the ${JENKINS_BUILD_MAX_STRING_LENGTH}-character limit. Start this build in Jenkins instead.`
+          }
+        }
         out.push({ name, type, description, defaultValue: strVal })
       }
     }
@@ -285,24 +304,39 @@ export function validateJenkinsBuildValues(
 
 export function markSelfStartedJenkinsEvents(
   events: Omit<ActivityEvent, 'unread' | 'isBaseline' | 'correlation'>[],
-  entries: readonly JenkinsSelfStartedEntry[] | undefined,
+  entries: JenkinsSelfStartedEntry[] | undefined,
   now = Date.now()
 ): Omit<ActivityEvent, 'unread' | 'isBaseline' | 'correlation'>[] {
   if (!entries || entries.length === 0) return events
   const active = entries.filter((e) => now - e.startedAt <= 60 * 60_000)
   if (active.length === 0) return events
-  return events.map((ev) => {
-    if (ev.provider !== 'jenkins' || ev.kind !== 'build' || !ev.id.endsWith(':RUNNING')) return ev
+  // Match ascending by buildNumber so a minBuildNumber-only entry locks onto the FIRST matching build only.
+  const matchedIds = new Set<string>()
+  const runningCandidates = events
+    .filter((ev) => ev.provider === 'jenkins' && ev.kind === 'build' && ev.id.endsWith(':RUNNING') && typeof ev.buildNumber === 'number')
+    .sort((a, b) => (a.buildNumber ?? 0) - (b.buildNumber ?? 0))
+  for (const ev of runningCandidates) {
     const fullName = parseJenkinsFullNameFromEventId(ev.id)
-    if (!fullName || typeof ev.buildNumber !== 'number') return ev
-    const matched = active.some((entry) => {
-      if (entry.jobPath !== fullName) return false
-      if (entry.buildNumber !== undefined) return ev.buildNumber === entry.buildNumber
-      if (entry.minBuildNumber !== undefined) return ev.buildNumber! >= entry.minBuildNumber
-      return false
-    })
-    return matched ? { ...ev, selfAuthored: true } : ev
-  })
+    if (!fullName || typeof ev.buildNumber !== 'number') continue
+    const exactEntry = active.find((entry) => entry.jobPath === fullName && entry.buildNumber === ev.buildNumber)
+    if (exactEntry) {
+      matchedIds.add(ev.id)
+      continue
+    }
+    const pendingEntry = active.find(
+      (entry) =>
+        entry.jobPath === fullName &&
+        entry.buildNumber === undefined &&
+        entry.minBuildNumber !== undefined &&
+        ev.buildNumber! >= entry.minBuildNumber
+    )
+    if (pendingEntry) {
+      pendingEntry.buildNumber = ev.buildNumber
+      delete pendingEntry.minBuildNumber
+      matchedIds.add(ev.id)
+    }
+  }
+  return events.map((ev) => (matchedIds.has(ev.id) ? { ...ev, selfAuthored: true } : ev))
 }
 
 export async function fetchJenkinsJobBuildForm(options: {
@@ -419,8 +453,8 @@ export async function fetchJenkinsJobBuildForm(options: {
         ok: true,
         canBuild: false,
         mode: 'live',
-        code: 'unsupported_parameter',
-        message: `This job uses unsupported parameter "${paramsRes.unsupportedName}" (${paramsRes.unsupportedType}). Start it in Jenkins instead.`,
+        code: paramsRes.code,
+        message: paramsRes.message,
         jobPath: options.jobPath,
         decodedJobPath,
         jobDisplayName: shortName,
@@ -457,8 +491,11 @@ export async function triggerJenkinsBuild(options: {
   openInJenkinsUrl?: string
   fetchImpl?: typeof fetch
   timeoutMs?: number
+  queueDeadlineMs?: number
   queuePollDelaysMs?: readonly number[]
   sleepImpl?: (ms: number) => Promise<void>
+  nowImpl?: () => number
+  onAccepted?: (info: { queueId?: string }) => Promise<void> | void
 }): Promise<JenkinsBuildStartResult> {
   const urlCheck = validateServiceUrl(options.settings.jenkinsUrl, {
     allowLocalHttp: options.settings.allowLocalHttp,
@@ -559,6 +596,9 @@ export async function triggerJenkinsBuild(options: {
   }
 
   const queueId = parseJenkinsQueueIdFromLocation(postRes.headers.get('location'))
+  if (options.onAccepted) {
+    await options.onAccepted({ queueId: queueId ?? undefined })
+  }
   if (!queueId) {
     return {
       ok: true,
@@ -572,15 +612,22 @@ export async function triggerJenkinsBuild(options: {
   const queueUrl = buildJenkinsQueueItemUrl(urlCheck.url, queueId)
   const delays = options.queuePollDelaysMs ?? JENKINS_BUILD_QUEUE_POLL_DELAYS_MS
   const sleep = options.sleepImpl ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
+  const nowFn = options.nowImpl ?? Date.now
+  const deadline = nowFn() + (options.queueDeadlineMs ?? JENKINS_BUILD_QUEUE_DEADLINE_MS)
 
   if (queueUrl) {
     for (let i = 0; i < delays.length; i += 1) {
-      if (delays[i] > 0) await sleep(delays[i])
+      const remainingBeforeWait = deadline - nowFn()
+      if (remainingBeforeWait <= 0) break
+      const waitMs = Math.min(delays[i], remainingBeforeWait)
+      if (waitMs > 0) await sleep(waitMs)
+      const remainingForRead = deadline - nowFn()
+      if (remainingForRead <= 0) break
       try {
         const qRes = await safeFetchText(queueUrl, {
           headers: buildJenkinsBasicHeaders(options.settings.jenkinsUsername, options.token),
           expectedOrigin: urlCheck.origin,
-          timeoutMs: Math.min(options.timeoutMs ?? 8_000, 8_000),
+          timeoutMs: Math.min(options.timeoutMs ?? 8_000, 8_000, remainingForRead),
           extraSecrets,
           fetchImpl: options.fetchImpl
         })

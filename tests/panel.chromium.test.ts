@@ -7503,8 +7503,14 @@ window.orca.shell.openExternal = async function (url) {
           ]
         };
       };
-      window.__handlers['delivery.startJenkinsBuild'] = async function (input) {
-        window.__startCalls.push(input);
+      window.__handlers['delivery.startJenkinsBuild'] = async function (input, options) {
+        window.__startCalls.push({ input, timeoutMs: options && options.timeoutMs });
+        if (window.__startMode === 'throw') {
+          throw new Error('Host timeout');
+        }
+        if (window.__startMode === 'delay') {
+          return new Promise((resolve) => { window.__resolveDelayedStart = resolve; });
+        }
         return { ok: true, mode: 'live', status: 'started', buildNumber: 11, queueId: '77', message: 'Build #11 started.' };
       };
     `
@@ -7563,16 +7569,42 @@ window.orca.shell.openExternal = async function (url) {
       assert.equal(await page.evaluate<boolean>('document.documentElement.scrollWidth <= window.innerWidth + 1'), true, 'overflow at 320 px')
       await click(page, '[data-action="submit-jenkins-build"]')
       await waitFor(page, 'Boolean(document.querySelector(\'[data-jk-result]\'))')
-      assert.equal(await page.evaluate<string>(`document.querySelector('[data-jk-result]').textContent`), 'Build #11 started.')
-      assert.equal(await page.evaluate<number>('window.__startCalls.length'), 1)
+      const afterStart = await page.evaluate<{ result: string; cancelLabel: string; hasStartBtn: boolean; timeoutMs: number | null; count: number }>(`(() => ({
+        result: document.querySelector('[data-jk-result]').textContent,
+        cancelLabel: document.querySelector('[data-jk-cancel="true"]').textContent,
+        hasStartBtn: Boolean(document.querySelector('[data-action="submit-jenkins-build"]')),
+        timeoutMs: window.__startCalls[0] && window.__startCalls[0].timeoutMs,
+        count: window.__startCalls.length
+      }))()`)
+      assert.equal(afterStart.result, 'Build #11 started.')
+      assert.equal(afterStart.cancelLabel, 'Close')
+      assert.equal(afterStart.hasStartBtn, false)
+      assert.equal(afterStart.timeoutMs, 60000)
+      assert.equal(afterStart.count, 1)
 
-      // Close and open production job -> warning shown, Start build disabled until job name typed.
+      // Late response from closed dialog must NOT overwrite second dialog, and shows a toast with the first job name.
       await click(page, '[data-jk-cancel="true"]')
       await waitFor(page, '!document.querySelector(\'[data-jenkins-build-dialog]\')')
+      await page.evaluate(`window.__startMode = 'delay'`)
+      await click(page, '.detail .event [data-action="open-jenkins-build"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-jk-param="TAG"]\'))')
+      await click(page, '[data-action="submit-jenkins-build"]')
+      await waitFor(page, 'window.__startCalls.length === 2')
+      await click(page, '[data-jk-cancel="true"]')
       await click(page, '[data-action="choose-event"][data-id="jenkins:build:team/prod/release-api:11:SUCCESS"]')
       await waitFor(page, 'Boolean(document.querySelector(\'.detail .event [data-action="open-jenkins-build"]\'))')
       await click(page, '.detail .event [data-action="open-jenkins-build"]')
       await waitFor(page, 'Boolean(document.querySelector(\'[data-jk-prod-warning]\'))')
+      await page.evaluate(`window.__resolveDelayedStart({ ok: true, mode: 'live', status: 'started', buildNumber: 99, message: 'Build #99 started.' })`)
+      await page.evaluate(`new Promise((r) => setTimeout(r, 50))`)
+      const staleCheck = await page.evaluate<{ hasResult: boolean; toastText: string }>(`(() => ({
+        hasResult: Boolean(document.querySelector('[data-jk-result]')),
+        toastText: document.getElementById('toast').textContent || ''
+      }))()`)
+      assert.equal(staleCheck.hasResult, false, 'first job result must not bleed into second dialog')
+      assert.ok(staleCheck.toastText.includes('deploy-api') && staleCheck.toastText.includes('Build #99 started.'), `unexpected toast: ${staleCheck.toastText}`)
+
+      // Production warning check & thrown error -> unconfirmed + Start build disabled.
       assert.equal(await page.evaluate<boolean>(`document.querySelector('[data-action="submit-jenkins-build"]').disabled`), true)
       await page.evaluate(`(() => {
         const inp = document.querySelector('[data-jk-confirm-prod="true"]');
@@ -7580,6 +7612,17 @@ window.orca.shell.openExternal = async function (url) {
         inp.dispatchEvent(new Event('input', { bubbles: true }));
       })()`)
       assert.equal(await page.evaluate<boolean>(`document.querySelector('[data-action="submit-jenkins-build"]').disabled`), false)
+      await page.evaluate(`window.__startMode = 'throw'`)
+      await click(page, '[data-action="submit-jenkins-build"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-jk-result]\'))')
+      const errCheck = await page.evaluate<{ text: string; startDisabled: boolean; sentConfirm: string | undefined }>(`(() => ({
+        text: document.querySelector('[data-jk-result]').textContent,
+        startDisabled: document.querySelector('[data-action="submit-jenkins-build"]').disabled,
+        sentConfirm: window.__startCalls[2] && window.__startCalls[2].input && window.__startCalls[2].input.confirmJobName
+      }))()`)
+      assert.equal(errCheck.text, 'Jenkins did not confirm the build. Check Jenkins before you try again.')
+      assert.equal(errCheck.startDisabled, true)
+      assert.equal(errCheck.sentConfirm, 'release-api')
       assert.equal(await page.evaluate<number>('window.__xss'), 0)
     } finally {
       await page.close()

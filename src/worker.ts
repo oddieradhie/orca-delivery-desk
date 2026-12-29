@@ -2560,6 +2560,15 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
 
     if (mode === 'demo') {
+      const demoDisplay = shortJenkinsJobDisplayName(form.jobPath, form.branch)
+      if (isProductionJenkinsPath(decodeJenkinsJobPath(form.jobPath)) && String(input?.confirmJobName ?? '').trim() !== demoDisplay) {
+        return {
+          ok: false,
+          mode: 'demo',
+          code: 'prod_confirm_required',
+          message: `Type "${demoDisplay}" to confirm starting this production build.`
+        }
+      }
       const validated = validateJenkinsBuildValues(form.parameters, input?.values)
       if (!validated.ok) {
         return { ok: false, mode: 'demo', code: 'invalid_values', message: validated.message }
@@ -2637,6 +2646,19 @@ export default function activate(orca: OrcaWorkerApi): void {
       return { ok: false, mode: 'live', code: 'token_changed', message: 'The Jenkins token changed since the form was opened. Reopen Build now.' }
     }
 
+    const expectedDisplayName = shortJenkinsJobDisplayName(form.jobPath, form.branch)
+    if (
+      isProductionJenkinsPath(decodeJenkinsJobPath(form.jobPath)) &&
+      String(input?.confirmJobName ?? '').trim() !== expectedDisplayName
+    ) {
+      return {
+        ok: false,
+        mode: 'live',
+        code: 'prod_confirm_required',
+        message: `Type "${expectedDisplayName}" to confirm starting this production build.`
+      }
+    }
+
     const validated = validateJenkinsBuildValues(form.parameters, input?.values)
     if (!validated.ok) {
       return { ok: false, mode: 'live', code: 'invalid_values', message: validated.message }
@@ -2655,6 +2677,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     // Consume formId strictly before the POST so a double click can never send two POSTs.
     jenkinsBuildForms.delete(formId)
     inFlightJenkinsBuilds.add(jobKey)
+    let acceptedEntry: { jobPath: string; buildNumber?: number; minBuildNumber?: number; startedAt: number } | null = null
     let res: JenkinsBuildStartResult
     try {
       res = await triggerJenkinsBuild({
@@ -2663,27 +2686,34 @@ export default function activate(orca: OrcaWorkerApi): void {
         jobPath: form.jobPath,
         encodedParams: validated.encoded,
         hasParameters: form.parameters.length > 0,
-        openInJenkinsUrl: form.openInJenkinsUrl
+        openInJenkinsUrl: form.openInJenkinsUrl,
+        onAccepted: async () => {
+          const startedAt = Date.now()
+          acceptedEntry = {
+            jobPath: form.jobPath,
+            minBuildNumber: (form.lastBuildNumber ?? 0) + 1,
+            startedAt
+          }
+          const prevList = (liveState.selfStartedJenkinsBuilds ?? []).filter((e) => startedAt - e.startedAt <= 60 * 60_000)
+          prevList.push(acceptedEntry)
+          liveState.selfStartedJenkinsBuilds = prevList.slice(-50)
+          await persistModeState('live')
+        }
       })
     } finally {
       inFlightJenkinsBuilds.delete(jobKey)
     }
 
-    if (res.ok) {
-      const startedAt = Date.now()
-      const prevList = (liveState.selfStartedJenkinsBuilds ?? []).filter((e) => startedAt - e.startedAt <= 60 * 60_000)
-      prevList.push({
-        jobPath: form.jobPath,
-        ...(res.buildNumber !== undefined ? { buildNumber: res.buildNumber } : { minBuildNumber: (form.lastBuildNumber ?? 0) + 1 }),
-        startedAt
-      })
-      liveState.selfStartedJenkinsBuilds = prevList.slice(-50)
-      if (res.buildNumber !== undefined) {
-        const seen = new Set(liveState.seenIds.jenkins)
-        seen.add(`jenkins:build:${form.jobPath}:${res.buildNumber}:RUNNING`)
-        liveState.seenIds.jenkins = Array.from(seen)
-      }
+    if (acceptedEntry && res.buildNumber !== undefined) {
+      const entry = acceptedEntry as { jobPath: string; buildNumber?: number; minBuildNumber?: number; startedAt: number }
+      entry.buildNumber = res.buildNumber
+      delete entry.minBuildNumber
+      const seen = new Set(liveState.seenIds.jenkins)
+      seen.add(`jenkins:build:${form.jobPath}:${res.buildNumber}:RUNNING`)
+      liveState.seenIds.jenkins = Array.from(seen)
       await persistModeState('live')
+    }
+    if (res.ok) {
       // Poll Jenkins once so the started build appears in Activity without turning start success into a failure.
       if (!poller.isRunning() && !disposed) {
         void (async () => {

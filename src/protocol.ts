@@ -749,6 +749,7 @@ export interface JenkinsBuildFormResult {
 export interface JenkinsBuildStartRequest {
   formId: string
   values: Record<string, boolean | string>
+  confirmJobName?: string
 }
 
 export interface JenkinsBuildStartResult {

@@ -11,6 +11,7 @@ import {
 import { LIVE_STORAGE_KEY, createEmptyModeState } from '../src/core/store'
 import {
   JENKINS_BUILD_FORM_TTL_MS,
+  type JenkinsSelfStartedEntry,
   buildJenkinsTriggerUrl,
   extractJenkinsParameters,
   fetchJenkinsJobBuildForm,
@@ -85,6 +86,18 @@ describe('v0.3.7 Jenkins Build now helpers', () => {
     ])
     assert.equal(good.ok, true)
     if (!good.ok) return
+
+    const tooLong = extractJenkinsParameters([
+      {
+        parameterDefinitions: [
+          { name: 'BIG_DEFAULT', type: 'TextParameterDefinition', description: 'long', defaultParameterValue: { value: 'x'.repeat(2001) } }
+        ]
+      }
+    ])
+    assert.equal(tooLong.ok, false)
+    if (!tooLong.ok) {
+      assert.equal(tooLong.code, 'default_too_long')
+    }
 
     const okVals = validateJenkinsBuildValues(good.parameters, { DRY_RUN: false, ENV: 'dev', TAG: '', NOTES: 'a\nb' })
     assert.equal(okVals.ok, true)
@@ -177,6 +190,45 @@ describe('v0.3.7 Jenkins Build now helpers', () => {
       assert.equal(res.message, 'Jenkins did not confirm the build. Check Jenkins before you try again.')
     }
 
+    // Queue deadline covers waits + reads and onAccepted fires BEFORE queue polling.
+    const order: string[] = []
+    let fakeNow = 1000
+    let queueReads = 0
+    const cappedQueue = await triggerJenkinsBuild({
+      settings: BASE_SETTINGS,
+      token: 'jk-tok',
+      jobPath: 'team/dev/api',
+      encodedParams: new URLSearchParams(),
+      hasParameters: false,
+      queueDeadlineMs: 20_000,
+      queuePollDelaysMs: [5_000, 10_000, 10_000],
+      nowImpl: () => fakeNow,
+      sleepImpl: async (ms) => {
+        order.push(`sleep:${ms}`)
+        fakeNow += ms
+      },
+      onAccepted: async () => {
+        order.push('accepted')
+      },
+      fetchImpl: async (_input, init) => {
+        if (init?.method === 'POST') {
+          order.push('post')
+          return new Response('', { status: 201, headers: { Location: 'https://jenkins.example.invalid/jenkins/queue/item/55/' } })
+        }
+        queueReads += 1
+        order.push(`queue:${queueReads}`)
+        const remaining = 21_000 - fakeNow
+        fakeNow += Math.min(4_000, Math.max(0, remaining))
+        return jsonRes({})
+      }
+    })
+    assert.equal(cappedQueue.ok, true)
+    assert.equal(cappedQueue.status, 'queued')
+    assert.equal(order[0], 'post')
+    assert.equal(order[1], 'accepted', 'onAccepted must run right after POST before queue reads')
+    assert.ok(fakeNow - 1000 <= 20_000, `queue follow-up exceeded deadline: ${fakeNow - 1000} ms`)
+    assert.equal(queueReads, 2, 'loop must stop once total deadline is exhausted')
+
     // 401, 403, 404, 409, 429 each get plain messages.
     const statusExpect: Array<[number, string, RegExp]> = [
       [401, 'unauthorized', /401/],
@@ -200,11 +252,24 @@ describe('v0.3.7 Jenkins Build now helpers', () => {
     }
   })
 
-  test('self-started build suppresses RUNNING notification only while final result notifies', () => {
+  test('self-started build suppresses only the FIRST matching RUNNING build while colleagues and final results notify', () => {
     const now = Date.now()
-    const entries = [{ jobPath: 'team/dev/api', minBuildNumber: 50, startedAt: now }]
+    const entries: JenkinsSelfStartedEntry[] = [{ jobPath: 'team/dev/api', minBuildNumber: 50, startedAt: now }]
     const marked = markSelfStartedJenkinsEvents(
       [
+        {
+          id: 'jenkins:build:team/dev/api:51:RUNNING',
+          provider: 'jenkins',
+          ticketKey: null,
+          kind: 'build',
+          title: 'Build #51 running',
+          author: 'team/dev/api',
+          subtitle: 's',
+          body: 'b',
+          repo: 'team/dev/api',
+          buildNumber: 51,
+          timestamp: now + 500
+        },
         {
           id: 'jenkins:build:team/dev/api:50:RUNNING',
           provider: 'jenkins',
@@ -235,8 +300,11 @@ describe('v0.3.7 Jenkins Build now helpers', () => {
       entries,
       now
     )
-    assert.equal(marked[0].selfAuthored, true)
-    assert.equal(marked[1].selfAuthored, undefined)
+    assert.equal(marked[0].selfAuthored, undefined, 'colleague build #51 must NOT be silenced')
+    assert.equal(marked[1].selfAuthored, true, 'first matching build #50 must be silenced')
+    assert.equal(marked[2].selfAuthored, undefined, 'final result must notify')
+    assert.equal(entries[0].buildNumber, 50)
+    assert.equal(entries[0].minBuildNumber, undefined)
   })
 })
 
@@ -393,6 +461,63 @@ describe('v0.3.7 Jenkins Build now worker integration', () => {
         await noUserWorker.deactivate()
       }
 
+      // Worker enforces production confirmation before consuming formId or sending POST.
+      const prodState = createEmptyModeState()
+      prodState.events = [
+        {
+          id: 'jenkins:build:team/prod/release-api:5:SUCCESS',
+          provider: 'jenkins',
+          ticketKey: null,
+          kind: 'build',
+          title: 'Build #5 succeeded',
+          author: 'team/prod/release-api',
+          subtitle: 's',
+          body: 'b',
+          repo: 'team/prod/release-api',
+          buildNumber: 5,
+          timestamp: Date.now(),
+          unread: false,
+          correlation: { status: 'belum_terhubung', reason: 'r' }
+        }
+      ]
+      const prodWorker = await mountTestWorker(workerModule, {
+        secretProtection: 'os-keyring',
+        settings: {
+          demoMode: false,
+          jenkinsEnabled: true,
+          jenkinsUrl: 'https://jenkins.example.invalid/jenkins',
+          jenkinsJobs: 'team/prod',
+          jenkinsUsername: 'ci-user',
+          jenkinsBuildFolders: 'team/prod'
+        },
+        storage: { [LIVE_STORAGE_KEY]: prodState },
+        secrets: { 'jenkins.token': 'jk-synth-secret' }
+      })
+      try {
+        const pf = await prodWorker.request<JenkinsBuildFormResult>('delivery.getJenkinsBuildForm', {
+          eventId: 'jenkins:build:team/prod/release-api:5:SUCCESS'
+        })
+        assert.equal(pf.ok, true)
+        assert.equal(pf.isProduction, true)
+        const refusedProd = await prodWorker.request<JenkinsBuildStartResult>('delivery.startJenkinsBuild', {
+          formId: pf.formId!,
+          values: { DRY_RUN: true }
+        })
+        assert.equal(refusedProd.ok, false)
+        assert.equal(refusedProd.code, 'prod_confirm_required')
+        assert.equal(totalPosts, 1, 'production refusal must not POST')
+
+        const acceptedProd = await prodWorker.request<JenkinsBuildStartResult>('delivery.startJenkinsBuild', {
+          formId: pf.formId!,
+          values: { DRY_RUN: true },
+          confirmJobName: 'release-api'
+        })
+        assert.equal(acceptedProd.ok, true)
+        assert.equal(totalPosts, 2)
+      } finally {
+        await prodWorker.deactivate()
+      }
+
       // Form expiry (> 10 minutes).
       await h.request('delivery.updateSettings', { jenkinsBuildFolders: 'team/dev' })
       const form3 = await h.request<JenkinsBuildFormResult>('delivery.getJenkinsBuildForm', {
@@ -409,7 +534,7 @@ describe('v0.3.7 Jenkins Build now worker integration', () => {
       } finally {
         Date.now = realNow
       }
-      assert.equal(totalPosts, 1)
+      assert.equal(totalPosts, 2)
       await h.deactivate()
     } finally {
       globalThis.fetch = origFetch
