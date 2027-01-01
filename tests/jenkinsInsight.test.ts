@@ -398,28 +398,26 @@ describe('v0.3.8 Jenkins stages and failure excerpt fetch', () => {
     assert.equal(calls.some((c) => c.url.includes('/logText/')), false)
   })
 
-  test('demo mode returns synthetic stages and one excerpt for a failed event, with no network', async () => {
-    const origFetch = globalThis.fetch
-    let networkCalls = 0
-    globalThis.fetch = (async () => {
-      networkCalls += 1
-      throw new Error('network must not be used in demo mode')
-    }) as typeof fetch
-    try {
-      const failed = demoJenkinsBuildInsight('jenkins:build:demo/app:12:FAILURE', 12)
-      assert.equal(failed.mode, 'demo')
-      assert.equal(failed.stages?.items.length, 5)
-      assert.equal(failed.excerpt?.lines.length, 4)
-      assert.ok(failed.excerpt?.lines.some((l) => l.includes('<script>')), 'demo excerpt is shown as text')
-      const ok = demoJenkinsBuildInsight('jenkins:build:demo/app:13:SUCCESS', 13)
-      assert.equal(ok.excerpt, undefined)
-      const running = demoJenkinsBuildInsight('jenkins:build:demo/app:14:RUNNING', 14)
-      assert.equal(running.running, true)
-      assert.equal(networkCalls, 0)
-    } finally {
-      globalThis.fetch = origFetch
-    }
+  test('demo mode decides from the stored demo event state, not its id: a failed build gets the failure excerpt, a successful one only successful stages', () => {
+    const failed = demoJenkinsBuildInsight({ stateLabel: 'Failed', buildNumber: 118 })
+    assert.equal(failed.result, 'FAILURE')
+    assert.equal(failed.excerpt?.lines.length, 4)
+    assert.ok(failed.excerpt?.lines.some((l) => l.includes('<script>')), 'demo excerpt is shown as text')
+    assert.equal(failed.stages?.items.find((s) => s.name === 'Unit tests')?.status, 'FAILED')
+
+    const ok = demoJenkinsBuildInsight({ stateLabel: 'Succeeded', buildNumber: 119 })
+    assert.equal(ok.result, 'SUCCESS')
+    assert.equal(ok.excerpt, undefined)
+    assert.equal(ok.stages?.items.every((s) => s.status === 'SUCCESS'), true, 'only successful stages')
+
+    const running = demoJenkinsBuildInsight({ stateLabel: 'Running', buildNumber: 120 })
+    assert.equal(running.running, true)
+    assert.equal(running.excerpt, undefined)
+
+    const simulated = demoJenkinsBuildInsight({ stateLabel: 'Running', buildNumber: 121 })
+    assert.equal(simulated.mode, 'demo')
   })
+
 })
 
 describe('v0.3.8 delivery.getJenkinsBuildInsight worker handler', () => {
@@ -439,6 +437,10 @@ describe('v0.3.8 delivery.getJenkinsBuildInsight worker handler', () => {
       const demoInsight = await demo.request<JenkinsBuildInsightResult>('delivery.getJenkinsBuildInsight', { eventId: demoEv.id })
       assert.equal(demoInsight.ok, true)
       assert.equal(demoInsight.mode, 'demo')
+      const realFailed = await demo.request<JenkinsBuildInsightResult>('delivery.getJenkinsBuildInsight', { eventId: 'demo:jenkins:reporting-service:118' })
+      assert.equal(realFailed.result, 'FAILURE', 'the real demo failed build is a failure')
+      assert.equal(realFailed.stages?.items.find((st) => st.name === 'Unit tests')?.status, 'FAILED')
+      assert.equal(realFailed.excerpt?.source, 'failed-stage')
       assert.equal(networkCalls, 0, 'demo mode makes zero requests')
       assert.equal(insightReads, 0)
       await demo.deactivate()

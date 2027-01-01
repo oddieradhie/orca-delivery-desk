@@ -2339,7 +2339,7 @@
         (document.activeElement.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/i.test(String(document.activeElement.tagName || '')))
       );
       if (!editingInHead && nextHeadHtml !== state.lastDetailHeadHtml) {
-        headSlot.innerHTML = nextHeadHtml;
+        setHtmlKeepingInsight(headSlot, nextHeadHtml);
         state.lastDetailHeadHtml = nextHeadHtml;
         restoreDetailAnchor(bodyEl, headAnchor);
       }

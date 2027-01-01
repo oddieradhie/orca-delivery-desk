@@ -2541,7 +2541,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
     const buildNumber = typeof ev.buildNumber === 'number' && Number.isInteger(ev.buildNumber) && ev.buildNumber > 0 ? ev.buildNumber : null
     if (buildNumber === null) return refuse('invalid_build', 'This event has no build number.')
-    if (mode === 'demo') return toJsonSafe({ ...demoJenkinsBuildInsight(eventId, buildNumber), eventId })
+    if (mode === 'demo') return toJsonSafe({ ...demoJenkinsBuildInsight({ stateLabel: ev.stateLabel, buildNumber }), eventId })
 
     if (!settings.jenkinsEnabled) return refuse('disabled_source', 'Jenkins is turned off in Settings.')
     const jobPath = extractJenkinsJobPathFromEvent(ev)

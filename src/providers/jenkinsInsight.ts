@@ -302,14 +302,6 @@ async function readLogTailExcerpt(buildUrl: string, get: InsightGet, secrets: re
   return lines.length ? { source: 'log-head', lines, partial: true } : undefined
 }
 
-const DEMO_STAGES: JenkinsBuildStage[] = [
-  { id: '101', name: 'Checkout', status: 'SUCCESS', durationMillis: 1200 },
-  { id: '102', name: 'Build', status: 'SUCCESS', durationMillis: 64000 },
-  { id: '103', name: 'Unit tests', status: 'FAILED', durationMillis: 23000 },
-  { id: '104', name: 'Package', status: 'NOT_EXECUTED', durationMillis: null },
-  { id: '105', name: 'Deploy to staging', status: 'NOT_EXECUTED', durationMillis: null }
-]
-
 const DEMO_EXCERPT_LINES = [
   'SYN: 2 of 48 tests failed in suite "ledger"',
   'SYN: AssertionError: expected status 200, got 500',
@@ -317,23 +309,59 @@ const DEMO_EXCERPT_LINES = [
   'SYN: ERROR: exit code 1'
 ]
 
-// Synthetic data for demo mode. No network.
-export function demoJenkinsBuildInsight(eventId: string, buildNumber: number | undefined): JenkinsBuildInsightResult {
-  const running = /:RUNNING$/.test(eventId)
-  const finished = /:(FAILURE|UNSTABLE)$/.exec(eventId)
-  const result = running ? null : finished ? finished[1] : 'SUCCESS'
-  const stages = running
-    ? DEMO_STAGES.slice(0, 2).concat([{ id: '103', name: 'Unit tests', status: 'IN_PROGRESS', durationMillis: 9000 }])
-    : DEMO_STAGES
-  return {
-    ok: true,
-    mode: 'demo',
-    buildNumber,
-    result,
-    running,
-    stages: boundJenkinsStages(stages),
-    ...(result === 'FAILURE' || result === 'UNSTABLE'
-      ? { excerpt: { source: 'failed-stage' as const, stageName: 'Unit tests', lines: DEMO_EXCERPT_LINES } }
-      : {})
+// Synthetic data for demo mode, decided from the stored demo event's state label. No network.
+export function demoJenkinsBuildInsight(ev: { stateLabel?: string; buildNumber?: number }): JenkinsBuildInsightResult {
+  const label = String(ev.stateLabel ?? '').trim().toLowerCase()
+  const buildNumber = typeof ev.buildNumber === 'number' ? ev.buildNumber : undefined
+  const stage = (id: string, name: string, status: string, durationMillis: number | null): JenkinsBuildStage => ({ id, name, status, durationMillis })
+  if (label === 'running') {
+    return {
+      ok: true,
+      mode: 'demo',
+      buildNumber,
+      result: null,
+      running: true,
+      stages: boundJenkinsStages([
+        stage('101', 'Checkout', 'SUCCESS', 1200),
+        stage('102', 'Build', 'IN_PROGRESS', 64000),
+        stage('103', 'Unit tests', 'NOT_EXECUTED', null)
+      ])
+    }
   }
+  if (label === 'failed' || label === 'unstable') {
+    const unstable = label === 'unstable'
+    return {
+      ok: true,
+      mode: 'demo',
+      buildNumber,
+      result: unstable ? 'UNSTABLE' : 'FAILURE',
+      running: false,
+      stages: boundJenkinsStages([
+        stage('101', 'Checkout', 'SUCCESS', 1200),
+        stage('102', 'Build', 'SUCCESS', 64000),
+        stage('103', 'Unit tests', unstable ? 'UNSTABLE' : 'FAILED', 23000),
+        stage('104', 'Package', 'NOT_EXECUTED', null),
+        stage('105', 'Deploy to staging', 'NOT_EXECUTED', null)
+      ]),
+      excerpt: { source: 'failed-stage', stageName: 'Unit tests', lines: DEMO_EXCERPT_LINES }
+    }
+  }
+  if (label === 'succeeded' || label === 'success') {
+    return {
+      ok: true,
+      mode: 'demo',
+      buildNumber,
+      result: 'SUCCESS',
+      running: false,
+      stages: boundJenkinsStages([
+        stage('101', 'Checkout', 'SUCCESS', 1200),
+        stage('102', 'Build', 'SUCCESS', 64000),
+        stage('103', 'Unit tests', 'SUCCESS', 23000),
+        stage('104', 'Package', 'SUCCESS', 9000),
+        stage('105', 'Deploy to staging', 'SUCCESS', 12000)
+      ])
+    }
+  }
+  // Unknown or simulated state: no invented result and no excerpt.
+  return { ok: true, mode: 'demo', buildNumber, result: null, running: false, stages: boundJenkinsStages([]) }
 }
