@@ -663,6 +663,10 @@ export interface TicketDetailResponse {
   commentsReadOnly?: boolean
   commentsReadOnlyReason?: string
   updatedAt?: number | null
+  /** Display name, null when the source says unassigned, missing when unknown. */
+  assignee?: string | null
+  /** Display name of the ticket creator, missing when unknown. */
+  creator?: string
   message?: string
 }
 

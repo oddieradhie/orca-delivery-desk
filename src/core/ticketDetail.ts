@@ -237,6 +237,31 @@ function failDetail(provider: TicketDetailSourceId, ticketKey: string, message: 
 
 // --- Kerjan (MCP, strictly read-only) ---
 
+// Name fields first, then the numeric id looked up in the member map. null = unassigned (id null);
+// an id missing from the map is unknown (undefined), never a bare number.
+function kerjanDetailPerson(
+  detail: Record<string, unknown>,
+  nameKeys: readonly string[],
+  idKeys: readonly string[],
+  memberMap: ReadonlyMap<number, string>,
+  extraSecrets: readonly string[]
+): string | null | undefined {
+  for (const k of nameKeys) {
+    const v = detail[k]
+    const raw = v && typeof v === 'object' ? (v as Record<string, unknown>).name ?? (v as Record<string, unknown>).display_name ?? (v as Record<string, unknown>).displayName : v
+    const clean = sanitizePersonName(raw, extraSecrets)
+    if (clean) return clean
+  }
+  for (const k of idKeys) {
+    if (!(k in detail)) continue
+    const id = detail[k]
+    if (id === null) return null
+    if (typeof id === 'number' && Number.isSafeInteger(id) && id > 0) return memberMap.get(id)
+    return undefined
+  }
+  return undefined
+}
+
 async function fetchKerjanTicketDetail(ctx: LiveTicketDetailContext, ticketKey: string, token: string): Promise<TicketDetailResponse> {
   const cfgErr = validateKerjanConfig(ctx.settings, true)
   if (!cfgErr.ok) return failDetail('kerjan', ticketKey, cfgErr.reason ?? 'Kerjan is not configured.')
@@ -359,6 +384,8 @@ async function fetchKerjanTicketDetail(ctx: LiveTicketDetailContext, ticketKey: 
   const rawComments = detailComments.length > 0 ? detailComments : extractArray(envelope, ['comments', 'notes', 'discussions'])
 
   const descClip = clipTextWithFlag(pickString(detail, ['description']), extraSecrets, TICKET_DETAIL_MAX_DESC_CHARS)
+  const kerjanAssignee = kerjanDetailPerson(detail, ['assignee_name', 'assigneeName', 'assignee'], ['assignee_id', 'assigneeId'], memberMap, extraSecrets)
+  const kerjanCreator = kerjanDetailPerson(detail, ['creator_name', 'creatorName', 'creator'], ['created_by', 'createdBy', 'creator_id', 'creatorId'], memberMap, extraSecrets)
   let commentClipped = false
   const mapped: TicketDetailComment[] = []
   for (let i = 0; i < rawComments.length; i += 1) {
@@ -400,6 +427,8 @@ async function fetchKerjanTicketDetail(ctx: LiveTicketDetailContext, ticketKey: 
       totalComments,
       ...(hitCap ? { truncated: true } : {}),
       ...(sourceUrl ? { sourceUrl } : {}),
+      ...(kerjanAssignee !== undefined ? { assignee: kerjanAssignee } : {}),
+      ...(kerjanCreator ? { creator: kerjanCreator } : {}),
       updatedAt
     },
     descClip.clipped,
@@ -426,13 +455,23 @@ async function fetchJiraTicketDetail(ctx: LiveTicketDetailContext, ticketKey: st
   const maxComments = ctx.maxComments ?? TICKET_DETAIL_MAX_COMMENTS
 
   const issueRes = await safeFetchText(
-    `${urlCheck.url}/rest/api/3/issue/${encodeURIComponent(issueKey)}?fields=description,updated,summary`,
+    `${urlCheck.url}/rest/api/3/issue/${encodeURIComponent(issueKey)}?fields=description,updated,summary,assignee,creator,reporter`,
     { method: 'GET', headers, expectedOrigin: urlCheck.origin, timeoutMs, extraSecrets, fetchImpl: ctx.fetchImpl }
   )
   if (hasFailedLoginReason(issueRes.headers)) {
     return failDetail('jira', ticketKey, 'Jira authentication failed. Check your account email and classic unscoped API token.')
   }
-  const issueJson = JSON.parse(issueRes.text) as { fields?: { description?: unknown; updated?: string } }
+  const issueJson = JSON.parse(issueRes.text) as {
+    fields?: {
+      description?: unknown
+      updated?: string
+      assignee?: { displayName?: string } | null
+      creator?: { displayName?: string } | null
+      reporter?: { displayName?: string } | null
+    }
+  }
+  const jiraAssignee = issueJson?.fields?.assignee === null ? null : sanitizePersonName(issueJson?.fields?.assignee?.displayName, extraSecrets)
+  const jiraCreator = sanitizePersonName(issueJson?.fields?.creator?.displayName ?? issueJson?.fields?.reporter?.displayName, extraSecrets)
   const rawDesc = issueJson?.fields?.description
   const descText = typeof rawDesc === 'string' ? rawDesc : adfToText(rawDesc)
   const descClip = clipTextWithFlag(descText, extraSecrets, TICKET_DETAIL_MAX_DESC_CHARS)
@@ -499,6 +538,8 @@ async function fetchJiraTicketDetail(ctx: LiveTicketDetailContext, ticketKey: st
       ...(totalComments !== undefined ? { totalComments } : { totalComments: sorted.length }),
       ...(hitCap ? { truncated: true } : {}),
       ...(sourceUrl ? { sourceUrl } : {}),
+      ...(jiraAssignee !== undefined ? { assignee: jiraAssignee } : {}),
+      ...(jiraCreator ? { creator: jiraCreator } : {}),
       updatedAt: parseTimestamp(issueJson?.fields?.updated)
     },
     descClip.clipped,
@@ -511,6 +552,8 @@ async function fetchJiraTicketDetail(ctx: LiveTicketDetailContext, ticketKey: st
 const LINEAR_DETAIL_QUERY = `query TicketDetail($id: String!, $first: Int!, $after: String) {
   issue(id: $id) {
     id identifier url updatedAt description
+    assignee { name }
+    creator { name }
     comments(first: $first, after: $after) {
       pageInfo { hasNextPage endCursor }
       nodes {
@@ -540,6 +583,8 @@ async function fetchLinearTicketDetail(ctx: LiveTicketDetailContext, ticketKey: 
   let commentClipped = false
   let sourceUrl: string | undefined
   let updatedAt: number | null = null
+  let assignee: string | null | undefined
+  let creator: string | undefined
   let after: string | null = null
   let hitCap = false
   const comments: TicketDetailComment[] = []
@@ -565,6 +610,8 @@ async function fetchLinearTicketDetail(ctx: LiveTicketDetailContext, ticketKey: 
             pageInfo?: { hasNextPage?: boolean; endCursor?: string | null }
             nodes?: Array<{ id?: string; body?: string; createdAt?: string; updatedAt?: string; url?: string; user?: { name?: string } | null }>
           } | null
+          assignee?: { name?: string } | null
+          creator?: { name?: string } | null
         } | null
       }
       errors?: Array<{ message?: string }>
@@ -580,6 +627,8 @@ async function fetchLinearTicketDetail(ctx: LiveTicketDetailContext, ticketKey: 
       descClipped = dc.clipped
       sourceUrl = validateExternalLink(issue.url)
       updatedAt = parseTimestamp(issue.updatedAt)
+      assignee = issue.assignee === null ? null : sanitizePersonName(issue.assignee?.name, extraSecrets)
+      creator = sanitizePersonName(issue.creator?.name, extraSecrets)
     }
     const nodes = Array.isArray(issue.comments?.nodes) ? issue.comments.nodes : []
     for (const c of nodes) {
@@ -618,6 +667,8 @@ async function fetchLinearTicketDetail(ctx: LiveTicketDetailContext, ticketKey: 
       comments: sorted,
       ...(hitCap ? { truncated: true } : { totalComments: sorted.length }),
       ...(sourceUrl ? { sourceUrl } : {}),
+      ...(assignee !== undefined ? { assignee } : {}),
+      ...(creator ? { creator } : {}),
       updatedAt
     },
     descClipped,
@@ -664,7 +715,25 @@ async function fetchGitHubTicketDetail(ctx: LiveTicketDetailContext, ticketKey: 
     extraSecrets,
     fetchImpl: ctx.fetchImpl
   })
-  const issue = JSON.parse(issueRes.text) as { body?: string | null; html_url?: string; updated_at?: string; comments?: number }
+  const issue = JSON.parse(issueRes.text) as {
+    body?: string | null
+    html_url?: string
+    updated_at?: string
+    comments?: number
+    user?: { login?: string; name?: string } | null
+    assignee?: { login?: string; name?: string } | null
+    assignees?: Array<{ login?: string; name?: string } | null>
+  }
+  const githubAssignees = Array.isArray(issue.assignees)
+    ? issue.assignees.map((a) => sanitizePersonName(a?.name || a?.login, extraSecrets)).filter((n): n is string => Boolean(n))
+    : null
+  const githubAssignee: string | null | undefined =
+    githubAssignees === null
+      ? issue.assignee === null ? null : sanitizePersonName(issue.assignee?.name || issue.assignee?.login, extraSecrets)
+      : githubAssignees.length === 0
+        ? null
+        : githubAssignees.slice(0, 3).join(', ') + (githubAssignees.length > 3 ? ` +${githubAssignees.length - 3}` : '')
+  const githubCreator = sanitizePersonName(issue.user?.name || issue.user?.login, extraSecrets)
   const descClip = clipTextWithFlag(issue.body ?? '', extraSecrets, TICKET_DETAIL_MAX_DESC_CHARS)
   const expectedTotal = typeof issue.comments === 'number' && Number.isFinite(issue.comments) ? issue.comments : undefined
 
@@ -722,6 +791,8 @@ async function fetchGitHubTicketDetail(ctx: LiveTicketDetailContext, ticketKey: 
       ...(sourceUrl ? { sourceUrl } : {}),
       commentsReadOnly: true,
       commentsReadOnlyReason: 'GitHub comments are read-only in Delivery Desk.',
+      ...(githubAssignee !== undefined ? { assignee: githubAssignee } : {}),
+      ...(githubCreator ? { creator: githubCreator } : {}),
       updatedAt: parseTimestamp(issue.updated_at)
     },
     descClip.clipped,
@@ -861,6 +932,8 @@ export function createDemoTicketDetail(
     comments: merged,
     totalComments: merged.length,
     ...(fallback?.url ? { sourceUrl: fallback.url } : {}),
+    assignee: fallback?.assignee ?? 'Alex Rivera',
+    creator: fallback?.creator ?? 'Sarah Chen',
     ...(isGitHub ? { commentsReadOnly: true, commentsReadOnlyReason: 'GitHub comments are read-only in Delivery Desk.' } : {}),
     updatedAt: fallback?.updatedAt ?? now
   }

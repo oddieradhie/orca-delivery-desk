@@ -8172,4 +8172,87 @@ window.orca.shell.openExternal = async function (url) {
       await page.close()
     }
   })
+
+  test('v0.3.8 people line: row values first, then the detail shows Unassigned and an escaped creator, without moving the reading position', { timeout: 40_000 }, async () => {
+    const page = await openPage(jkTicketSnapshot(), JK_HIDDEN_INIT + `
+      window.__handlers['delivery.getTicketDetail'] = function (input) {
+        return new Promise(function (resolve) {
+          window.__jkRelease = function () {
+            resolve({ ok: true, mode: 'live', ticketKey: input.ticketKey, provider: 'kerjan', description: 'Body', comments: [], totalComments: 0,
+              assignee: null, creator: '<img src=x onerror="window.__xss=1">Dan Patel' });
+          };
+        });
+      };
+    `)
+    try {
+      await click(page, '[data-action="choose-ticket"][data-key="SYN-77"]')
+      await waitFor(page, 'document.querySelector(".detail .s") !== null && typeof window.__jkRelease === "function"')
+      assert.equal(await page.evaluate<string>('document.querySelector(".ticket-people").textContent'), '', 'the slot is reserved but empty until the detail loads')
+      const before = await page.evaluate<number>('document.querySelector(".detail .s").getBoundingClientRect().top')
+      await waitFor(page, 'typeof window.__jkRelease === "function"')
+      await page.evaluate('window.__jkRelease()')
+      await waitFor(page, 'document.querySelector(".ticket-people") !== null && document.querySelector(".ticket-people").textContent.includes("Created by")', 6_000)
+      const text = await page.evaluate<string>('document.querySelector(".ticket-people").textContent')
+      assert.equal(text, 'Unassigned · Created by <img src=x onerror="window.__xss=1">Dan Patel', 'null assignee is Unassigned, creator is shown as text')
+      assert.equal(await page.evaluate<boolean>('document.querySelector(".ticket-people img") === null'), true, 'creator is never parsed as HTML')
+      assert.equal(await page.evaluate<boolean>('window.__xss === undefined'), true)
+      await sleep(200)
+      const after = await page.evaluate<number>('document.querySelector(".detail .s").getBoundingClientRect().top')
+      assert.ok(Math.abs(after - before) <= 2, 'the line appearing does not move the text below it (' + before + ' -> ' + after + ')')
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('v0.3.8 people line: an edit to the assignee shows the new name without reopening the ticket', { timeout: 40_000 }, async () => {
+    const snap = jkTicketSnapshot()
+    snap.settings = { ...snap.settings, allowTicketWrites: true }
+    const page = await openPage(snap, JK_HIDDEN_INIT + `
+      window.__assignee = 'Alex Rivera';
+      window.__handlers['delivery.getTicketDetail'] = function (input) {
+        return Promise.resolve({ ok: true, mode: 'live', ticketKey: input.ticketKey, provider: 'kerjan', description: 'Body', comments: [], totalComments: 0,
+          assignee: window.__assignee, creator: 'Dan Patel' });
+      };
+      window.__handlers['delivery.getTicketWriteMeta'] = async () => ({
+        ok: true, binding: 'b1',
+        ticket: { key: 'SYN-77', provider: 'kerjan', title: 'Deploy service', description: 'Body', descriptionEditable: true, state: 'In progress', estimate: 4, estimateSupported: true, estimateLabel: 'Estimate (hours)', assigneeId: '7', assigneeName: 'Alex Rivera', assigneeSupported: true, unassignAllowed: false, kind: 'task' },
+        canChangeStatus: false, statusOptions: [], canComment: false, canEdit: true,
+        assignees: [{ id: '7', name: 'Alex Rivera' }, { id: '8', name: 'Riley Stone' }], mode: 'live'
+      });
+      window.__handlers['delivery.editTicket'] = async () => {
+        window.__assignee = 'Riley Stone';
+        return { ok: true, message: 'Saved.', savedFields: ['assigneeId'], ticket: { key: 'SYN-77', provider: 'kerjan', title: 'Deploy service', description: 'Body', descriptionEditable: true, state: 'In progress', estimate: 4, estimateSupported: true, estimateLabel: 'Estimate (hours)', assigneeId: '8', assigneeName: 'Riley Stone', assigneeSupported: true, unassignAllowed: false, kind: 'task' } };
+      };
+    `)
+    try {
+      await click(page, '[data-action="choose-ticket"][data-key="SYN-77"]')
+      await waitFor(page, 'document.querySelector(".ticket-people") !== null && document.querySelector(".ticket-people").textContent.includes("Assigned to Alex Rivera")', 6_000)
+      await click(page, '[data-action="toggle-edit-ticket"][data-key="SYN-77"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-write-field="assigneeId"]\'))')
+      await page.evaluate(`const sel = document.querySelector('[data-write-field="assigneeId"]'); sel.value = "8"; sel.dispatchEvent(new Event("change", { bubbles: true }));`)
+      await click(page, '[data-action="submit-write-edit"]')
+      await waitFor(page, 'document.querySelector(".ticket-people") !== null && document.querySelector(".ticket-people").textContent.includes("Assigned to Riley Stone")', 8_000)
+      assert.equal(await page.evaluate<boolean>('document.querySelector(".ticket-people").textContent.includes("Alex Rivera")'), false)
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('v0.3.8 people line: long names wrap at 320 px without horizontal overflow', { timeout: 40_000 }, async () => {
+    const page = await openPage(jkTicketSnapshot(), JK_HIDDEN_INIT + `
+      window.__handlers['delivery.getTicketDetail'] = function (input) {
+        return Promise.resolve({ ok: true, mode: 'live', ticketKey: input.ticketKey, provider: 'kerjan', description: 'Body', comments: [], totalComments: 0,
+          assignee: 'Maximiliana Wolfeschlegelsteinhausenbergerdorff Longname-Without-Spaces-At-All-Ever', creator: 'Dan Patel' });
+      };
+    `)
+    try {
+      await page.cdp.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 800, deviceScaleFactor: 1, mobile: false })
+      await click(page, '[data-action="choose-ticket"][data-key="SYN-77"]')
+      await waitFor(page, 'document.querySelector(".ticket-people") !== null && document.querySelector(".ticket-people").textContent.includes("Created by")', 6_000)
+      const overflow = await page.evaluate<boolean>('document.querySelector(".detail").scrollWidth > document.querySelector(".detail").clientWidth + 1')
+      assert.equal(overflow, false, 'detail must not overflow at 320px')
+    } finally {
+      await page.close()
+    }
+  })
 })

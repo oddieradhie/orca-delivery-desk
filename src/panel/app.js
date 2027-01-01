@@ -2944,6 +2944,21 @@
     );
   }
 
+  // Assignee and creator under the title. A loaded detail is the source of truth (null = Unassigned,
+  // missing = unknown, left out); before it loads, the row's values are used. While the names are not
+  // known yet the line's slot is kept (min-height in CSS), so the text below it does not move when they arrive.
+  function ticketPeopleLineHtml(ticket) {
+    const loaded = state.ticketDetail.dataByKey[ticket.key];
+    const detailOk = Boolean(loaded && loaded.ok);
+    const src = detailOk ? loaded : ticket;
+    const parts = [];
+    if (src.assignee === null) parts.push('Unassigned');
+    else if (src.assignee) parts.push('Assigned to ' + esc(src.assignee));
+    if (src.creator) parts.push('Created by ' + esc(src.creator));
+    if (parts.length === 0 && detailOk) return '';
+    return '<div class="tiny ticket-people">' + parts.join(' · ') + '</div>';
+  }
+
   function renderDetailHeadInnerHtml(ticket, activeEv, snap) {
     const keyLabel = ticket ? ticket.key : (activeEv && activeEv.ticketKey ? activeEv.ticketKey : 'Not linked');
     const title = ticket ? ticket.title : (activeEv ? displayEventTitle(activeEv) : 'Activity');
@@ -2970,6 +2985,7 @@
       '</div>' +
       '</div>' +
       '<h2>' + esc(title) + '</h2>' +
+      (ticket ? ticketPeopleLineHtml(ticket) : '') +
       '<div class="s">' + esc((ticket && ticket.repo) || (activeEv && activeEv.repo) || 'Source not linked to a repo') + '</div>' +
       (ticket && snap.settings && snap.settings.allowTicketWrites && isWritableProviderId(primaryTracker)
         ? '<div class="detail-edit-bar"><button type="button" class="btn btn-sm" data-action="toggle-edit-ticket" data-key="' + esc(ticket.key) + '" data-provider="' + esc(primaryTracker) + '" aria-expanded="' + (state.ticketDetail.editOpenByKey[ticket.key] ? 'true' : 'false') + '">' +

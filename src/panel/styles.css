@@ -1732,3 +1732,5 @@ html.light #app .hint-box.warn {
 .jk-stage-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .jk-excerpt-label { margin-top: 10px; }
 .jk-excerpt { margin: 6px 0 0; padding: 9px; border-radius: 6px; max-height: 260px; overflow: auto; color: var(--log-fg); background: var(--log-bg); font: 11.5px/1.55 var(--orca-font-mono, ui-monospace, "SFMono-Regular", Consolas, monospace); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.ticket-people { overflow-wrap: anywhere; margin: 2px 0 4px; min-height: 1.5em; }
