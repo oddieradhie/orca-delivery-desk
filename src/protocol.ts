@@ -760,7 +760,7 @@ export interface JenkinsBuildStage {
 }
 
 export interface JenkinsBuildExcerpt {
-  source: 'failed-stage' | 'log-tail'
+  source: 'failed-stage' | 'log-tail' | 'log-head'
   stageName?: string
   lines: string[]
   partial?: boolean

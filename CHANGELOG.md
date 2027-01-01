@@ -11,7 +11,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Demo mode shows synthetic stages and one synthetic failure excerpt with no network.
 
 ### Fixed
-- The shared redaction helper no longer turns an already redacted `token=[REDACTED]` into `[REDACTED]]`.
+- The shared redaction helper no longer turns an already redacted `token=[REDACTED]` into `[REDACTED]]`, and it skips only the exact marker.
+- The excerpt comes from the first failed stage that has log text, not the last FAILED stage (skipped stages can be marked FAILED too).
+- One Jenkins section per detail: the opened build card wins, and the ticket build step shows it only when no build card does. Stage and excerpt scroll, focus and text selection survive a refresh and a normal poll redraw.
+- A refresh error keeps the last good stages and shows Try again; a running build keeps refreshing with a longer delay. Try again never overlaps a request in flight.
+- Leaving a build for another item drops its state, so a stale reply or "In progress" state is not reused.
+- A large log no longer fails on Content-Length for HEAD or the bounded read. With an unknown size the excerpt is labelled as the start of the log.
+- "Open full log" is built from the configured base URL, even behind a proxy.
 
 ### Changed
 - Bumped version to **0.3.8** across `orca-plugin.json`, `package.json`, `src/protocol.ts`, `src/core/ticketDetail.ts`, `src/core/ticketWrites.ts`, `src/core/workViews.ts`, `src/panel/index.html`, `src/panel/app.js`, `README.md`, and tests. No new manifest capability, permission, or storage key; stored state and event ids are unchanged.

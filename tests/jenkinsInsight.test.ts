@@ -18,6 +18,7 @@ import {
   parsePositiveId,
   readJenkinsStages
 } from '../src/providers/jenkinsInsight'
+import { redactSecrets } from '../src/core/security'
 import { mountTestWorker } from './helpers/mockWorker'
 
 const BASE = 'https://jenkins.example.invalid/jenkins'
@@ -86,6 +87,12 @@ describe('v0.3.8 Jenkins stages and failure excerpt helpers', () => {
     const lines = cleanLogLines(raw, [TOKEN])
     assert.deepEqual(lines, ['ERROR token=[REDACTED]', 'bell line', 'last'])
     assert.equal(lines.join('\n').includes(TOKEN), false)
+  })
+
+  test('redaction keeps an exact marker intact and still redacts a value that only starts like one', () => {
+    assert.equal(redactSecrets('token=[REDACTED]', []), 'token=[REDACTED]')
+    assert.equal(redactSecrets('token=[REDACTED] ok', []).includes(']]'), false)
+    assert.equal(redactSecrets('token=[REDACTEDxyz1234]', []).includes('xyz1234'), false, 'a longer value is still redacted')
   })
 
   test('excerpt keeps only the last 20 non-empty lines', () => {
@@ -250,20 +257,105 @@ describe('v0.3.8 Jenkins stages and failure excerpt fetch', () => {
     assert.equal(out.excerpt?.lines[out.excerpt.lines.length - 1], 'final line B')
   })
 
-  test('the full-log link is offered only on the configured origin', async () => {
+  test('the full-log link is built from the configured base and the build number, never from a link Jenkins returned', async () => {
     const { fetchImpl } = fakeJenkins({
       '/api/json?tree=number,building,result': () => json({ number: 42, building: false, result: 'SUCCESS' }),
       '/wfapi/describe': () => new Response('', { status: 404 })
     })
-    const own = await fetchJenkinsBuildInsight(
-      baseOptions(fetchImpl, {
-        settings: { ...SETTINGS, jenkinsUrl: 'https://jenkins.test.invalid/jenkins' },
-        fallbackUrl: 'https://jenkins.test.invalid/jenkins/job/team/job/dev/job/api/42/'
-      })
+    const base = { ...SETTINGS, jenkinsUrl: 'https://jenkins.test.invalid/jenkins' }
+    const built = 'https://jenkins.test.invalid/jenkins/job/team/job/dev/job/api/42/'
+    const own = await fetchJenkinsBuildInsight(baseOptions(fetchImpl, { settings: base, fallbackUrl: built }))
+    assert.equal(own.openInJenkinsUrl, built)
+    const foreign = await fetchJenkinsBuildInsight(
+      baseOptions(fetchImpl, { settings: base, fallbackUrl: 'https://proxy.test.invalid/job/x/42/' })
     )
-    assert.equal(own.openInJenkinsUrl, 'https://jenkins.test.invalid/jenkins/job/team/job/dev/job/api/42/')
-    const foreign = await fetchJenkinsBuildInsight(baseOptions(fetchImpl, { fallbackUrl: 'https://other.example.invalid/job/x/42/' }))
-    assert.equal(foreign.openInJenkinsUrl, undefined)
+    assert.equal(foreign.openInJenkinsUrl, built, 'the proxy link is ignored; the configured origin wins')
+  })
+
+  test('the failed stage is the first FAILED stage that has a failed node with log text, not the last FAILED one', async () => {
+    const { fetchImpl, calls } = fakeJenkins({
+      '/api/json?tree=number,building,result': () => json({ number: 42, building: false, result: 'FAILURE' }),
+      '/wfapi/describe': () =>
+        json({
+          stages: [
+            { id: '1', name: 'Build & push', status: 'FAILED', durationMillis: 159000 },
+            { id: '2', name: 'Diff', status: 'FAILED', durationMillis: 51 },
+            { id: '3', name: 'Deploy', status: 'FAILED', durationMillis: 54 }
+          ]
+        }),
+      '/execution/node/1/wfapi/describe': () => json({ stageFlowNodes: [{ id: '5', status: 'FAILED' }] }),
+      '/execution/node/5/wfapi/log': () => json({ text: 'Shell Script\nerror: docker push exit code 1' }),
+      // Deploy's only node succeeded, so it has no failed node to read.
+      '/execution/node/3/wfapi/describe': () => json({ stageFlowNodes: [{ id: '9', status: 'SUCCESS' }] })
+    })
+    const out = await fetchJenkinsBuildInsight(baseOptions(fetchImpl))
+    assert.equal(out.excerpt?.source, 'failed-stage')
+    assert.equal(out.excerpt?.stageName, 'Build & push')
+    assert.equal(out.excerpt?.lines.at(-1), 'error: docker push exit code 1')
+    assert.equal(calls.some((c) => c.url.includes('/execution/node/2/')), false, 'stages after the first match are not read')
+  })
+
+  test('a failed stage with no failed node is skipped and the next failed stage with log text is used', async () => {
+    const { fetchImpl } = fakeJenkins({
+      '/api/json?tree=number,building,result': () => json({ number: 42, building: false, result: 'FAILURE' }),
+      '/wfapi/describe': () =>
+        json({
+          stages: [
+            { id: '1', name: 'Diff', status: 'FAILED', durationMillis: 51 },
+            { id: '2', name: 'Test', status: 'FAILED', durationMillis: 900 }
+          ]
+        }),
+      '/execution/node/1/wfapi/describe': () => json({ stageFlowNodes: [{ id: '4', status: 'SUCCESS' }] }),
+      '/execution/node/2/wfapi/describe': () => json({ stageFlowNodes: [{ id: '6', status: 'FAILED' }] }),
+      '/execution/node/6/wfapi/log': () => json({ text: 'ledger_test failed' })
+    })
+    const out = await fetchJenkinsBuildInsight(baseOptions(fetchImpl))
+    assert.equal(out.excerpt?.stageName, 'Test')
+  })
+
+  test('failed stages are described at most five at a time', async () => {
+    const stages = Array.from({ length: 9 }, (_, i) => ({ id: String(i + 1), name: `S${i + 1}`, status: 'FAILED', durationMillis: 1 }))
+    const routes: Record<string, () => Response> = {
+      '/api/json?tree=number,building,result': () => json({ number: 42, building: false, result: 'FAILURE' }),
+      '/wfapi/describe': () => json({ stages }),
+      '/logText/progressiveText': () => new Response('', { status: 200, headers: { 'X-Text-Size': '0' } })
+    }
+    for (const st of stages) routes[`/execution/node/${st.id}/wfapi/describe`] = () => json({ stageFlowNodes: [] })
+    const { fetchImpl, calls } = fakeJenkins(routes)
+    await fetchJenkinsBuildInsight(baseOptions(fetchImpl))
+    const described = calls.filter((c) => /\/execution\/node\/\d+\/wfapi\/describe/.test(c.url)).length
+    assert.equal(described, 5)
+  })
+
+  test('a 3 MB log is not refused by its Content-Length: the HEAD and the bounded tail still produce an excerpt', async () => {
+    const size = 3 * 1024 * 1024
+    const body = 'x\n'.repeat(size / 2)
+    const { fetchImpl } = fakeJenkins({
+      '/api/json?tree=number,building,result': () => json({ number: 42, building: false, result: 'FAILURE' }),
+      '/wfapi/describe': () => new Response('', { status: 404 }),
+      '/logText/progressiveText': (method) => {
+        if (method === 'HEAD') {
+          return new Response(null, { status: 200, headers: { 'X-Text-Size': String(size), 'Content-Length': String(size) } })
+        }
+        return new Response('tail line A\ntail line B\n', { status: 200, headers: { 'Content-Length': String(size) } })
+      }
+    })
+    const out = await fetchJenkinsBuildInsight(baseOptions(fetchImpl))
+    assert.equal(out.excerpt?.source, 'log-tail')
+    assert.equal(out.excerpt?.lines.at(-1), 'tail line B')
+    assert.equal(out.excerpt?.partial, true)
+    assert.equal(out.excerpt?.lines.includes('x'), false)
+  })
+
+  test('with unknown log size the excerpt is the START of the log and is labelled as such', async () => {
+    const { fetchImpl } = fakeJenkins({
+      '/api/json?tree=number,building,result': () => json({ number: 42, building: false, result: 'FAILURE' }),
+      '/wfapi/describe': () => new Response('', { status: 404 }),
+      '/logText/progressiveText': (method) => (method === 'HEAD' ? new Response(null, { status: 200 }) : new Response('first line\nsecond line\n', { status: 200 }))
+    })
+    const out = await fetchJenkinsBuildInsight(baseOptions(fetchImpl))
+    assert.equal(out.excerpt?.source, 'log-head')
+    assert.equal(out.excerpt?.lines[0], 'first line')
   })
 
   test('401 on the build and a 404 build are refused with short messages; no token in the message', async () => {

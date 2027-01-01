@@ -7784,4 +7784,260 @@ window.orca.shell.openExternal = async function (url) {
       await page.close()
     }
   })
+
+  // v0.3.8 review fixes: one section per detail, error and focus handling, redraws, navigation and refresh guards.
+  const JK_HIDDEN_INIT = 'window.__hidden = false; Object.defineProperty(document, "hidden", { configurable: true, get: function () { return window.__hidden; } });';
+  const JK_STEP_ROWS = (statusOf: string) =>
+    `Array.from({ length: 60 }, (_, i) => ({ id: String(i + 1), name: 'Step ' + (i + 1), status: i === 0 ? '${statusOf}' : 'SUCCESS', durationMillis: 1000 * (i + 1) }))`;
+
+  function jkInsightSnapshot(): AppSnapshot {
+    const now = Date.now();
+    const base = makeSnapshot();
+    const ev = (id: string, n: number, result: string, ticketKey: string | null) => ({
+      id,
+      provider: 'jenkins' as const,
+      ticketKey,
+      kind: 'build' as const,
+      title: 'Build #' + n,
+      author: 'team/dev/deploy-api',
+      subtitle: 'Build #' + n,
+      body: 'Build #' + n + ' ' + result,
+      repo: 'team/dev/deploy-api',
+      branch: 'main',
+      buildNumber: n,
+      url: 'https://jenkins.test.invalid/job/team/job/dev/job/deploy-api/' + n + '/',
+      timestamp: now - n * 1000,
+      unread: false,
+      correlation: { status: 'belum_terhubung' as const, reason: 'r' }
+    });
+    return makeSnapshot({
+      mode: 'live',
+      settings: {
+        ...base.settings,
+        demoMode: false,
+        jenkinsEnabled: true,
+        jenkinsUrl: 'https://jenkins.test.invalid',
+        jenkinsUsername: 'ci-user',
+        jenkinsJobs: 'team/dev'
+      },
+      events: [
+        ev('jenkins:build:team/dev/deploy-api:42:FAILURE', 42, 'FAILURE', null),
+        ev('jenkins:build:team/dev/deploy-api:43:RUNNING', 43, 'RUNNING', null),
+        {
+          id: 'kerjan:status:TK-1:h1',
+          provider: 'kerjan',
+          ticketKey: 'TK-1',
+          kind: 'status',
+          title: 'Status: in_progress',
+          author: 'Sarah',
+          subtitle: 'todo → in_progress',
+          body: 'Status changed from todo to in_progress.',
+          stateLabel: 'in_progress',
+          stateTone: 'blue',
+          timestamp: now - 90_000,
+          unread: false,
+          isBaseline: false,
+          correlation: { status: 'cocok', reason: 'r' }
+        }
+      ] as AppSnapshot['events']
+    });
+  }
+
+  test('v0.3.8 review: one Jenkins section per detail (no endless requests), a running build keeps refreshing after an error and Try again is not doubled', { timeout: 40_000 }, async () => {
+    const snap = jkInsightSnapshot()
+    const initScript = JK_HIDDEN_INIT + `
+      window.__jkCalls = {};
+      window.__jkRelease = null;
+      window.__handlers['delivery.getJenkinsBuildInsight'] = function (input) {
+        const id = input.eventId;
+        window.__jkCalls[id] = (window.__jkCalls[id] || 0) + 1;
+        const n = window.__jkCalls[id];
+        if (id.endsWith(':FAILURE')) {
+          return Promise.resolve({ ok: true, mode: 'live', eventId: id, buildNumber: 42, result: 'FAILURE', running: false,
+            stages: { items: [{ id: '1', name: 'Build', status: 'FAILED', durationMillis: 5 }], total: 1, hidden: 0 },
+            excerpt: { source: 'failed-stage', stageName: 'Build', lines: ['boom'] } });
+        }
+        if (n === 2) return Promise.resolve({ ok: false, mode: 'live', eventId: id, code: 'fetch_failed', message: 'Jenkins returned HTTP 500.' });
+        if (n === 3) return new Promise(function (resolve) { window.__jkRelease = function () { resolve({ ok: true, mode: 'live', eventId: id, buildNumber: 43, result: null, running: true, stages: { items: [{ id: '1', name: 'Checkout', status: 'SUCCESS', durationMillis: 2000 }], total: 1, hidden: 0 } }); }; });
+        return Promise.resolve({ ok: true, mode: 'live', eventId: id, buildNumber: 43, result: null, running: true, stages: { items: [{ id: '1', name: 'Checkout', status: 'SUCCESS', durationMillis: 2000 }], total: 1, hidden: 0 } });
+      };
+    `
+    const page = await openPage(snap, initScript)
+    try {
+      await click(page, '#tab-activity')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-event"][data-id="jenkins:build:team/dev/deploy-api:42:FAILURE"]\'))')
+      await click(page, '[data-action="choose-event"][data-id="jenkins:build:team/dev/deploy-api:42:FAILURE"]')
+      await waitFor(page, 'document.querySelectorAll(".jk-insight-slot").length === 1 && Boolean(document.querySelector(".jk-insight .jk-excerpt"))')
+      await sleep(1_500)
+      assert.equal(await page.evaluate<number>('document.querySelectorAll(".jk-insight-slot").length'), 1, 'one Jenkins section per detail')
+      assert.equal(await page.evaluate<number>('window.__jkCalls["jenkins:build:team/dev/deploy-api:42:FAILURE"]'), 1, 'a finished build is read once')
+
+      // Running build: first reply good, second reply an error that keeps the stages and shows Try again.
+      await click(page, '[data-action="close-detail"]')
+      await click(page, '[data-action="choose-event"][data-id="jenkins:build:team/dev/deploy-api:43:RUNNING"]')
+      await waitFor(page, 'Boolean(document.querySelector(".jk-stages"))')
+      await waitFor(page, 'Boolean(document.querySelector(".jk-insight-error button[data-action=\\"jk-insight-retry\\"]"))', 12_000)
+      assert.equal(await page.evaluate<boolean>('Boolean(document.querySelector(".jk-stages"))'), true, 'last good stages are kept on error')
+      assert.equal(await page.evaluate<boolean>('document.querySelector(".jk-insight-error").textContent.includes("HTTP 500")'), true)
+
+      // Try again starts one request; a second click while it is pending does not start another.
+      const base = await page.evaluate<number>('window.__jkCalls["jenkins:build:team/dev/deploy-api:43:RUNNING"]')
+      await click(page, '.jk-insight-error button[data-action="jk-insight-retry"]')
+      await waitFor(page, 'window.__jkRelease !== null')
+      await click(page, '.jk-insight-error button[data-action="jk-insight-retry"]')
+      await sleep(400)
+      assert.equal(await page.evaluate<number>('window.__jkCalls["jenkins:build:team/dev/deploy-api:43:RUNNING"]'), base + 1, 'Try again never overlaps')
+      await page.evaluate('window.__jkRelease()')
+      await waitFor(page, 'document.querySelector(".jk-insight-error") === null')
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('v0.3.8 review: focus on the stage list and text selection in the excerpt survive a refresh and a normal poll redraw', { timeout: 40_000 }, async () => {
+    const snap = jkInsightSnapshot()
+    const initScript = JK_HIDDEN_INIT + `
+      window.__jkCalls = 0;
+      window.__handlers['delivery.getJenkinsBuildInsight'] = function (input) {
+        if (input.eventId.endsWith(':RUNNING')) {
+          window.__jkCalls += 1;
+          const st = window.__jkCalls < 2 ? 'IN_PROGRESS' : 'SUCCESS';
+          const items = ${JK_STEP_ROWS('IN_PROGRESS').replace("i === 0 ? 'IN_PROGRESS'", "i === 0 ? st")};
+          return Promise.resolve({ ok: true, mode: 'live', eventId: input.eventId, buildNumber: 43, result: null, running: true, stages: { items: items, total: 60, hidden: 0 } });
+        }
+        return Promise.resolve({ ok: true, mode: 'live', eventId: input.eventId, buildNumber: 42, result: 'FAILURE', running: false,
+          stages: { items: [{ id: '1', name: 'Build', status: 'FAILED', durationMillis: 5 }], total: 1, hidden: 0 },
+          excerpt: { source: 'failed-stage', stageName: 'Build', lines: Array.from({ length: 60 }, (_, i) => 'line ' + (i + 1)) } });
+      };
+    `
+    const page = await openPage(snap, initScript)
+    try {
+      await click(page, '#tab-activity')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-event"][data-id="jenkins:build:team/dev/deploy-api:43:RUNNING"]\'))')
+      await click(page, '[data-action="choose-event"][data-id="jenkins:build:team/dev/deploy-api:43:RUNNING"]')
+      await waitFor(page, 'Boolean(document.querySelector(".jk-stages"))')
+      await page.evaluate('document.querySelector(".jk-stages").focus()')
+      await waitFor(page, 'document.activeElement && document.activeElement.classList.contains("jk-stages") && window.__jkCalls >= 2', 9_000)
+      assert.equal(await page.evaluate<boolean>('document.activeElement.classList.contains("jk-stages")'), true, 'focus is restored on the stage list after a refresh')
+      assert.equal(await page.evaluate<boolean>('document.querySelector(".jk-stages").textContent.includes("Success")'), true)
+
+      await click(page, '[data-action="close-detail"]')
+      await click(page, '[data-action="choose-event"][data-id="jenkins:build:team/dev/deploy-api:42:FAILURE"]')
+      await waitFor(page, 'Boolean(document.querySelector(".jk-excerpt"))')
+      await page.evaluate('(() => { const pre = document.querySelector(".jk-excerpt"); pre.scrollTop = 150; window.__pre = pre; const r = document.createRange(); r.selectNodeContents(pre); const s = window.getSelection(); s.removeAllRanges(); s.addRange(r); })()')
+      // A Kerjan URL change is a source-signature change, which takes the full detail redraw path.
+      await page.evaluate('window.__emitPlugin("delivery.state", Object.assign({}, window.__snapshot, { settings: Object.assign({}, window.__snapshot.settings, { kerjanUrl: "https://kerjan.test.invalid" }) }))')
+      await sleep(300)
+      await sleep(300)
+      assert.equal(await page.evaluate<boolean>('document.querySelector(".jk-excerpt") === window.__pre'), true, 'the section node is carried over the redraw')
+      assert.ok(Math.abs((await page.evaluate<number>('document.querySelector(".jk-excerpt").scrollTop')) - 150) <= 2, 'excerpt scroll survives the redraw')
+      assert.equal(await page.evaluate<boolean>('window.getSelection().toString().length > 0'), true, 'text selection survives the redraw')
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('v0.3.8 review: leaving a running build for a non-build item drops it; coming back reads it again and shows the real state', { timeout: 40_000 }, async () => {
+    const snap = jkInsightSnapshot()
+    const initScript = JK_HIDDEN_INIT + `
+      window.__jkCalls = 0;
+      window.__jkRelease = null;
+      window.__handlers['delivery.getJenkinsBuildInsight'] = function (input) {
+        window.__jkCalls += 1;
+        const n = window.__jkCalls;
+        if (n === 1) return new Promise(function (resolve) { window.__jkRelease = function () { resolve({ ok: true, mode: 'live', eventId: input.eventId, buildNumber: 43, result: null, running: true, stages: { items: [], total: 0, hidden: 0 } }); }; });
+        return Promise.resolve({ ok: true, mode: 'live', eventId: input.eventId, buildNumber: 43, result: 'SUCCESS', running: false, stages: { items: [{ id: '1', name: 'Done step', status: 'SUCCESS', durationMillis: 9 }], total: 1, hidden: 0 } });
+      };
+    `
+    const page = await openPage(snap, initScript)
+    try {
+      await click(page, '#tab-activity')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-event"][data-id="jenkins:build:team/dev/deploy-api:43:RUNNING"]\'))')
+      await click(page, '[data-action="choose-event"][data-id="jenkins:build:team/dev/deploy-api:43:RUNNING"]')
+      await waitFor(page, 'window.__jkRelease !== null')
+      await click(page, '[data-action="choose-event"][data-id="kerjan:status:TK-1:h1"]')
+      await waitFor(page, 'Boolean(document.querySelector(".detail")) && !document.querySelector(".jk-insight-slot")')
+      await page.evaluate('window.__jkRelease()')
+      await sleep(200)
+      await click(page, '[data-action="choose-event"][data-id="jenkins:build:team/dev/deploy-api:43:RUNNING"]')
+      await waitFor(page, 'document.querySelector(".jk-insight") !== null && document.querySelector(".jk-insight").textContent.includes("Done step")', 6_000)
+      assert.equal(await page.evaluate<number>('window.__jkCalls'), 2, 'the build is read again when it is opened again')
+      assert.equal(await page.evaluate<boolean>('document.querySelector(".jk-insight").textContent.includes("In progress")'), false, 'no stale In progress')
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('v0.3.8 review: a refresh does not run while the window is hidden, and a refresh of a changed selection waits for the selection to end', { timeout: 40_000 }, async () => {
+    const snap = jkInsightSnapshot()
+    const initScript = JK_HIDDEN_INIT + `
+      window.__jkCalls = 0;
+      window.__handlers['delivery.getJenkinsBuildInsight'] = function (input) {
+        window.__jkCalls += 1;
+        const st = window.__jkCalls < 3 ? 'IN_PROGRESS' : 'SUCCESS';
+        return Promise.resolve({ ok: true, mode: 'live', eventId: input.eventId, buildNumber: 43, result: null, running: true, stages: { items: [{ id: '1', name: 'Build step', status: st, durationMillis: 1000 }], total: 1, hidden: 0 } });
+      };
+    `
+    const page = await openPage(snap, initScript)
+    try {
+      await click(page, '#tab-activity')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-event"][data-id="jenkins:build:team/dev/deploy-api:43:RUNNING"]\'))')
+      await click(page, '[data-action="choose-event"][data-id="jenkins:build:team/dev/deploy-api:43:RUNNING"]')
+      await waitFor(page, 'document.querySelector(".jk-stages") !== null')
+
+      // Hidden: no refresh while hidden, even past the 5 s interval.
+      await page.evaluate('window.__hidden = true; document.dispatchEvent(new Event("visibilitychange"))')
+      const hiddenAt = await page.evaluate<number>('window.__jkCalls')
+      await sleep(5_600)
+      assert.equal(await page.evaluate<number>('window.__jkCalls'), hiddenAt, 'no request while hidden')
+
+      // Visible again: refresh now.
+      await page.evaluate('window.__hidden = false; document.dispatchEvent(new Event("visibilitychange"))')
+      await waitFor(page, 'window.__jkCalls === ' + (hiddenAt + 1), 3_000)
+
+      // Selection held: a changed reply does not rewrite the text under the selection until the selection ends.
+      await page.evaluate('(() => { const r = document.createRange(); r.selectNodeContents(document.querySelector(".jk-stage-name")); const s = window.getSelection(); s.removeAllRanges(); s.addRange(r); })()')
+      await page.evaluate('window.__hidden = true; document.dispatchEvent(new Event("visibilitychange"))')
+      await page.evaluate('window.__hidden = false; document.dispatchEvent(new Event("visibilitychange"))')
+      await waitFor(page, 'window.__jkCalls >= ' + (hiddenAt + 2), 3_000)
+      await sleep(200)
+      assert.equal(await page.evaluate<boolean>('document.querySelector(".jk-stages").textContent.includes("IN_PROGRESS") || document.querySelector(".jk-stages").textContent.includes("In progress")'), true, 'selected text is not rewritten')
+      await page.evaluate('window.getSelection().removeAllRanges(); document.dispatchEvent(new Event("selectionchange"))')
+      await waitFor(page, 'document.querySelector(".jk-stages").textContent.includes("Succeeded") || document.querySelector(".jk-stages").textContent.includes("Success")', 3_000)
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('v0.3.8 review: a late reply for a build that is no longer open is ignored', { timeout: 40_000 }, async () => {
+    const snap = jkInsightSnapshot()
+    const initScript = JK_HIDDEN_INIT + `
+      window.__jkRelease = null;
+      window.__handlers['delivery.getJenkinsBuildInsight'] = function (input) {
+        if (input.eventId.endsWith(':RUNNING')) {
+          return new Promise(function (resolve) {
+            window.__jkRelease = function () { resolve({ ok: true, mode: 'live', eventId: input.eventId, buildNumber: 43, result: null, running: true, stages: { items: [{ id: '1', name: 'LATE-RUN-STAGE', status: 'SUCCESS', durationMillis: 1 }], total: 1, hidden: 0 } }); };
+          });
+        }
+        return Promise.resolve({ ok: true, mode: 'live', eventId: input.eventId, buildNumber: 42, result: 'FAILURE', running: false, stages: { items: [{ id: '1', name: 'OPEN-BUILD-STAGE', status: 'FAILED', durationMillis: 1 }], total: 1, hidden: 0 }, excerpt: { source: 'failed-stage', stageName: 'OPEN-BUILD-STAGE', lines: ['open build line'] } });
+      };
+    `
+    const page = await openPage(snap, initScript)
+    try {
+      await click(page, '#tab-activity')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-event"][data-id="jenkins:build:team/dev/deploy-api:43:RUNNING"]\'))')
+      await click(page, '[data-action="choose-event"][data-id="jenkins:build:team/dev/deploy-api:43:RUNNING"]')
+      await waitFor(page, 'window.__jkRelease !== null')
+      await click(page, '[data-action="close-detail"]')
+      await click(page, '[data-action="choose-event"][data-id="jenkins:build:team/dev/deploy-api:42:FAILURE"]')
+      await waitFor(page, 'Boolean(document.querySelector(".jk-excerpt"))')
+      await page.evaluate('window.__jkRelease()')
+      await sleep(300)
+      const text = await page.evaluate<string>('document.querySelector(".detail").textContent')
+      assert.equal(text.includes('LATE-RUN-STAGE'), false, 'the stale reply never shows under the other build')
+      assert.equal(text.includes('OPEN-BUILD-STAGE'), true)
+    } finally {
+      await page.close()
+    }
+  })
 })

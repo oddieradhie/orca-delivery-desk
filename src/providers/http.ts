@@ -25,6 +25,8 @@ export interface SafeFetchOptions {
   signal?: AbortSignal
   // Return non-2xx bodies to the caller (e.g. GraphQL errors sent with HTTP 400) instead of throwing.
   returnErrorBody?: boolean
+  // Read at most maxBytes and cancel the rest, instead of refusing a large declared Content-Length.
+  cutOversize?: boolean
 }
 
 export interface SafeFetchResponse {
@@ -233,7 +235,8 @@ export async function safeFetchText(url: string, options: SafeFetchOptions): Pro
 
     // M3: Stream with bounded head or 64 KiB tail ring buffer (never trust Content-Length alone).
     // For tail mode, even huge Content-Length logs are streamed safely through the fixed ring buffer.
-    if (readMode === 'head' && res.ok) {
+    // HEAD has no body to protect, and cutOversize callers read a bounded prefix.
+    if (readMode === 'head' && res.ok && options.method !== 'HEAD' && !options.cutOversize) {
       const lenHeader = res.headers.get('content-length')
       if (lenHeader) {
         const declared = Number(lenHeader)

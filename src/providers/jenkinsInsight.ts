@@ -4,7 +4,7 @@ import type {
   JenkinsBuildInsightResult,
   JenkinsBuildStage
 } from '../protocol'
-import { isSameOrigin, redactSecrets, stripAnsi, validateExternalLink, validateServiceUrl } from '../core/security'
+import { redactSecrets, stripAnsi, validateExternalLink, validateServiceUrl } from '../core/security'
 import { ProviderHttpError, safeFetchText } from './http'
 import { buildJenkinsBasicHeaders } from './jenkinsBuild'
 import { normalizeJenkinsJobPath } from './jenkins'
@@ -15,6 +15,7 @@ export const JENKINS_INSIGHT_MAX_STAGES = 30
 export const JENKINS_INSIGHT_EXCERPT_LINES = 20
 export const JENKINS_INSIGHT_TAIL_BYTES = 16 * 1024
 export const JENKINS_INSIGHT_UNKNOWN_SIZE_BYTES = 256 * 1024
+export const JENKINS_INSIGHT_MAX_FAILED_STAGES = 5
 
 const JSON_MAX_BYTES = 512 * 1024
 const LOG_READ_SLACK_BYTES = 64 * 1024
@@ -171,11 +172,10 @@ export async function fetchJenkinsBuildInsight(options: JenkinsInsightFetchOptio
   const headers = buildJenkinsBasicHeaders(options.settings.jenkinsUsername, options.token)
   const now = options.nowImpl ?? Date.now
   const deadline = now() + (options.deadlineMs ?? JENKINS_INSIGHT_DEADLINE_MS)
-  // Only a link on the configured origin is offered; links from elsewhere are ignored.
-  const linkCandidate = validateExternalLink(options.fallbackUrl)
-  const openInJenkinsUrl = linkCandidate && isSameOrigin(urlCheck.origin, linkCandidate) ? linkCandidate : undefined
+  // Built from the configured base, never from links Jenkins returns (they can name another origin behind a proxy).
+  const openInJenkinsUrl = validateExternalLink(`${buildUrl}/`)
 
-  const get = (url: string, opts: { method?: 'GET' | 'HEAD'; maxBytes: number; accept?: string }) => {
+  const get: InsightGet = (url, opts) => {
     const left = deadline - now()
     if (left <= 0) throw new ProviderHttpError('Jenkins did not answer in time.', 0)
     return safeFetchText(url, {
@@ -184,6 +184,7 @@ export async function fetchJenkinsBuildInsight(options: JenkinsInsightFetchOptio
       expectedOrigin: urlCheck.origin!,
       timeoutMs: Math.min(8_000, left),
       maxBytes: opts.maxBytes,
+      cutOversize: opts.cutOversize,
       extraSecrets: secrets,
       fetchImpl: options.fetchImpl
     })
@@ -246,7 +247,10 @@ export async function fetchJenkinsBuildInsight(options: JenkinsInsightFetchOptio
   }
 }
 
-type InsightGet = (url: string, opts: { method?: 'GET' | 'HEAD'; maxBytes: number; accept?: string }) => Promise<{ text: string; truncated?: boolean; headers: Headers }>
+type InsightGet = (
+  url: string,
+  opts: { method?: 'GET' | 'HEAD'; maxBytes: number; accept?: string; cutOversize?: boolean }
+) => Promise<{ text: string; truncated?: boolean; headers: Headers }>
 
 async function readFailedStageExcerpt(
   stages: JenkinsBuildStage[],
@@ -254,25 +258,25 @@ async function readFailedStageExcerpt(
   get: InsightGet,
   secrets: readonly string[]
 ): Promise<JenkinsBuildExcerpt | undefined> {
-  const failed = stages.filter((s) => s.status === 'FAILED' && s.id)
-  const stage = failed[failed.length - 1]
-  if (!stage) return undefined
-  const desc = await get(`${buildUrl}/execution/node/${stage.id}/wfapi/describe`, { maxBytes: JSON_MAX_BYTES })
-  if (desc.truncated) return undefined
-  const flow = (JSON.parse(desc.text) as { stageFlowNodes?: unknown }).stageFlowNodes
-  const nodes = Array.isArray(flow)
-    ? (flow as RawFlowNode[]).filter((n) => n && typeof n === 'object' && parsePositiveId(n.id) && n.status === 'FAILED')
-    : []
-  const node = nodes[nodes.length - 1]
-  const nodeId = node ? parsePositiveId(node.id) : null
-  if (!nodeId) return undefined
-  const logRes = await get(`${buildUrl}/execution/node/${nodeId}/wfapi/log`, { maxBytes: JSON_MAX_BYTES })
-  if (logRes.truncated) return undefined
-  const text = (JSON.parse(logRes.text) as { text?: unknown }).text
-  if (typeof text !== 'string') return undefined
-  const lines = lastNonEmptyLines(cleanLogLines(consoleHtmlToText(text), secrets))
-  if (lines.length === 0) return undefined
-  return { source: 'failed-stage', stageName: stage.name, lines }
+  // wfapi also marks stages SKIPPED after a failure as FAILED, so take the first one that really has a failed node with log text.
+  const failed = stages.filter((s) => s.status === 'FAILED' && s.id).slice(0, JENKINS_INSIGHT_MAX_FAILED_STAGES)
+  for (const stage of failed) {
+    const desc = await get(`${buildUrl}/execution/node/${stage.id}/wfapi/describe`, { maxBytes: JSON_MAX_BYTES })
+    if (desc.truncated) continue
+    const flow = (JSON.parse(desc.text) as { stageFlowNodes?: unknown }).stageFlowNodes
+    const nodes = Array.isArray(flow)
+      ? (flow as RawFlowNode[]).filter((n) => n && typeof n === 'object' && parsePositiveId(n.id) && n.status === 'FAILED')
+      : []
+    const nodeId = nodes.length ? parsePositiveId(nodes[nodes.length - 1].id) : null
+    if (!nodeId) continue
+    const logRes = await get(`${buildUrl}/execution/node/${nodeId}/wfapi/log`, { maxBytes: JSON_MAX_BYTES })
+    if (logRes.truncated) continue
+    const text = (JSON.parse(logRes.text) as { text?: unknown }).text
+    if (typeof text !== 'string') continue
+    const lines = lastNonEmptyLines(cleanLogLines(consoleHtmlToText(text), secrets))
+    if (lines.length > 0) return { source: 'failed-stage', stageName: stage.name, lines }
+  }
+  return undefined
 }
 
 async function readLogTailExcerpt(buildUrl: string, get: InsightGet, secrets: readonly string[]): Promise<JenkinsBuildExcerpt | undefined> {
@@ -284,17 +288,18 @@ async function readLogTailExcerpt(buildUrl: string, get: InsightGet, secrets: re
     const start = Math.max(0, size - JENKINS_INSIGHT_TAIL_BYTES)
     const res = await get(`${logUrl}?start=${start}`, {
       maxBytes: JENKINS_INSIGHT_TAIL_BYTES + LOG_READ_SLACK_BYTES,
-      accept: 'text/plain'
+      accept: 'text/plain',
+      cutOversize: true
     })
     // The first line of a mid-file read is usually cut, so it is dropped.
     const body = start > 0 && res.text.includes('\n') ? res.text.slice(res.text.indexOf('\n') + 1) : res.text
     const lines = lastNonEmptyLines(cleanLogLines(body, secrets))
     return lines.length ? { source: 'log-tail', lines, partial: start > 0 } : undefined
   }
-  // Size unknown: read a fixed amount and cancel the rest. This is the start of the log, not its tail.
-  const res = await get(logUrl, { maxBytes: JENKINS_INSIGHT_UNKNOWN_SIZE_BYTES, accept: 'text/plain' })
+  // Size unknown: only the start of the log can be read within the bound. Labelled as the start, never as the tail.
+  const res = await get(logUrl, { maxBytes: JENKINS_INSIGHT_UNKNOWN_SIZE_BYTES, accept: 'text/plain', cutOversize: true })
   const lines = lastNonEmptyLines(cleanLogLines(res.text, secrets))
-  return lines.length ? { source: 'log-tail', lines, partial: true } : undefined
+  return lines.length ? { source: 'log-head', lines, partial: true } : undefined
 }
 
 const DEMO_STAGES: JenkinsBuildStage[] = [
