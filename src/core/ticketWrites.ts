@@ -261,6 +261,7 @@ export class DemoTicketWriteStore {
   private descriptionEdited = new Set<string>()
   private assignees: TicketAssigneeOption[] = [
     { id: 'me', name: 'Alex Rivera' },
+    { id: 'taylor', name: 'Taylor Lin' },
     { id: 'u2', name: 'Sarah Chen' },
     { id: 'u3', name: 'Dana Kim' }
   ]
@@ -282,6 +283,11 @@ export class DemoTicketWriteStore {
     return snap.assigneeId ? snap.assigneeName ?? null : null
   }
 
+  private assigneeIdForName(name: string | undefined): string | null {
+    if (!name) return null
+    return this.assignees.find((a) => a.name === name)?.id ?? null
+  }
+
   getOrSeed(ticketKey: string, provider: WritableProviderId, fallback?: DemoRowSource): TicketWriteSnapshot {
     const key = canonicalTicketKey(ticketKey)
     const existing = this.tickets.get(key)
@@ -297,7 +303,8 @@ export class DemoTicketWriteStore {
       estimate: provider === 'kerjan' ? 4 : 3,
       estimateSupported: true,
       estimateLabel: provider === 'kerjan' ? 'Estimate (hours)' : provider === 'jira' ? 'Story points' : 'Estimate (points)',
-      assigneeId: (fallback ? fallback.assignee : 'Alex Rivera') ? 'me' : null,
+      // The form selects by id, so the id is looked up from the row's name (null when the row is unassigned).
+      assigneeId: this.assigneeIdForName(fallback ? fallback.assignee : 'Alex Rivera'),
       assigneeName: fallback ? fallback.assignee : 'Alex Rivera',
       assigneeSupported: true,
       unassignAllowed: provider !== 'kerjan' || rawState.toLowerCase() === 'to do' || rawState.toLowerCase() === 'todo',

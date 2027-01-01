@@ -198,4 +198,24 @@ describe('ticket detail assignee and creator (v0.3.8)', () => {
       await demo.deactivate()
     }
   })
+
+  test('demo Edit form selects the same assignee as the line: rows with Taylor Lin seed the Taylor Lin option, not Alex Rivera', async () => {
+    const demo = await mountTestWorker(workerModule, { secretProtection: 'os-keyring', settings: { demoMode: true, allowTicketWrites: true } })
+    try {
+      const cases: Array<[string, 'kerjan' | 'jira' | 'linear']> = [['DEMO-105', 'kerjan'], ['DEMO-106', 'kerjan'], ['JIRA:SYN-12', 'jira']]
+      for (const [ticketKey, provider] of cases) {
+        const meta = await demo.request<{ ok: boolean; ticket?: { assigneeId: string | null; assigneeName?: string }; assignees: Array<{ id: string; name: string }> }>(
+          'delivery.getTicketWriteMeta', { ticketKey, provider }
+        )
+        assert.equal(meta.ok, true, ticketKey)
+        assert.equal(meta.ticket?.assigneeName, 'Taylor Lin', ticketKey)
+        const selected = meta.assignees.find((a) => a.id === meta.ticket?.assigneeId)
+        assert.equal(selected?.name, 'Taylor Lin', ticketKey + ' form selects ' + selected?.name)
+        const detail = await demo.request<{ assignee?: string | null }>('delivery.getTicketDetail', { ticketKey })
+        assert.equal(detail.assignee, 'Taylor Lin', ticketKey)
+      }
+    } finally {
+      await demo.deactivate()
+    }
+  })
 })

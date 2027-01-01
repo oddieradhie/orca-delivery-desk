@@ -8344,4 +8344,59 @@ window.orca.shell.openExternal = async function (url) {
       await page.close()
     }
   })
+
+  test('v0.3.8 people line after an edit whose reload fails: a saved assignee changes only the assignee, a title-only edit changes nothing, unassign shows Unassigned', { timeout: 60_000 }, async () => {
+    const cases: Array<{ kind: 'assignee' | 'title' | 'unassign'; expected: string }> = [
+      { kind: 'assignee', expected: 'Assigned to Riley Stone · Created by Dan Patel' },
+      { kind: 'title', expected: 'Assigned to Alex Rivera · Created by Dan Patel' },
+      { kind: 'unassign', expected: 'Unassigned · Created by Dan Patel' }
+    ]
+    for (const c of cases) {
+      const snap = jkTicketSnapshot()
+      snap.settings = { ...snap.settings, allowTicketWrites: true }
+      const page = await openPage(snap, JK_HIDDEN_INIT + `
+        window.__assignee = 'Alex Rivera';
+        window.__failDetail = false;
+        window.__handlers['delivery.getTicketDetail'] = function (input) {
+          if (window.__failDetail) return Promise.resolve({ ok: false, mode: 'live', ticketKey: input.ticketKey, provider: 'kerjan', message: 'Upstream HTTP 503' });
+          return Promise.resolve({ ok: true, mode: 'live', ticketKey: input.ticketKey, provider: 'kerjan', description: 'Body', comments: [], totalComments: 0,
+            assignee: window.__assignee, creator: 'Dan Patel' });
+        };
+        window.__handlers['delivery.getTicketWriteMeta'] = async () => ({
+          ok: true, binding: 'b1',
+          ticket: { key: 'SYN-77', provider: 'kerjan', title: 'Deploy service', description: 'Body', descriptionEditable: true, state: 'In progress', estimate: 4, estimateSupported: true, estimateLabel: 'Estimate (hours)', assigneeId: '7', assigneeName: 'Alex Rivera', assigneeSupported: true, unassignAllowed: true, kind: 'task' },
+          canChangeStatus: false, statusOptions: [], canComment: false, canEdit: true,
+          assignees: [{ id: '7', name: 'Alex Rivera' }, { id: '8', name: 'Riley Stone' }], mode: 'live'
+        });
+        window.__handlers['delivery.editTicket'] = async (input) => {
+          const ch = input.changes;
+          window.__failDetail = true;
+          if (Object.prototype.hasOwnProperty.call(ch, 'assigneeId') && ch.assigneeId !== '7') {
+            window.__assignee = ch.assigneeId ? 'Riley Stone' : null;
+            return { ok: true, message: 'Saved.', savedFields: ['assigneeId'], ticket: { key: 'SYN-77', provider: 'kerjan', title: 'Deploy service', description: 'Body', descriptionEditable: true, state: 'In progress', estimate: 4, estimateSupported: true, estimateLabel: 'Estimate (hours)', assigneeId: ch.assigneeId ? '8' : null, assigneeName: ch.assigneeId ? 'Riley Stone' : undefined, assigneeSupported: true, unassignAllowed: true, kind: 'task' } };
+          }
+          return { ok: true, message: 'Saved.', savedFields: ['title'], ticket: { key: 'SYN-77', provider: 'kerjan', title: ch.title, description: 'Body', descriptionEditable: true, state: 'In progress', estimate: 4, estimateSupported: true, estimateLabel: 'Estimate (hours)', assigneeId: '7', assigneeName: 'Alex Rivera', assigneeSupported: true, unassignAllowed: true, kind: 'task' } };
+        };
+      `)
+      try {
+        await click(page, '[data-action="choose-ticket"][data-key="SYN-77"]')
+        await waitFor(page, 'document.querySelector(".ticket-people") !== null && document.querySelector(".ticket-people").textContent === "Assigned to Alex Rivera · Created by Dan Patel"', 6_000)
+        await click(page, '[data-action="toggle-edit-ticket"][data-key="SYN-77"]')
+        await waitFor(page, 'Boolean(document.querySelector(\'[data-write-field="assigneeId"]\'))')
+        if (c.kind === 'title') {
+          await page.evaluate(`const ti = document.querySelector('[data-write-field="title"]'); ti.value = "Renamed only"; ti.dispatchEvent(new Event("input", { bubbles: true }));`)
+        } else {
+          const v = c.kind === 'assignee' ? '8' : '';
+          await page.evaluate(`const sel = document.querySelector('[data-write-field="assigneeId"]'); sel.value = "${v}"; sel.dispatchEvent(new Event("change", { bubbles: true }));`)
+        }
+        await click(page, '[data-action="submit-write-edit"]')
+        await waitFor(page, 'window.__failDetail === true', 8_000)
+        await sleep(400)
+        const text = await page.evaluate<string>('document.querySelector(".ticket-people").textContent')
+        assert.equal(text, c.expected, c.kind)
+      } finally {
+        await page.close()
+      }
+    }
+  })
 })

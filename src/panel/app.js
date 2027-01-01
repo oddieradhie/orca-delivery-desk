@@ -226,7 +226,7 @@
       pendingNewCommentIdsByKey: {},
       reqSeqByKey: {},
       editOpenByKey: {},
-      peopleStaleByKey: {},
+      assigneeOverrideByKey: {},
       targetCommentEventId: null,
       scrolledForEventId: null,
       openedFromEvent: false
@@ -2550,7 +2550,7 @@
           ...res,
           fetchedForUpdatedAt: Math.max(baseUpdatedAt, (typeof res.updatedAt === 'number' ? res.updatedAt : 0))
         };
-        delete td.peopleStaleByKey[key];
+        delete td.assigneeOverrideByKey[key];
         if (addedIds.length > 0 && state.detailOpen && state.selectedTicketKey === key) {
           const curPending = td.pendingNewCommentIdsByKey[key] || [];
           const merged = curPending.slice();
@@ -2980,8 +2980,11 @@
   // known yet the line's slot is kept (min-height in CSS), so the text below it does not move when they arrive.
   function ticketPeopleLineHtml(ticket) {
     const loaded = state.ticketDetail.dataByKey[ticket.key];
-    const detailOk = Boolean(loaded && loaded.ok && !state.ticketDetail.peopleStaleByKey[ticket.key]);
-    const src = detailOk ? loaded : ticket;
+    const detailOk = Boolean(loaded && loaded.ok);
+    const base = detailOk ? loaded : ticket;
+    // After a saved assignee change the override replaces only the assignee, until a detail load succeeds.
+    const override = state.ticketDetail.assigneeOverrideByKey[ticket.key];
+    const src = override ? { assignee: override.assignee, creator: base.creator } : base;
     const parts = [];
     if (src.assignee === null) parts.push('Unassigned');
     else if (src.assignee) parts.push('Assigned to ' + esc(src.assignee));
@@ -5422,7 +5425,9 @@
           }
           state.snapshot = await req('delivery.getState');
           if (res.ok || saved.size > 0) {
-            if (saved.has('assigneeId') || (!failed.has('assigneeId') && res.ok)) state.ticketDetail.peopleStaleByKey[key] = true;
+            if (saved.has('assigneeId')) {
+              state.ticketDetail.assigneeOverrideByKey[key] = { assignee: res.ticket.assigneeId ? (res.ticket.assigneeName || undefined) : null };
+            }
             void loadTicketDetail(key, prov, { force: true });
           }
         }
