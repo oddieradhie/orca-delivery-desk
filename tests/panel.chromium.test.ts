@@ -8255,4 +8255,93 @@ window.orca.shell.openExternal = async function (url) {
       await page.close()
     }
   })
+
+  test('v0.3.8 people line: focus on Follow and a selected title survive the detail load that adds the line', { timeout: 40_000 }, async () => {
+    const page = await openPage(jkTicketSnapshot(), JK_HIDDEN_INIT + `
+      window.__handlers['delivery.getTicketDetail'] = function (input) {
+        return new Promise(function (resolve) {
+          window.__jkRelease = function () {
+            resolve({ ok: true, mode: 'live', ticketKey: input.ticketKey, provider: 'kerjan', description: 'Body', comments: [], totalComments: 0,
+              assignee: null, creator: 'Dan Patel' });
+          };
+        });
+      };
+    `)
+    try {
+      await click(page, '[data-action="choose-ticket"][data-key="SYN-77"]')
+      await waitFor(page, 'typeof window.__jkRelease === "function" && Boolean(document.querySelector(\'[data-action="toggle-follow"]\'))')
+      await page.evaluate('(() => { const b = document.querySelector(\'[data-action="toggle-follow"]\'); b.focus(); const h = document.querySelector(".detail h2"); const r = document.createRange(); r.selectNodeContents(h); const s = window.getSelection(); s.removeAllRanges(); s.addRange(r); })()')
+      await page.evaluate('window.__jkRelease()')
+      await waitFor(page, 'document.querySelector(".ticket-people") !== null && document.querySelector(".ticket-people").textContent.includes("Created by")', 6_000)
+      await sleep(150)
+      assert.equal(await page.evaluate<boolean>('document.activeElement === document.querySelector(\'[data-action="toggle-follow"]\')'), true, 'focus kept on Follow')
+      assert.equal(await page.evaluate<boolean>('window.getSelection().toString().includes("Deploy service")'), true, 'selected title kept')
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('v0.3.8 people line: focus and selection survive a reload that changes the assignee, and the new name shows', { timeout: 40_000 }, async () => {
+    const page = await openPage(jkTicketSnapshot(), JK_HIDDEN_INIT + `
+      window.__assignee = 'Alex Rivera';
+      window.__handlers['delivery.getTicketDetail'] = function (input) {
+        return Promise.resolve({ ok: true, mode: 'live', ticketKey: input.ticketKey, provider: 'kerjan', description: 'Body', comments: [], totalComments: 0,
+          assignee: window.__assignee, creator: 'Dan Patel' });
+      };
+    `)
+    try {
+      await click(page, '[data-action="choose-ticket"][data-key="SYN-77"]')
+      await waitFor(page, 'document.querySelector(".ticket-people") !== null && document.querySelector(".ticket-people").textContent.includes("Assigned to Alex Rivera")', 6_000)
+      await page.evaluate('(() => { const b = document.querySelector(\'[data-action="toggle-follow"]\'); b.focus(); const h = document.querySelector(".detail h2"); const r = document.createRange(); r.selectNodeContents(h); const s = window.getSelection(); s.removeAllRanges(); s.addRange(r); })()')
+      await page.evaluate(`window.__assignee = 'Riley Stone';
+        window.__snapshot = Object.assign({}, window.__snapshot, { revision: 20, tickets: window.__snapshot.tickets.map((t) => Object.assign({}, t, { updatedAt: Date.now() + 1000 })) });
+        window.__emitPlugin('delivery.state', JSON.parse(JSON.stringify(window.__snapshot)));`)
+      await waitFor(page, 'document.querySelector(".ticket-people") !== null && document.querySelector(".ticket-people").textContent.includes("Assigned to Riley Stone")', 6_000)
+      assert.equal(await page.evaluate<boolean>('document.activeElement === document.querySelector(\'[data-action="toggle-follow"]\')'), true, 'focus kept on Follow')
+      assert.equal(await page.evaluate<boolean>('window.getSelection().toString().includes("Deploy service")'), true, 'selected title kept')
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('v0.3.8 people line: when the reload after an edit fails, the line shows the row assignee, not the old detail', { timeout: 40_000 }, async () => {
+    const snap = jkTicketSnapshot()
+    snap.settings = { ...snap.settings, allowTicketWrites: true }
+    const page = await openPage(snap, JK_HIDDEN_INIT + `
+      window.__assignee = 'Alex Rivera';
+      window.__failDetail = false;
+      window.__handlers['delivery.getTicketDetail'] = function (input) {
+        if (window.__failDetail) return Promise.resolve({ ok: false, mode: 'live', ticketKey: input.ticketKey, provider: 'kerjan', message: 'Upstream HTTP 503' });
+        return Promise.resolve({ ok: true, mode: 'live', ticketKey: input.ticketKey, provider: 'kerjan', description: 'Body', comments: [], totalComments: 0,
+          assignee: window.__assignee, creator: 'Dan Patel' });
+      };
+      window.__handlers['delivery.getTicketWriteMeta'] = async () => ({
+        ok: true, binding: 'b1',
+        ticket: { key: 'SYN-77', provider: 'kerjan', title: 'Deploy service', description: 'Body', descriptionEditable: true, state: 'In progress', estimate: 4, estimateSupported: true, estimateLabel: 'Estimate (hours)', assigneeId: '7', assigneeName: 'Alex Rivera', assigneeSupported: true, unassignAllowed: false, kind: 'task' },
+        canChangeStatus: false, statusOptions: [], canComment: false, canEdit: true,
+        assignees: [{ id: '7', name: 'Alex Rivera' }, { id: '8', name: 'Riley Stone' }], mode: 'live'
+      });
+      window.__handlers['delivery.editTicket'] = async () => {
+        window.__assignee = 'Riley Stone';
+        window.__failDetail = true;
+        window.__snapshot = Object.assign({}, window.__snapshot, { tickets: window.__snapshot.tickets.map((t) => Object.assign({}, t, { assignee: 'Riley Stone' })) });
+        return { ok: true, message: 'Saved.', savedFields: ['assigneeId'], ticket: { key: 'SYN-77', provider: 'kerjan', title: 'Deploy service', description: 'Body', descriptionEditable: true, state: 'In progress', estimate: 4, estimateSupported: true, estimateLabel: 'Estimate (hours)', assigneeId: '8', assigneeName: 'Riley Stone', assigneeSupported: true, unassignAllowed: false, kind: 'task' } };
+      };
+    `)
+    try {
+      await click(page, '[data-action="choose-ticket"][data-key="SYN-77"]')
+      await waitFor(page, 'document.querySelector(".ticket-people") !== null && document.querySelector(".ticket-people").textContent.includes("Assigned to Alex Rivera")', 6_000)
+      await click(page, '[data-action="toggle-edit-ticket"][data-key="SYN-77"]')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-write-field="assigneeId"]\'))')
+      await page.evaluate(`const sel = document.querySelector('[data-write-field="assigneeId"]'); sel.value = "8"; sel.dispatchEvent(new Event("change", { bubbles: true }));`)
+      await click(page, '[data-action="submit-write-edit"]')
+      await waitFor(page, 'document.querySelector(".ticket-people") !== null && document.querySelector(".ticket-people").textContent.includes("Assigned to Riley Stone")', 8_000)
+      await sleep(300)
+      const text = await page.evaluate<string>('document.querySelector(".ticket-people").textContent')
+      assert.equal(text.includes('Alex Rivera'), false, 'the old detail assignee is not kept: ' + text)
+      assert.equal(text.includes('Riley Stone'), true)
+    } finally {
+      await page.close()
+    }
+  })
 })

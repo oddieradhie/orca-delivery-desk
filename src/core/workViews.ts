@@ -310,6 +310,29 @@ function sprintState(raw: unknown): WorkSprint['state'] {
   return 'unknown'
 }
 
+export function demoWorkRows(now: number): WorkTicketRow[] {
+  const MIN = 60_000
+  const DAY = 24 * 60 * MIN
+  return [
+    { key: 'DEMO-101', title: 'Export transaction summary to CSV', state: 'in_progress', statusBucket: 'in_progress', provider: 'kerjan', tone: 'blue', url: 'https://kerjan.example.invalid/tickets/DEMO-101', assignee: 'Alex Rivera', creator: 'Sarah Chen', sprintId: 'kerjan:12', updatedAt: now - 2 * MIN, assignedToMe: true },
+    { key: 'DEMO-102', title: 'Filter date range on the summary', state: 'In review', statusBucket: 'review', provider: 'kerjan', tone: 'amber', url: 'https://kerjan.example.invalid/tickets/DEMO-102', assignee: 'Alex Rivera', creator: 'Adam Brooks', sprintId: 'kerjan:12', updatedAt: now - 14 * MIN, assignedToMe: true },
+    { key: 'DEMO-103', title: 'Validate contact import file format', state: 'Done', statusBucket: 'done', provider: 'kerjan', tone: 'green', url: 'https://kerjan.example.invalid/tickets/DEMO-103', assignee: 'Alex Rivera', creator: 'Dana Kim', sprintId: 'kerjan:12', updatedAt: now - 31 * MIN, assignedToMe: true },
+    { key: 'DEMO-104', title: 'Search the list by label', state: 'not_started', statusBucket: 'todo', provider: 'kerjan', tone: 'gray', url: 'https://kerjan.example.invalid/tickets/DEMO-104', assignee: 'Alex Rivera', creator: 'Adam Brooks', sprintId: 'kerjan:13', updatedAt: now - 48 * MIN, assignedToMe: true },
+    { key: 'DEMO-105', title: 'Audit webhook signature header', state: 'Blocked', statusBucket: 'other', provider: 'kerjan', tone: 'red', url: 'https://kerjan.example.invalid/tickets/DEMO-105', assignee: 'Taylor Lin', creator: 'Sarah Chen', sprintId: 'kerjan:12', updatedAt: now - 90 * MIN, assignedToMe: false },
+    { key: 'DEMO-106', title: 'Archive old export logs', state: 'Backlog', statusBucket: 'todo', provider: 'kerjan', tone: 'gray', url: 'https://kerjan.example.invalid/tickets/DEMO-106', assignee: 'Taylor Lin', creator: 'Dana Kim', updatedAt: now - 2 * DAY, assignedToMe: false },
+    { key: 'JIRA:SYN-7', title: 'Validate phone number on the contact form', state: 'In review', statusBucket: 'review', provider: 'jira', tone: 'amber', url: 'https://jira.example.invalid/browse/SYN-7', assignee: 'Alex Rivera', creator: 'Rachel Park', sprintId: 'kerjan:12', updatedAt: now - 9 * MIN, assignedToMe: true },
+    { key: 'JIRA:SYN-12', title: 'Add retry hint for timeout errors', state: 'To do', statusBucket: 'todo', provider: 'jira', tone: 'gray', url: 'https://jira.example.invalid/browse/SYN-12', assignee: 'Taylor Lin', creator: 'Rachel Park', updatedAt: now - 1 * DAY, assignedToMe: false },
+    { key: 'LINEAR:ENG-42', title: 'Migrate the notification queue', state: 'In progress', statusBucket: 'in_progress', provider: 'linear', tone: 'blue', url: 'https://linear.example.invalid/issue/ENG-42', assignee: 'Alex Rivera', creator: 'Dan Patel', sprintId: 'linear:cycle-48', updatedAt: now - 14 * MIN, assignedToMe: true },
+    { key: 'LINEAR:ENG-49', title: 'Document dead-letter replay steps', state: 'Backlog', statusBucket: 'todo', provider: 'linear', tone: 'gray', url: 'https://linear.example.invalid/issue/ENG-49', assignee: 'Alex Rivera', creator: 'Dan Patel', updatedAt: now - 3 * DAY, assignedToMe: true },
+    { key: 'GH:example/synthetic-service#18', title: 'Upload file size limit', state: 'Open', statusBucket: 'todo', provider: 'github', tone: 'gray', url: 'https://github.example.invalid/example/synthetic-service/issues/18', assignee: 'Alex Rivera', creator: 'octo-reporter', updatedAt: now - 20 * MIN, assignedToMe: true }
+  ]
+}
+
+// Demo row for a key, used as the source of names in the demo ticket detail.
+export function demoWorkRowByKey(key: string, now = Date.now()): WorkTicketRow | undefined {
+  return demoWorkRows(now).find((t) => t.key === key)
+}
+
 export function createDemoWorkView(input: WorkViewRequest, now = Date.now()): WorkViewResponse {
   const view = input.view
   const source = input.source ?? 'all'
@@ -352,19 +375,7 @@ export function createDemoWorkView(input: WorkViewRequest, now = Date.now()): Wo
     }
   ]
 
-  const allTickets: WorkTicketRow[] = [
-    { key: 'DEMO-101', title: 'Export transaction summary to CSV', state: 'in_progress', statusBucket: 'in_progress', provider: 'kerjan', tone: 'blue', url: 'https://kerjan.example.invalid/tickets/DEMO-101', assignee: 'Alex Rivera', creator: 'Sarah Chen', sprintId: 'kerjan:12', updatedAt: now - 2 * MIN, assignedToMe: true },
-    { key: 'DEMO-102', title: 'Filter date range on the summary', state: 'In review', statusBucket: 'review', provider: 'kerjan', tone: 'amber', url: 'https://kerjan.example.invalid/tickets/DEMO-102', assignee: 'Alex Rivera', creator: 'Adam Brooks', sprintId: 'kerjan:12', updatedAt: now - 14 * MIN, assignedToMe: true },
-    { key: 'DEMO-103', title: 'Validate contact import file format', state: 'Done', statusBucket: 'done', provider: 'kerjan', tone: 'green', url: 'https://kerjan.example.invalid/tickets/DEMO-103', assignee: 'Alex Rivera', creator: 'Dana Kim', sprintId: 'kerjan:12', updatedAt: now - 31 * MIN, assignedToMe: true },
-    { key: 'DEMO-104', title: 'Search the list by label', state: 'not_started', statusBucket: 'todo', provider: 'kerjan', tone: 'gray', url: 'https://kerjan.example.invalid/tickets/DEMO-104', assignee: 'Alex Rivera', creator: 'Adam Brooks', sprintId: 'kerjan:13', updatedAt: now - 48 * MIN, assignedToMe: true },
-    { key: 'DEMO-105', title: 'Audit webhook signature header', state: 'Blocked', statusBucket: 'other', provider: 'kerjan', tone: 'red', url: 'https://kerjan.example.invalid/tickets/DEMO-105', assignee: 'Taylor Lin', creator: 'Sarah Chen', sprintId: 'kerjan:12', updatedAt: now - 90 * MIN, assignedToMe: false },
-    { key: 'DEMO-106', title: 'Archive old export logs', state: 'Backlog', statusBucket: 'todo', provider: 'kerjan', tone: 'gray', url: 'https://kerjan.example.invalid/tickets/DEMO-106', assignee: 'Taylor Lin', creator: 'Dana Kim', updatedAt: now - 2 * DAY, assignedToMe: false },
-    { key: 'JIRA:SYN-7', title: 'Validate phone number on the contact form', state: 'In review', statusBucket: 'review', provider: 'jira', tone: 'amber', url: 'https://jira.example.invalid/browse/SYN-7', assignee: 'Alex Rivera', creator: 'Rachel Park', sprintId: 'kerjan:12', updatedAt: now - 9 * MIN, assignedToMe: true },
-    { key: 'JIRA:SYN-12', title: 'Add retry hint for timeout errors', state: 'To do', statusBucket: 'todo', provider: 'jira', tone: 'gray', url: 'https://jira.example.invalid/browse/SYN-12', assignee: 'Taylor Lin', creator: 'Rachel Park', updatedAt: now - 1 * DAY, assignedToMe: false },
-    { key: 'LINEAR:ENG-42', title: 'Migrate the notification queue', state: 'In progress', statusBucket: 'in_progress', provider: 'linear', tone: 'blue', url: 'https://linear.example.invalid/issue/ENG-42', assignee: 'Alex Rivera', creator: 'Dan Patel', sprintId: 'linear:cycle-48', updatedAt: now - 14 * MIN, assignedToMe: true },
-    { key: 'LINEAR:ENG-49', title: 'Document dead-letter replay steps', state: 'Backlog', statusBucket: 'todo', provider: 'linear', tone: 'gray', url: 'https://linear.example.invalid/issue/ENG-49', assignee: 'Alex Rivera', creator: 'Dan Patel', updatedAt: now - 3 * DAY, assignedToMe: true },
-    { key: 'GH:example/synthetic-service#18', title: 'Upload file size limit', state: 'Open', statusBucket: 'todo', provider: 'github', tone: 'gray', url: 'https://github.example.invalid/example/synthetic-service/issues/18', assignee: 'Alex Rivera', creator: 'octo-reporter', updatedAt: now - 20 * MIN, assignedToMe: true }
-  ]
+  const allTickets = demoWorkRows(now)
 
   const activeProviders: WorkSourceId[] = source === 'all' ? [...WORK_SOURCE_IDS] : [source]
   const applicableSprints =

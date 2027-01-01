@@ -248,13 +248,16 @@ function kerjanDetailPerson(
 ): string | null | undefined {
   for (const k of nameKeys) {
     const v = detail[k]
+    // A numeric string is an id (looked up below), never a name.
+    if (typeof v === 'string' && /^\s*\d+\s*$/.test(v)) continue
     const raw = v && typeof v === 'object' ? (v as Record<string, unknown>).name ?? (v as Record<string, unknown>).display_name ?? (v as Record<string, unknown>).displayName : v
     const clean = sanitizePersonName(raw, extraSecrets)
     if (clean) return clean
   }
   for (const k of idKeys) {
     if (!(k in detail)) continue
-    const id = detail[k]
+    const raw = detail[k]
+    const id = typeof raw === 'string' && /^\s*\d+\s*$/.test(raw) ? Number(raw) : raw
     if (id === null) return null
     if (typeof id === 'number' && Number.isSafeInteger(id) && id > 0) return memberMap.get(id)
     return undefined
@@ -385,7 +388,7 @@ async function fetchKerjanTicketDetail(ctx: LiveTicketDetailContext, ticketKey: 
 
   const descClip = clipTextWithFlag(pickString(detail, ['description']), extraSecrets, TICKET_DETAIL_MAX_DESC_CHARS)
   const kerjanAssignee = kerjanDetailPerson(detail, ['assignee_name', 'assigneeName', 'assignee'], ['assignee_id', 'assigneeId'], memberMap, extraSecrets)
-  const kerjanCreator = kerjanDetailPerson(detail, ['creator_name', 'creatorName', 'creator'], ['created_by', 'createdBy', 'creator_id', 'creatorId'], memberMap, extraSecrets)
+  const kerjanCreator = kerjanDetailPerson(detail, ['creator_name', 'creatorName', 'creator', 'created_by'], ['created_by', 'createdBy', 'creator_id', 'creatorId'], memberMap, extraSecrets)
   let commentClipped = false
   const mapped: TicketDetailComment[] = []
   for (let i = 0; i < rawComments.length; i += 1) {
@@ -869,7 +872,7 @@ export function getDemoTicketDescription(ticketKey: string): string {
 export function createDemoTicketDetail(
   ticketKey: string,
   provider: TicketDetailSourceId,
-  fallback: TicketRecord | undefined,
+  fallback: { assignee?: string; creator?: string; url?: string; updatedAt?: number } | undefined,
   extraComments: readonly TicketDetailComment[] = [],
   now = Date.now()
 ): TicketDetailResponse {
@@ -923,6 +926,10 @@ export function createDemoTicketDetail(
 
   const merged = sortCommentsOldestFirst([...baseComments, ...extraComments])
   const isGitHub = provider === 'github'
+  // A known row is the source: a missing assignee is Unassigned (null), never a default name.
+  const people: { assignee: string | null; creator?: string } = fallback
+    ? { assignee: fallback.assignee ?? null, ...(fallback.creator ? { creator: fallback.creator } : {}) }
+    : { assignee: 'Alex Rivera', creator: 'Sarah Chen' }
   return {
     ok: true,
     mode: 'demo',
@@ -932,8 +939,7 @@ export function createDemoTicketDetail(
     comments: merged,
     totalComments: merged.length,
     ...(fallback?.url ? { sourceUrl: fallback.url } : {}),
-    assignee: fallback?.assignee ?? 'Alex Rivera',
-    creator: fallback?.creator ?? 'Sarah Chen',
+    ...people,
     ...(isGitHub ? { commentsReadOnly: true, commentsReadOnlyReason: 'GitHub comments are read-only in Delivery Desk.' } : {}),
     updatedAt: fallback?.updatedAt ?? now
   }

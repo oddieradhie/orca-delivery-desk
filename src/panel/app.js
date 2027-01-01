@@ -226,6 +226,7 @@
       pendingNewCommentIdsByKey: {},
       reqSeqByKey: {},
       editOpenByKey: {},
+      peopleStaleByKey: {},
       targetCommentEventId: null,
       scrolledForEventId: null,
       openedFromEvent: false
@@ -233,6 +234,7 @@
     lastItemsHtml: '',
     lastStatsHtml: '',
     lastDetailHeadHtml: '',
+    lastDetailPeopleHtml: '',
     lastDetailTimelineHtml: '',
     lastDetailActionHtml: '',
     ticketSearch: {
@@ -2301,6 +2303,29 @@
     return patchDetailContentSlotInPlace(key);
   }
 
+  function removeOnceHtml(html, part) {
+    return part ? html.replace(part, '') : html;
+  }
+
+  // Sets the .ticket-people element's content, or adds or removes it, without rebuilding the rest of the head.
+  function setTicketPeopleLine(headSlot, peopleHtml) {
+    const cur = headSlot.querySelector('.ticket-people');
+    const tpl = document.createElement('template');
+    tpl.innerHTML = peopleHtml;
+    const next = tpl.content.firstElementChild;
+    if (!next) {
+      if (cur) cur.remove();
+      return;
+    }
+    if (cur) {
+      cur.innerHTML = next.innerHTML;
+      return;
+    }
+    const h2 = headSlot.querySelector('h2');
+    if (h2) h2.after(next);
+    else headSlot.prepend(next);
+  }
+
   function patchDetailInPlace(snap) {
     if (!state.detailOpen) return;
     const detailEl = document.querySelector('.detail');
@@ -2338,9 +2363,14 @@
         headSlot.contains(document.activeElement) &&
         (document.activeElement.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/i.test(String(document.activeElement.tagName || '')))
       );
+      const nextPeopleHtml = ticket ? ticketPeopleLineHtml(ticket) : '';
       if (!editingInHead && nextHeadHtml !== state.lastDetailHeadHtml) {
-        setHtmlKeepingInsight(headSlot, nextHeadHtml);
+        // Only the people line changed: touch that element alone, so focus and selection in the title survive.
+        const sameShell = removeOnceHtml(state.lastDetailHeadHtml, state.lastDetailPeopleHtml) === removeOnceHtml(nextHeadHtml, nextPeopleHtml);
+        if (sameShell) setTicketPeopleLine(headSlot, nextPeopleHtml);
+        else setHtmlKeepingInsight(headSlot, nextHeadHtml);
         state.lastDetailHeadHtml = nextHeadHtml;
+        state.lastDetailPeopleHtml = nextPeopleHtml;
         restoreDetailAnchor(bodyEl, headAnchor);
       }
       if (ticket) {
@@ -2520,6 +2550,7 @@
           ...res,
           fetchedForUpdatedAt: Math.max(baseUpdatedAt, (typeof res.updatedAt === 'number' ? res.updatedAt : 0))
         };
+        delete td.peopleStaleByKey[key];
         if (addedIds.length > 0 && state.detailOpen && state.selectedTicketKey === key) {
           const curPending = td.pendingNewCommentIdsByKey[key] || [];
           const merged = curPending.slice();
@@ -2949,7 +2980,7 @@
   // known yet the line's slot is kept (min-height in CSS), so the text below it does not move when they arrive.
   function ticketPeopleLineHtml(ticket) {
     const loaded = state.ticketDetail.dataByKey[ticket.key];
-    const detailOk = Boolean(loaded && loaded.ok);
+    const detailOk = Boolean(loaded && loaded.ok && !state.ticketDetail.peopleStaleByKey[ticket.key]);
     const src = detailOk ? loaded : ticket;
     const parts = [];
     if (src.assignee === null) parts.push('Unassigned');
@@ -3075,6 +3106,7 @@
     const ticket = currentTicket();
     if (!ev && !ticket) {
       state.lastDetailHeadHtml = '';
+      state.lastDetailPeopleHtml = '';
       state.lastDetailTimelineHtml = '';
       state.lastDetailActionHtml = '';
       return (
@@ -3099,6 +3131,7 @@
     const timelineHtml = renderDetailTimelineHtml(ticket, snap);
     const actionHtml = renderDetailActionHtml(ticket, activeEv, snap);
     state.lastDetailHeadHtml = headHtml;
+    state.lastDetailPeopleHtml = ticket ? ticketPeopleLineHtml(ticket) : '';
     state.lastDetailTimelineHtml = timelineHtml;
     state.lastDetailActionHtml = actionHtml;
 
@@ -5389,6 +5422,7 @@
           }
           state.snapshot = await req('delivery.getState');
           if (res.ok || saved.size > 0) {
+            if (saved.has('assigneeId') || (!failed.has('assigneeId') && res.ok)) state.ticketDetail.peopleStaleByKey[key] = true;
             void loadTicketDetail(key, prov, { force: true });
           }
         }

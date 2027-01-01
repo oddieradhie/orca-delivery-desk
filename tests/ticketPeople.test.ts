@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import { DEFAULT_SETTINGS } from '../src/protocol'
 import { createDemoTicketDetail, fetchLiveTicketDetail } from '../src/core/ticketDetail'
+import * as workerModule from '../src/worker'
+import { mountTestWorker } from './helpers/mockWorker'
 
 const NO_SECRETS = { kerjan: null, gitlab: null, jenkins: null, jira: null, linear: null, github: null } as const
 
@@ -143,5 +145,57 @@ describe('ticket detail assignee and creator (v0.3.8)', () => {
     const bare = createDemoTicketDetail('DEMO-2', 'kerjan', undefined)
     assert.equal(typeof bare.assignee, 'string')
     assert.equal(typeof bare.creator, 'string')
+  })
+
+  test('Kerjan created_by is a name when it is a string; a number or numeric string is an id and never shown', async () => {
+    const byName = await loadKerjan({ created_by: 'Riley Stone' })
+    assert.equal(byName.creator, 'Riley Stone')
+
+    const byNumber = await loadKerjan({ created_by: 11 })
+    assert.equal(byNumber.creator, 'Dan Patel')
+
+    const byNumericString = await loadKerjan({ created_by: '11' })
+    assert.equal(byNumericString.creator, 'Dan Patel')
+
+    const unknownString = await loadKerjan({ created_by: '99' })
+    assert.equal('creator' in unknownString, false)
+    assert.doesNotMatch(JSON.stringify(unknownString), /"creator":\s*"99"/)
+
+    const unknownNumber = await loadKerjan({ created_by: 98 })
+    assert.equal('creator' in unknownNumber, false)
+  })
+
+  test('demo detail names come from the demo row (never a default), and an unassigned demo ticket shows Unassigned', async () => {
+    const demo = await mountTestWorker(workerModule, { secretProtection: 'os-keyring', settings: { demoMode: true, allowTicketWrites: true } })
+    try {
+      const expect: Array<[string, string, string]> = [
+        ['DEMO-105', 'Taylor Lin', 'Sarah Chen'],
+        ['JIRA:SYN-12', 'Taylor Lin', 'Rachel Park'],
+        ['LINEAR:ENG-49', 'Alex Rivera', 'Dan Patel']
+      ]
+      for (const [ticketKey, assignee, creator] of expect) {
+        const res = await demo.request<{ assignee?: string | null; creator?: string }>('delivery.getTicketDetail', { ticketKey })
+        assert.equal(res.assignee, assignee, ticketKey)
+        assert.equal(res.creator, creator, ticketKey)
+      }
+
+      const before = await demo.request<{ assignee?: string | null; creator?: string }>('delivery.getTicketDetail', { ticketKey: 'JIRA:SYN-7' })
+      assert.equal(before.assignee, 'Alex Rivera')
+      const meta = await demo.request<{ ok: boolean; binding: string; ticket: { assigneeId: string | null } }>('delivery.getTicketWriteMeta', { ticketKey: 'JIRA:SYN-7', provider: 'jira' })
+      assert.equal(meta.ok, true, 'demo write meta is available when writes are on')
+      const edit = await demo.request<{ ok: boolean; message?: string }>('delivery.editTicket', {
+        provider: 'jira',
+        ticketKey: 'JIRA:SYN-7',
+        binding: meta.binding,
+        expected: { assigneeId: meta.ticket.assigneeId },
+        changes: { assigneeId: null }
+      })
+      assert.equal(edit.ok, true, edit.message)
+      const after = await demo.request<{ assignee?: string | null; creator?: string }>('delivery.getTicketDetail', { ticketKey: 'JIRA:SYN-7' })
+      assert.equal(after.assignee, null, 'unassigned in demo is Unassigned, not a default name')
+      assert.equal(after.creator, 'Rachel Park')
+    } finally {
+      await demo.deactivate()
+    }
   })
 })

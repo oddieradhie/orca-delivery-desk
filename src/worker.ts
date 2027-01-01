@@ -92,7 +92,7 @@ import {
 } from './providers/jenkinsBuild'
 import { demoJenkinsBuildInsight, fetchJenkinsBuildInsight, isJenkinsJobInScope } from './providers/jenkinsInsight'
 import { KerjanAssigneeCache, fetchKerjanMcp, validateKerjanConfig } from './providers/kerjan'
-import { WorkViewCache, createDemoWorkView, fetchLiveWorkView } from './core/workViews'
+import { WorkViewCache, createDemoWorkView, demoWorkRowByKey, fetchLiveWorkView } from './core/workViews'
 import {
   TicketDetailCache,
   createDemoTicketDetail,
@@ -289,6 +289,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   const recentSendRequests = new Map<string, { at: number; result: SendToOrcaResult }>()
 
   const currentModeState = (): PersistedModeState => (settings.demoMode ? demoState : liveState)
+  // Demo rows for a key: the mode state first, then the demo work-view row (same names as the board).
+  const demoTicketRow = (key: string) => currentModeState().tickets.find((t) => t.key === key) ?? (settings.demoMode ? demoWorkRowByKey(key) : undefined)
 
   const currentSecretStatus = (): SecretStatus => ({
     protection: secretProtection,
@@ -2196,7 +2198,10 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
     }
     if (settings.demoMode) {
-      const fallback = currentModeState().tickets.find((t) => t.key === key)
+      const row = demoTicketRow(key)
+      // An assignee written in demo (Edit ticket, or the seeded form) wins over the row.
+      const written = demoWriteStore.getWrittenAssignee(key)
+      const fallback = written === undefined ? row : { ...(row ?? {}), assignee: written ?? undefined }
       const detail = createDemoTicketDetail(key, prov, fallback, demoWriteStore.getExtraComments(key))
       const editedDesc = demoWriteStore.getEditedDescription(key)
       if (editedDesc !== undefined) detail.description = editedDesc
@@ -2260,7 +2265,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       return { ok: false, code: 'unsupported_provider', message: 'Only Kerjan, Jira, and Linear tickets can be updated.', canChangeStatus: false, statusOptions: [], canComment: false, canEdit: false, assignees: [], mode: settings.demoMode ? 'demo' : 'live' }
     }
     if (settings.demoMode) {
-      const fallback = currentModeState().tickets.find((t) => t.key === key)
+      const fallback = demoTicketRow(key)
       return demoWriteStore.getMeta(key, prov, fallback)
     }
     await retryUnreadSecrets([prov])
@@ -2310,7 +2315,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
       if (settings.demoMode) {
         const key = canonicalTicketKey(String(input.ticketKey ?? ''))
-        const fallback = currentModeState().tickets.find((t) => t.key === key)
+        const fallback = demoTicketRow(key)
         return demoWriteStore.updateStatus(input, fallback)
       }
       await retryUnreadSecrets([input.provider])
@@ -2325,7 +2330,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
       if (settings.demoMode) {
         const key = canonicalTicketKey(String(input.ticketKey ?? ''))
-        const fallback = currentModeState().tickets.find((t) => t.key === key)
+        const fallback = demoTicketRow(key)
         return demoWriteStore.addComment(input, fallback)
       }
       await retryUnreadSecrets([input.provider])
@@ -2340,7 +2345,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
       if (settings.demoMode) {
         const key = canonicalTicketKey(String(input.ticketKey ?? ''))
-        const fallback = currentModeState().tickets.find((t) => t.key === key)
+        const fallback = demoTicketRow(key)
         return demoWriteStore.editTicket(input, fallback)
       }
       await retryUnreadSecrets([input.provider])

@@ -26,6 +26,9 @@ import { validateLinearConfig } from '../providers/linear'
 import { parseMcpResponseBody, validateKerjanConfig, type KerjanAssigneeCache } from '../providers/kerjan'
 import { ProviderHttpError, safeFetchText } from '../providers/http'
 
+// The fields a demo row supplies: a work-view row or a stored ticket.
+export type DemoRowSource = Partial<Pick<TicketRecord, 'title' | 'state' | 'assignee' | 'url' | 'updatedAt'>>
+
 const LINEAR_ENDPOINT = 'https://api.linear.app/graphql'
 const SAFE_KEY_RE = /^[A-Z0-9][A-Z0-9._:-]{0,63}$/
 const JIRA_TIME_RE = /^\d+(?:\.\d+)?[wdhm](?:\s+\d+(?:\.\d+)?[wdhm])*$/i
@@ -272,7 +275,14 @@ export class DemoTicketWriteStore {
     return this.tickets.get(key)?.description
   }
 
-  getOrSeed(ticketKey: string, provider: WritableProviderId, fallback?: TicketRecord): TicketWriteSnapshot {
+  // The assignee the demo write store holds for a ticket: a name, null (Unassigned), or undefined when never written or seeded.
+  getWrittenAssignee(ticketKey: string): string | null | undefined {
+    const snap = this.tickets.get(canonicalTicketKey(ticketKey))
+    if (!snap) return undefined
+    return snap.assigneeId ? snap.assigneeName ?? null : null
+  }
+
+  getOrSeed(ticketKey: string, provider: WritableProviderId, fallback?: DemoRowSource): TicketWriteSnapshot {
     const key = canonicalTicketKey(ticketKey)
     const existing = this.tickets.get(key)
     if (existing) return existing
@@ -287,8 +297,8 @@ export class DemoTicketWriteStore {
       estimate: provider === 'kerjan' ? 4 : 3,
       estimateSupported: true,
       estimateLabel: provider === 'kerjan' ? 'Estimate (hours)' : provider === 'jira' ? 'Story points' : 'Estimate (points)',
-      assigneeId: 'me',
-      assigneeName: fallback?.assignee ?? 'Alex Rivera',
+      assigneeId: (fallback ? fallback.assignee : 'Alex Rivera') ? 'me' : null,
+      assigneeName: fallback ? fallback.assignee : 'Alex Rivera',
       assigneeSupported: true,
       unassignAllowed: provider !== 'kerjan' || rawState.toLowerCase() === 'to do' || rawState.toLowerCase() === 'todo',
       ...(provider === 'kerjan' ? { kind: 'task' } : {}),
@@ -299,7 +309,7 @@ export class DemoTicketWriteStore {
     return snap
   }
 
-  getMeta(ticketKey: string, provider: WritableProviderId, fallback?: TicketRecord): TicketWriteMeta {
+  getMeta(ticketKey: string, provider: WritableProviderId, fallback?: DemoRowSource): TicketWriteMeta {
     const snap = this.getOrSeed(ticketKey, provider, fallback)
     const binding = computeTicketBinding(provider, 'demo://local', 'demo', snap.key)
     if (provider === 'kerjan') {
@@ -353,7 +363,7 @@ export class DemoTicketWriteStore {
     }
   }
 
-  updateStatus(input: TicketStatusInput, fallback?: TicketRecord): TicketWriteResult {
+  updateStatus(input: TicketStatusInput, fallback?: DemoRowSource): TicketWriteResult {
     const meta = this.getMeta(input.ticketKey, input.provider, fallback)
     if (input.binding !== meta.binding) {
       return { ok: false, code: 'binding_mismatch', message: 'The source changed since this form opened. Reopen the ticket and try again.' }
@@ -385,7 +395,7 @@ export class DemoTicketWriteStore {
     }
   }
 
-  addComment(input: TicketCommentInput, fallback?: TicketRecord): TicketWriteResult {
+  addComment(input: TicketCommentInput, fallback?: DemoRowSource): TicketWriteResult {
     const meta = this.getMeta(input.ticketKey, input.provider, fallback)
     if (input.binding !== meta.binding) {
       return { ok: false, code: 'binding_mismatch', message: 'The source changed since this form opened. Reopen the ticket and try again.' }
@@ -407,7 +417,7 @@ export class DemoTicketWriteStore {
     return { ok: true, message: 'Comment added (demo).', ticket: next }
   }
 
-  editTicket(input: TicketEditInput, fallback?: TicketRecord): TicketWriteResult {
+  editTicket(input: TicketEditInput, fallback?: DemoRowSource): TicketWriteResult {
     const meta = this.getMeta(input.ticketKey, input.provider, fallback)
     if (input.binding !== meta.binding) {
       return { ok: false, code: 'binding_mismatch', message: 'The source changed since this form opened. Reopen the ticket and try again.' }
