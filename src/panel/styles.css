@@ -1721,3 +1721,14 @@ html.light #app .hint-box.warn {
   resize: vertical;
   font: inherit;
 }
+
+/* v0.3.8: Jenkins build stages and failure excerpt. Wraps at 320 px; status is text, not color alone. */
+.jk-insight { margin: 12px 0 4px; padding-top: 10px; border-top: 1px solid var(--line); min-width: 0; }
+.jk-insight-head { display: flex; justify-content: space-between; align-items: baseline; gap: 6px 8px; flex-wrap: wrap; }
+.jk-insight-error { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin: 8px 0; }
+.jk-stages { list-style: none; margin: 8px 0 0; padding: 0 4px 0 0; max-height: 240px; overflow: auto; }
+.jk-stage { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.jk-stage-name { flex: 1 1 140px; min-width: 0; font-size: 12.5px; overflow-wrap: anywhere; }
+.jk-stage-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.jk-excerpt-label { margin-top: 10px; }
+.jk-excerpt { margin: 6px 0 0; padding: 9px; border-radius: 6px; max-height: 260px; overflow: auto; color: var(--log-fg); background: var(--log-bg); font: 11.5px/1.55 var(--orca-font-mono, ui-monospace, "SFMono-Regular", Consolas, monospace); white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -1,7 +1,7 @@
 export const APP_ID = 'delivery-desk'
 export const APP_BRAND = 'Delivery Desk'
-export const APP_VERSION = '0.3.7'
-export const APP_VERSION_LABEL = 'v0.3.7'
+export const APP_VERSION = '0.3.8'
+export const APP_VERSION_LABEL = 'v0.3.8'
 
 export type ProviderId = 'kerjan' | 'gitlab' | 'jenkins' | 'jira' | 'linear' | 'github'
 export const PROVIDER_IDS: readonly ProviderId[] = ['kerjan', 'gitlab', 'jenkins', 'jira', 'linear', 'github']
@@ -746,6 +746,43 @@ export interface JenkinsBuildFormResult {
   openInJenkinsUrl?: string
 }
 
+// --- Jenkins build stages and failure excerpt (v0.3.8) ---
+
+export interface JenkinsBuildInsightRequest {
+  eventId: string
+}
+
+export interface JenkinsBuildStage {
+  id: string
+  name: string
+  status: string
+  durationMillis: number | null
+}
+
+export interface JenkinsBuildExcerpt {
+  source: 'failed-stage' | 'log-tail'
+  stageName?: string
+  lines: string[]
+  partial?: boolean
+}
+
+export interface JenkinsBuildInsightResult {
+  ok: boolean
+  mode: 'live' | 'demo'
+  code?: string
+  message?: string
+  eventId?: string
+  buildNumber?: number
+  result?: string | null
+  running?: boolean
+  stages?: { items: JenkinsBuildStage[]; total: number; hidden: number }
+  stagesUnavailable?: boolean
+  stagesError?: string
+  excerpt?: JenkinsBuildExcerpt
+  excerptError?: string
+  openInJenkinsUrl?: string
+}
+
 export interface JenkinsBuildStartRequest {
   formId: string
   values: Record<string, boolean | string>
@@ -796,6 +833,7 @@ declare module 'orca' {
     'delivery.editTicket': { input: TicketEditInput; output: TicketWriteResult }
     'delivery.getJenkinsBuildForm': { input: JenkinsBuildFormRequest; output: JenkinsBuildFormResult }
     'delivery.startJenkinsBuild': { input: JenkinsBuildStartRequest; output: JenkinsBuildStartResult }
+    'delivery.getJenkinsBuildInsight': { input: JenkinsBuildInsightRequest; output: JenkinsBuildInsightResult }
   }
 
   interface PluginPanelEvents {

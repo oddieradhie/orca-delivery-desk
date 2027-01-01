@@ -3,6 +3,19 @@
 All notable changes to **Delivery Desk** are recorded in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.3.8] - 2027-01-01
+
+### Added
+- **Build stages and failure excerpt**: opening a Jenkins build (Activity build detail and the ticket build step) now shows its stages with readable status text and duration, bounded to 30 stages with the hidden count. For a **FAILURE** or **UNSTABLE** build it shows the last 20 non-empty log lines: first from the last failed stage, otherwise the tail of the console log, with a label saying which. Added `delivery.getJenkinsBuildInsight {eventId}` (read-only GET/HEAD, one 20 s deadline, the job and build come from the stored event, never from the panel). It runs only when a build is opened or, for a running build, about every 5 s while it stays open and visible.
+- Stage and log text is escaped, ANSI and control characters are stripped, and the saved token is redacted. The excerpt is not stored, and not added to agent prompts or notifications.
+- Demo mode shows synthetic stages and one synthetic failure excerpt with no network.
+
+### Fixed
+- The shared redaction helper no longer turns an already redacted `token=[REDACTED]` into `[REDACTED]]`.
+
+### Changed
+- Bumped version to **0.3.8** across `orca-plugin.json`, `package.json`, `src/protocol.ts`, `src/core/ticketDetail.ts`, `src/core/ticketWrites.ts`, `src/core/workViews.ts`, `src/panel/index.html`, `src/panel/app.js`, `README.md`, and tests. No new manifest capability, permission, or storage key; stored state and event ids are unchanged.
+
 ## [0.3.7] - 2026-12-29
 
 ### Added

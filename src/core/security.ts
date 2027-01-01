@@ -30,7 +30,8 @@ const REDACTION_PATTERNS: ReadonlyArray<{ pattern: RegExp; replacement: string |
   // Skip bare HTTP method words (e.g. "API token: POST /path/...") so harmless prose stays readable.
   {
     pattern: /(["']?\b(?:password|passwd|pwd|api[_-]?token|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|webhook[_-]?secret|secret|token|bearer)\b["']?\s*[:=]\s*["']?)([^\s"',;}\]]{4,})/gi,
-    replacement: (match, prefix, value) => (HTTP_METHOD_WORDS.test(value) ? match : `${prefix}[REDACTED]`)
+    // Skip a value that is already a redaction marker, so "token=[REDACTED]" does not become "[REDACTED]]".
+    replacement: (match, prefix, value) => (HTTP_METHOD_WORDS.test(value) || value.startsWith('[REDACTED') ? match : `${prefix}[REDACTED]`)
   },
   // Bare Bearer token in prose/logs
   {

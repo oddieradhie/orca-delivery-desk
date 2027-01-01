@@ -132,8 +132,8 @@ function makeSnapshot(overrides: Partial<AppSnapshot> = {}): AppSnapshot {
     updatedAt: now
   }
   return {
-    version: '0.3.7',
-    versionLabel: 'v0.3.7',
+    version: '0.3.8',
+    versionLabel: 'v0.3.8',
     brand: 'Delivery Desk',
     mode: 'live',
     revision: 1,
@@ -7657,6 +7657,129 @@ window.orca.shell.openExternal = async function (url) {
       await waitFor(page, 'Boolean(document.querySelector(\'[data-jk-param="TAG"]\'))')
       assert.equal(await page.evaluate<string>(`document.querySelector('[data-jk-param="TAG"]').value`), 'keep-me', 'Reopen form keeps valid typed values')
       assert.equal(await page.evaluate<number>('window.__xss'), 0)
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('v0.3.8 Jenkins stages and failure excerpt: text-only render, refresh keeps the reading position and stops on close', { timeout: 40_000 }, async () => {
+    const now = Date.now()
+    const failedId = 'jenkins:build:team/dev/deploy-api:42:FAILURE'
+    const runningId = 'jenkins:build:team/dev/deploy-api:43:RUNNING'
+    const snap = makeSnapshot({
+      mode: 'live',
+      settings: {
+        ...makeSnapshot().settings,
+        demoMode: false,
+        jenkinsEnabled: true,
+        jenkinsUrl: 'https://jenkins.test.invalid',
+        jenkinsUsername: 'ci-user',
+        jenkinsJobs: 'team/dev'
+      },
+      events: [
+        {
+          id: failedId,
+          provider: 'jenkins',
+          ticketKey: null,
+          kind: 'build',
+          title: 'Build #42 failed',
+          author: 'team/dev/deploy-api',
+          subtitle: 'Failed',
+          body: 'Build #42 failed',
+          repo: 'team/dev/deploy-api',
+          branch: 'main',
+          buildNumber: 42,
+          url: 'https://jenkins.test.invalid/job/team/job/dev/job/deploy-api/42/',
+          timestamp: now - 20_000,
+          unread: false,
+          correlation: { status: 'belum_terhubung', reason: 'r' }
+        },
+        {
+          id: runningId,
+          provider: 'jenkins',
+          ticketKey: null,
+          kind: 'build',
+          title: 'Build #43 running',
+          author: 'team/dev/deploy-api',
+          subtitle: 'Running',
+          body: 'Build #43 running',
+          repo: 'team/dev/deploy-api',
+          branch: 'main',
+          buildNumber: 43,
+          url: 'https://jenkins.test.invalid/job/team/job/dev/job/deploy-api/43/',
+          timestamp: now - 10_000,
+          unread: false,
+          correlation: { status: 'belum_terhubung', reason: 'r' }
+        }
+      ]
+    })
+    const initScript = `
+      window.__xss = 0;
+      window.__insightCalls = [];
+      window.__handlers['delivery.getJenkinsBuildInsight'] = async function (input) {
+        window.__insightCalls.push(input.eventId);
+        if (input.eventId.endsWith(':RUNNING')) {
+          const n = window.__insightCalls.filter((id) => id === input.eventId).length;
+          const items = Array.from({ length: 60 }, (_, i) => ({
+            id: String(i + 1),
+            name: 'Step ' + (i + 1),
+            status: i === 59 && n < 2 ? 'IN_PROGRESS' : 'SUCCESS',
+            durationMillis: 1000 * (i + 1)
+          }));
+          return { ok: true, mode: 'live', eventId: input.eventId, buildNumber: 43, result: null, running: true,
+            stages: { items: items, total: 60, hidden: 0 } };
+        }
+        return {
+          ok: true, mode: 'live', eventId: input.eventId, buildNumber: 42, result: 'FAILURE', running: false,
+          stages: {
+            items: [
+              { id: '1', name: '<img src=x onerror="window.__xss++">Checkout', status: 'SUCCESS', durationMillis: 1200 },
+              { id: '2', name: 'Unit tests', status: 'FAILED', durationMillis: 23000 }
+            ],
+            total: 32,
+            hidden: 30
+          },
+          excerpt: {
+            source: 'failed-stage',
+            stageName: 'Unit tests',
+            lines: ['<img src=x onerror="window.__xss++">', '<script>window.__xss++</script>', 'ERROR: exit code 1']
+          },
+          openInJenkinsUrl: 'https://jenkins.test.invalid/job/team/job/dev/job/deploy-api/42/'
+        };
+      };
+    `
+    const page = await openPage(snap, initScript)
+    try {
+      await click(page, '#tab-activity')
+      await waitFor(page, 'Boolean(document.querySelector(\'[data-action="choose-event"][data-id="' + failedId + '"]\'))')
+      const before = await page.evaluate<number>('window.__insightCalls.length')
+      assert.equal(before, 0, 'no insight request until a build is opened')
+
+      await click(page, '[data-action="choose-event"][data-id="' + failedId + '"]')
+      await waitFor(page, 'Boolean(document.querySelector(".jk-excerpt"))')
+      const excerptText = await page.evaluate<string>('document.querySelector(".jk-excerpt").textContent')
+      assert.ok(excerptText.includes('<img src=x onerror="window.__xss++">'), 'excerpt shows the markup as text')
+      assert.equal(await page.evaluate<number>('window.__xss'), 0, 'no log or stage text ran as HTML')
+      assert.equal(await page.evaluate<boolean>('document.querySelector(".jk-insight") !== null && document.querySelector(".jk-insight").textContent.includes("Last lines of failed stage: Unit tests")'), true)
+      assert.equal(await page.evaluate<number>('document.querySelectorAll(".jk-stage").length'), 2)
+      assert.equal(await page.evaluate<boolean>('document.querySelector(".jk-insight").textContent.includes("30 more stages are not shown.")'), true)
+      assert.equal(await page.evaluate<boolean>('document.querySelector(".jk-insight").textContent.includes("Failed")'), true, 'status is text, not color alone')
+      assert.equal(await page.evaluate<boolean>('Boolean(document.querySelector(\'[data-action="open-external"][data-url$="/console"]\'))'), true)
+      assert.equal(await page.evaluate<number>('window.__insightCalls.length'), 1, 'a failed build is read once, not polled')
+
+      // Running build: refresh every ~5 s, keeps the stage list position, stops on close.
+      await click(page, '[data-action="close-detail"]')
+      await click(page, '[data-action="choose-event"][data-id="' + runningId + '"]')
+      await waitFor(page, 'Boolean(document.querySelector(".jk-stages"))')
+      await page.evaluate('document.querySelector(".jk-stages").scrollTop = 120')
+      await waitFor(page, 'document.querySelector(".jk-stages").textContent.includes("Step 60") && window.__insightCalls.filter((id) => id.endsWith(":RUNNING")).length >= 2', 9_000)
+      const scrollAfterRefresh = await page.evaluate<number>('document.querySelector(".jk-stages").scrollTop')
+      assert.ok(Math.abs(scrollAfterRefresh - 120) <= 2, 'refresh keeps the reading position (' + scrollAfterRefresh + ')')
+
+      await click(page, '[data-action="close-detail"]')
+      const atClose = await page.evaluate<number>('window.__insightCalls.length')
+      await sleep(5_600)
+      assert.equal(await page.evaluate<number>('window.__insightCalls.length'), atClose, 'no refresh after the detail is closed')
     } finally {
       await page.close()
     }

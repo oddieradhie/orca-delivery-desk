@@ -1,9 +1,9 @@
-# Delivery Desk v0.3.7
+# Delivery Desk v0.3.8
 
 An Orca plugin that monitors activity from **Jira Cloud**, **Linear**, **GitHub**, **Kerjan (MCP)**, **GitLab** (GitLab.com and self-managed), and **Jenkins** (including multibranch jobs) in one Inbox. Every source is **read-only by default**. Optional ticket updates (status changes, comments, and edits) can be enabled in Settings for **Kerjan**, **Jira Cloud**, and **Linear**; **GitHub**, **GitLab**, and **Jenkins** stay read-only. The plugin correlates activity across sources, then prepares **manual** sending to an Orca Bot or Agent. Nothing is sent automatically.
 
 - Repository: https://github.com/oddieradhie/orca-delivery-desk
-- Version: **0.3.7** (`orca-plugin.json`, `CHANGELOG.md`)
+- Version: **0.3.8** (`orca-plugin.json`, `CHANGELOG.md`)
 - License: [MIT](./LICENSE)
 - Status: published to the Orca catalog at <https://orca.dev/plugins/oddieradhie/orca-delivery-desk>.
 
@@ -242,6 +242,7 @@ All sources are optional and off by default. Enable only the ones you need. The 
 - How to get a token: Jenkins → username (top-right) → **Security** (`/me/security`) → **API Token** → **Add new Token** → **Generate** (`https://www.jenkins.io/doc/book/system-administration/authenticating-scripted-clients/`). Copy it immediately; Jenkins hashes and hides it afterward.
 - Minimum scope: **Overall/Read** and **Job/Read** for monitoring; add **Job/Build** only if you turn on **Build now** for allowed folders.
 - Log excerpts are opt-in. The plugin reads at most the last **64 KiB** of a log and redacts credentials before showing it.
+- **Build stages and failure excerpt** (v0.3.8): opening a build shows its stages with status text and duration (first 30). A failed or unstable build also shows the last 20 log lines, from the failed stage when Jenkins reports one. This is read-only, fetched only when the build is open (and refreshed every ~5 s while it runs), and never stored. Stages need the Pipeline REST API (`wfapi`); freestyle jobs show only the log excerpt.
 
 ### Required fields and reusing saved tokens
 
@@ -384,7 +385,7 @@ git diff --check                      # whitespace and line endings
 
 ## Repository Layout
 
-- `orca-plugin.json`: manifest v2 (`id: delivery-desk`, `version: 0.3.7`).
+- `orca-plugin.json`: manifest v2 (`id: delivery-desk`, `version: 0.3.8`).
 - `src/protocol.ts`: data contract, version, and request/event types.
 - `src/worker.ts`: worker entry, panel handlers, polling, and status bar.
 - `src/core/`: redaction and security, correlation, polling coordinator, separate storage, work views, optional ticket writes (`ticketWrites.ts`), demo dataset, and the Orca bridge.

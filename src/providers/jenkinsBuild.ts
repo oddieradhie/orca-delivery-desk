@@ -72,7 +72,7 @@ function encodeBasicAuth(username: string, token: string): string {
   return Buffer.from(value, 'utf8').toString('base64')
 }
 
-function buildJenkinsBasicHeaders(username: string, token: string, accept = 'application/json'): Record<string, string> {
+export function buildJenkinsBasicHeaders(username: string, token: string, accept = 'application/json'): Record<string, string> {
   return {
     Accept: accept,
     Authorization: `Basic ${encodeBasicAuth(username.trim(), token)}`

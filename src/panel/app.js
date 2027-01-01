@@ -185,6 +185,7 @@
 
   const state = {
     snapshot: null,
+    jenkinsInsight: null,
     tab: 'inbox',
     inboxStatusFilter: 'all',
     scrollByTab: {},
@@ -755,6 +756,7 @@
     state.ticketSearch.epoch += 1;
     state.ticketSearch.loading = false;
     state.tab = nextTab;
+    resetJenkinsInsight();
     state.detailOpen = false;
     state.selectedEventId = null;
     state.selectedTicketKey = null;
@@ -778,6 +780,7 @@
 
   function closeDetailPane() {
     const prevEventId = state.selectedEventId;
+    resetJenkinsInsight();
     const prevTicketKey = state.selectedTicketKey;
     const curList = $('items');
     if (curList) state.scrollByTab[state.tab] = curList.scrollTop;
@@ -1568,7 +1571,200 @@
     );
   }
 
-  function renderEventCard(ev) {
+  // --- v0.3.8: Jenkins build stages and failure excerpt (read-only, fetched only when a build is open) ---
+  const JK_INSIGHT_REFRESH_MS = 5000;
+
+  function jenkinsInsightEventOk(ev) {
+    return Boolean(ev && ev.provider === 'jenkins' && ev.kind === 'build' && Number.isInteger(ev.buildNumber) && ev.buildNumber > 0);
+  }
+
+  function stopJenkinsInsightTimer() {
+    const ins = state.jenkinsInsight;
+    if (ins && ins.timer) {
+      clearTimeout(ins.timer);
+      ins.timer = null;
+    }
+  }
+
+  function resetJenkinsInsight() {
+    stopJenkinsInsightTimer();
+    state.jenkinsInsight = null;
+  }
+
+  function jenkinsInsightSlotShown(eventId) {
+    const slots = document.querySelectorAll('.jk-insight-slot');
+    for (let i = 0; i < slots.length; i += 1) {
+      if (slots[i].getAttribute('data-insight-event') === eventId) return true;
+    }
+    return false;
+  }
+
+  function jkFormatDuration(ms) {
+    if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '—';
+    const sec = Math.round(ms / 1000);
+    if (sec < 60) return sec + ' s';
+    return Math.floor(sec / 60) + ' min ' + (sec % 60) + ' s';
+  }
+
+  function jkStatusTone(raw) {
+    const s = String(raw || '').toUpperCase();
+    if (s === 'SUCCESS') return 'green';
+    if (s === 'FAILED' || s === 'FAILURE') return 'red';
+    if (s === 'UNSTABLE') return 'amber';
+    if (s === 'IN_PROGRESS' || s === 'PAUSED_PENDING_INPUT') return 'blue';
+    return 'gray';
+  }
+
+  function jkFullLogHref(url) {
+    const href = safeHref(url);
+    return href ? href.replace(/\/?$/, '/') + 'console' : '';
+  }
+
+  function renderJenkinsInsightHtml(eventId, buildNumber) {
+    const ins = state.jenkinsInsight && state.jenkinsInsight.eventId === eventId ? state.jenkinsInsight : null;
+    const d = ins && ins.data ? ins.data : null;
+    const title = 'Jenkins build' + (buildNumber ? ' #' + buildNumber : '');
+    let statusHtml = '';
+    if (d && d.ok !== false) {
+      if (d.running) statusHtml = tag('In progress', 'blue');
+      else if (d.result) statusHtml = tag(displayStatus(d.result), jkStatusTone(d.result));
+    }
+    let body;
+    if (!d) {
+      body = '<p class="tiny" role="status">Loading stages…</p>';
+    } else if (d.ok === false) {
+      body = '<p class="tiny" role="alert">' + esc(d.message || 'Build details are not available.') + '</p>';
+    } else {
+      let stagesHtml = '';
+      if (d.stagesUnavailable) {
+        stagesHtml = '';
+      } else if (d.stages && d.stages.items.length > 0) {
+        const items = d.stages.items.map(function (s) {
+          return '<li class="jk-stage"><span class="jk-stage-name">' + esc(s.name) + '</span>' +
+            '<span class="jk-stage-meta">' + tag(displayStatus(s.status), jkStatusTone(s.status)) +
+            '<span class="tiny">' + esc(jkFormatDuration(s.durationMillis)) + '</span></span></li>';
+        }).join('');
+        const hidden = d.stages.hidden > 0
+          ? '<p class="tiny">' + d.stages.hidden + (d.stages.hidden === 1 ? ' more stage is' : ' more stages are') + ' not shown.</p>'
+          : '';
+        stagesHtml = '<ol class="jk-stages" aria-label="Pipeline stages" tabindex="0">' + items + '</ol>' + hidden;
+      } else if (d.stages) {
+        stagesHtml = '<p class="tiny">No stages reported yet.</p>';
+      }
+      let excerptHtml = '';
+      if (d.excerpt) {
+        const ex = d.excerpt;
+        const label = ex.source === 'failed-stage'
+          ? 'Last lines of failed stage' + (ex.stageName ? ': ' + ex.stageName : '')
+          : 'Last lines of the log' + (ex.partial ? ' (partial)' : '');
+        excerptHtml = '<div class="jk-excerpt-label tiny">' + esc(label) + '</div>' +
+          '<pre class="jk-excerpt" tabindex="0" aria-label="' + esc(label) + '">' + esc(ex.lines.join('\n')) + '</pre>';
+      }
+      body = stagesHtml + excerptHtml;
+    }
+    const errorHtml = ins && ins.error
+      ? '<div class="jk-insight-error" role="alert"><span class="tiny">' + esc(ins.error) + '</span>' +
+        '<button type="button" class="textbtn" data-action="jk-insight-retry" data-event-id="' + esc(eventId) + '">Try again</button></div>'
+      : '';
+    const logHref = d && d.ok !== false ? jkFullLogHref(d.openInJenkinsUrl) : '';
+    const logHtml = logHref
+      ? '<button type="button" class="textbtn" data-action="open-external" data-url="' + esc(logHref) + '">' + icon('external', 13) + 'Open full log</button>'
+      : '';
+    return (
+      '<section class="jk-insight" aria-label="' + esc(title) + '">' +
+      '<div class="jk-insight-head"><b class="section">Build stages</b><span class="line" style="gap:6px">' + statusHtml + '<span class="tiny">' + esc(title) + '</span></span></div>' +
+      errorHtml + body + (logHtml ? '<div class="event-foot">' + logHtml + '</div>' : '') +
+      '</section>'
+    );
+  }
+
+  function swapJenkinsInsightSlot(slot, html) {
+    const focusAction = document.activeElement && slot.contains(document.activeElement)
+      ? document.activeElement.getAttribute('data-action')
+      : null;
+    const keep = ['.jk-excerpt', '.jk-stages'].map(function (sel) {
+      const el = slot.querySelector(sel);
+      return [sel, el ? el.scrollTop : null];
+    });
+    slot.innerHTML = html;
+    slot._jkHtml = html;
+    keep.forEach(function (pair) {
+      if (pair[1] === null) return;
+      const el = slot.querySelector(pair[0]);
+      if (el) el.scrollTop = pair[1];
+    });
+    if (focusAction) {
+      const btn = slot.querySelector('[data-action="' + focusAction + '"]');
+      if (btn && typeof btn.focus === 'function') btn.focus({ preventScroll: true });
+    }
+  }
+
+  // Updates only the Jenkins section, and only when its content changed. Never redraws the detail.
+  function fillJenkinsInsightSlots() {
+    const slots = document.querySelectorAll('.jk-insight-slot');
+    for (let i = 0; i < slots.length; i += 1) {
+      const slot = slots[i];
+      const eventId = slot.getAttribute('data-insight-event') || '';
+      if (!eventId) continue;
+      const buildNumber = Number(slot.getAttribute('data-build-number')) || null;
+      ensureJenkinsInsight(eventId);
+      const html = renderJenkinsInsightHtml(eventId, buildNumber);
+      if (slot._jkHtml === html) continue;
+      const sel = window.getSelection ? window.getSelection() : null;
+      if (sel && !sel.isCollapsed && sel.anchorNode && slot.contains(sel.anchorNode)) continue;
+      swapJenkinsInsightSlot(slot, html);
+    }
+  }
+
+  function ensureJenkinsInsight(eventId) {
+    if (state.jenkinsInsight && state.jenkinsInsight.eventId === eventId) return;
+    stopJenkinsInsightTimer();
+    state.jenkinsInsight = { eventId: eventId, data: null, error: null, loading: false, inFlight: false, timer: null };
+    void fetchJenkinsInsight(eventId);
+  }
+
+  async function fetchJenkinsInsight(eventId) {
+    const ins = state.jenkinsInsight;
+    if (!ins || ins.eventId !== eventId || ins.inFlight) return;
+    if (!jenkinsInsightSlotShown(eventId)) {
+      resetJenkinsInsight();
+      return;
+    }
+    stopJenkinsInsightTimer();
+    ins.inFlight = true;
+    ins.loading = true;
+    let res = null;
+    let failure = null;
+    try {
+      res = await req('delivery.getJenkinsBuildInsight', { eventId: eventId });
+    } catch (err) {
+      failure = safeErrText(err);
+    }
+    // Closed, or another build is open now: this reply is late, so it is ignored.
+    if (state.jenkinsInsight !== ins) return;
+    ins.inFlight = false;
+    ins.loading = false;
+    if (failure) {
+      ins.error = failure;
+    } else {
+      ins.data = res;
+      ins.error = res && res.ok !== false ? (res.stagesError || res.excerptError || null) : null;
+    }
+    const live = Boolean(res && res.ok !== false && res.running === true && !failure);
+    if (live && !document.hidden && jenkinsInsightSlotShown(eventId)) {
+      ins.timer = setTimeout(function () {
+        ins.timer = null;
+        if (state.jenkinsInsight === ins && !document.hidden) void fetchJenkinsInsight(eventId);
+      }, JK_INSIGHT_REFRESH_MS);
+    }
+    fillJenkinsInsightSlots();
+  }
+
+  function jenkinsInsightSlotHtml(ev) {
+    return '<div class="jk-insight-slot" data-insight-event="' + esc(ev.id) + '" data-build-number="' + esc(String(ev.buildNumber)) + '"></div>';
+  }
+
+  function renderEventCard(ev, withInsight) {
     const href = safeHref(ev.url);
     const isDemoUrl = ev.url && ev.url.includes('.example.invalid');
     const isMrBranchPair = (ev.kind === 'mr' || ev.kind === 'note') && Boolean(ev.sourceBranch && ev.branch);
@@ -1588,6 +1784,7 @@
       '</div>' +
       '<p>' + esc(displayEventBody(ev)) + '</p>' +
       (ev.logSnippet ? '<pre>' + esc(ev.logSnippet) + '</pre>' : '') +
+      (withInsight && jenkinsInsightEventOk(ev) ? jenkinsInsightSlotHtml(ev) : '') +
       ((ev.url || buildBtnHtml)
         ? '<div class="event-foot">' +
           footBranchHtml +
@@ -2101,6 +2298,7 @@
       console.warn('Delivery Desk: detail patch failed, falling back to full render:', errName, errMsg);
       rerenderDetailPreservingTyping(state.selectedTicketKey, headAnchor);
     }
+    fillJenkinsInsightSlots();
   }
 
   function scrollTargetCommentOnce() {
@@ -2713,7 +2911,7 @@
       (snap.truncated && snap.truncatedNotice ? '<div class="hint-box warn">' + esc(snap.truncatedNotice) + '</div>' : '') +
       corrWarning +
       renderTicketEditPanel(ticket, snap) +
-      (activeEv && state.ticketDetail.openedFromEvent && activeEv.kind !== 'ticket' && activeEv.kind !== 'comment' ? renderEventCard(activeEv) : '')
+      (activeEv && state.ticketDetail.openedFromEvent && activeEv.kind !== 'ticket' && activeEv.kind !== 'comment' ? renderEventCard(activeEv, true) : '')
     );
   }
 
@@ -2769,7 +2967,8 @@
         undefined,
         ticket.build && !buildIsGitHub ? decodeJenkinsPath(ticket.build.jobName) : undefined
       ) +
-      '</div>'
+      '</div>' +
+      (buildEv && jenkinsInsightEventOk(buildEv) ? jenkinsInsightSlotHtml(buildEv) : '')
     );
   }
 
@@ -2826,7 +3025,7 @@
       '<div id="detailHeadSlot">' + headHtml + '</div>' +
       (ticket && isDetailSourceId(primaryTracker)
         ? '<div id="detailContentSlot">' + renderDetailContentInner(ticket, snap) + '</div><div id="detailComposerSlot">' + renderCommentComposer(ticket, snap) + '</div>'
-        : (activeEv && (!state.ticketDetail.openedFromEvent || activeEv.kind === 'ticket' || activeEv.kind === 'comment') ? renderEventCard(activeEv) : '')) +
+        : (activeEv && (!state.ticketDetail.openedFromEvent || activeEv.kind === 'ticket' || activeEv.kind === 'comment') ? renderEventCard(activeEv, true) : '')) +
       '<div id="detailTimelineSlot">' + timelineHtml + '</div>' +
       '</div>' +
       '<div class="new-comments-live" id="newCommentsSlot" aria-live="polite"></div>' +
@@ -2853,7 +3052,7 @@
     if (state.loading && !state.snapshot) {
       base.innerHTML =
         '<div class="empty" style="padding-top:90px">' + icon('refresh', 26) +
-        '<p style="margin-top:12px">Loading Delivery Desk v0.3.7…</p></div>';
+        '<p style="margin-top:12px">Loading Delivery Desk v0.3.8…</p></div>';
       return;
     }
     if (state.loadError && !state.snapshot) {
@@ -2977,6 +3176,7 @@
       }
     }
     updateCountdown();
+    fillJenkinsInsightSlots();
     if (state.detailOpen && state.selectedTicketKey) {
       updateNewCommentsButton(state.selectedTicketKey);
     }
@@ -4607,6 +4807,14 @@
     if (!action) return;
 
     if (action === 'close-layer') { closeLayer(); return; }
+    if (action === 'jk-insight-retry') {
+      const retryId = el.getAttribute('data-event-id') || '';
+      if (state.jenkinsInsight && state.jenkinsInsight.eventId === retryId && !state.jenkinsInsight.inFlight) {
+        state.jenkinsInsight.error = null;
+        void fetchJenkinsInsight(retryId);
+      }
+      return;
+    }
     if (action === 'open-jenkins-build') {
       if (typeof el.focus === 'function') el.focus({ preventScroll: true });
       await openJenkinsBuildDialog(el.getAttribute('data-event-id'));
@@ -6255,6 +6463,19 @@
       });
     }
     setInterval(updateCountdown, 1000);
+    document.addEventListener('visibilitychange', function () {
+      const ins = state.jenkinsInsight;
+      if (!ins) return;
+      if (document.hidden) {
+        stopJenkinsInsightTimer();
+      } else if (ins.data && ins.data.running) {
+        void fetchJenkinsInsight(ins.eventId);
+      }
+    });
+    document.addEventListener('selectionchange', function () {
+      const sel = window.getSelection ? window.getSelection() : null;
+      if (!sel || sel.isCollapsed) fillJenkinsInsightSlots();
+    });
     void loadInitial();
   }
 

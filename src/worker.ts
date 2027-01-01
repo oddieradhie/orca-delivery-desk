@@ -11,6 +11,8 @@ import type {
   GitLabDiscoverResult,
   GitLabTestResult,
   JenkinsBuildFormRequest,
+  JenkinsBuildInsightRequest,
+  JenkinsBuildInsightResult,
   JenkinsBuildFormResult,
   JenkinsBuildParameterDef,
   JenkinsBuildStartRequest,
@@ -88,6 +90,7 @@ import {
   triggerJenkinsBuild,
   validateJenkinsBuildValues
 } from './providers/jenkinsBuild'
+import { demoJenkinsBuildInsight, fetchJenkinsBuildInsight, isJenkinsJobInScope } from './providers/jenkinsInsight'
 import { KerjanAssigneeCache, fetchKerjanMcp, validateKerjanConfig } from './providers/kerjan'
 import { WorkViewCache, createDemoWorkView, fetchLiveWorkView } from './core/workViews'
 import {
@@ -2523,6 +2526,41 @@ export default function activate(orca: OrcaWorkerApi): void {
       formId,
       ...fetched.form
     })
+  })
+
+  // v0.3.8: read-only stages and failure excerpt. Only when a build is opened or refreshed; never from the poller.
+  handlePanel('delivery.getJenkinsBuildInsight', async (input: JenkinsBuildInsightRequest): Promise<JenkinsBuildInsightResult> => {
+    await ensureReady()
+    const eventId = typeof input?.eventId === 'string' ? input.eventId.trim() : ''
+    const mode: 'live' | 'demo' = settings.demoMode ? 'demo' : 'live'
+    const refuse = (code: string, message: string): JenkinsBuildInsightResult => ({ ok: false, mode, eventId, code, message })
+    if (!eventId) return refuse('missing_event', 'Select a Jenkins build event first.')
+    const ev = currentModeState().events.find((e) => e.id === eventId)
+    if (!ev || ev.provider !== 'jenkins' || ev.kind !== 'build') {
+      return refuse('event_not_found', 'This Jenkins build event is no longer available.')
+    }
+    const buildNumber = typeof ev.buildNumber === 'number' && Number.isInteger(ev.buildNumber) && ev.buildNumber > 0 ? ev.buildNumber : null
+    if (buildNumber === null) return refuse('invalid_build', 'This event has no build number.')
+    if (mode === 'demo') return toJsonSafe({ ...demoJenkinsBuildInsight(eventId, buildNumber), eventId })
+
+    if (!settings.jenkinsEnabled) return refuse('disabled_source', 'Jenkins is turned off in Settings.')
+    const jobPath = extractJenkinsJobPathFromEvent(ev)
+    if (!jobPath) return refuse('invalid_job', 'Could not determine a safe Jenkins job path from the stored event.')
+    if (!isJenkinsJobInScope(jobPath, settings.jenkinsJobs)) {
+      return refuse('out_of_scope', 'This job is no longer in the Jenkins job list in Settings.')
+    }
+    if (!settings.jenkinsUsername.trim()) {
+      return refuse('missing_username', 'Jenkins username is not saved in Settings.')
+    }
+    await retryUnreadSecrets(['jenkins'])
+    const token = secretCache.jenkins?.trim() ?? ''
+    if (!token) {
+      return refuse('missing_token', needsSecretRetry('jenkins') ? KEYRING_READ_ERROR : 'The Jenkins API token is not saved in Orca secrets.')
+    }
+    const bindErr = getTokenBindingError('jenkins', settings)
+    if (bindErr) return refuse('token_binding', bindErr)
+    const fetched = await fetchJenkinsBuildInsight({ settings, token, jobPath, buildNumber, fallbackUrl: ev.url })
+    return toJsonSafe({ ...fetched, mode, eventId })
   })
 
   handlePanel('delivery.startJenkinsBuild', async (input: JenkinsBuildStartRequest): Promise<JenkinsBuildStartResult> => {
