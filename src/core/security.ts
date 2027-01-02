@@ -194,7 +194,10 @@ export function escapeHtml(input: unknown): string {
 
 export function truncateText(text: string, maxLen: number): string {
   if (text.length <= maxLen) return text
-  return text.slice(0, Math.max(0, maxLen - 1)).trimEnd() + '…'
+  let cut = text.slice(0, Math.max(0, maxLen - 1))
+  // Never end on half of a surrogate pair (an emoji).
+  if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1)
+  return cut.trimEnd() + '…'
 }
 
 const PERSON_EMAIL_REGEX = /[^\s@]+@[^\s@]+\.[^\s@]+/

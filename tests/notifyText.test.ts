@@ -53,7 +53,6 @@ describe('v0.3.10 notification titles', () => {
   })
 
   test('an author that repeats the repo, or an email address, is left out', () => {
-    assert.equal(notificationText([ev({ title: 'MR !3 merged', repo: 'demo-api', author: 'demo-api' })])[0 as never], undefined)
     assert.equal(notificationText([ev({ title: 'MR !3 merged', repo: 'demo-api', author: 'demo-api' })]).body, 'demo-api')
     assert.equal(notificationText([ev({ title: 'MR !3 merged', repo: 'demo-api', author: 'dev@example.invalid' })]).body, 'demo-api')
   })
@@ -109,5 +108,20 @@ describe('v0.3.10 notification titles', () => {
   test('no "Delivery Desk" in the title', () => {
     const t = notificationText([ev({ title: 'MR !1 merged' })])
     assert.equal(/Delivery Desk/i.test(t.title), false)
+  })
+})
+
+describe('v0.3.10 fix round 1', () => {
+  test('a long GitHub key keeps its issue number; the title is allowed past the limit only for such a key', () => {
+    const key = 'GH:demo-organisation-name/demo-service-repository-with-long-name#1234'
+    const t = notificationText([ev({ title: 'Issue updated', ticketKey: key, repo: 'demo-api', author: 'dev' })])
+    assert.ok(t.title.startsWith('demo-organisation-name/demo-service-repository-with-long-name#1234 · '), t.title)
+    const normal = notificationText([ev({ title: 'Status: Done', ticketKey: 'JIRA:SYN-1', repo: 'demo-api', author: 'dev' })])
+    assert.ok(normal.title.length <= NOTIFY_TITLE_MAX)
+  })
+
+  test('a double encoded Jenkins segment shows the decoded last part', () => {
+    assert.equal(notificationRepoName('ci/dev/new/demo-group%252Fdemo-api'), 'demo-api')
+    assert.equal(notificationRepoName('ci/dev/new/demo-group%2Fdemo-api'), 'demo-api')
   })
 })

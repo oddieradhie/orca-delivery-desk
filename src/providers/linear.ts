@@ -252,6 +252,10 @@ function collectIssue(
   const prevStatusEv = previousEvents?.get(statusEvId)
   const prevTicket = previousTickets?.get(ticketKey)
   const statusChanged = Boolean(prevTicket && prevTicket.state !== statusName)
+  // A ticket first seen in this poll already gets "New ticket" above, and a ticket whose updated time is unchanged
+  // since the last poll has nothing new: neither adds "Ticket updated".
+  const newTicketThisPoll = !isOldTicket && !prevTicket
+  const unchangedSinceLastPoll = prevTicket?.updatedAt === updatedAt
   const commentAtUpdatedAt = comments.some((c) => {
     if (!c || !c.id || !(c.body ?? '').trim()) return false
     const cTs = pickTimestamp(c.updatedAt ?? c.createdAt, 0)
@@ -273,7 +277,7 @@ function collectIssue(
       stateTone: prevStatusEv.stateTone ?? tone,
       timestamp: updatedAt
     })
-  } else if (createdAt === null || updatedAt !== createdAt) {
+  } else if ((createdAt === null || updatedAt !== createdAt) && !newTicketThisPoll && !unchangedSinceLastPoll) {
     if (statusChanged) {
       events.push({
         id: statusEvId,

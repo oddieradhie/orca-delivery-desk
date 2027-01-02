@@ -7,7 +7,6 @@ import { formatEventTitle } from './ticketStatus'
 export const NOTIFY_TITLE_MAX = 120
 export const NOTIFY_BODY_MAX = 160
 const SEP = ' · '
-const KEY_MAX = 60
 
 // The ticket key as the panel shows it: the internal tracker prefix (JIRA:, LINEAR:, GH:) is dropped.
 export function notificationTicketLabel(key: string | null | undefined): string {
@@ -17,14 +16,16 @@ export function notificationTicketLabel(key: string | null | undefined): string 
 // The last part of the repo. An encoded Jenkins segment (demo-group%2Fdemo-api) is decoded first.
 export function notificationRepoName(repo: string | null | undefined): string {
   const last = String(repo ?? '').trim().split('/').filter(Boolean).pop() ?? ''
-  const decoded = safeDecodeSegment(last)
+  let decoded = safeDecodeSegment(last)
+  // Double encoded (%252F): decode once more while an encoded slash remains.
+  if (/%2F/i.test(decoded)) decoded = safeDecodeSegment(decoded)
   return (decoded.split('/').filter(Boolean).pop() ?? '').trim()
 }
 
 // "<ticket key> · <text>". The key stays whole; only the end of the text is cut.
 function keyedLine(label: string, text: string, max: number): string {
   if (!label) return truncateText(text, max)
-  const head = truncateText(label, KEY_MAX)
+  const head = label
   if (!text) return head
   const room = Math.max(10, max - head.length - SEP.length)
   return `${head}${SEP}${truncateText(text, room)}`

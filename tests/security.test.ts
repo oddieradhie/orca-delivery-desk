@@ -7,6 +7,7 @@ import {
   isSameOrigin,
   redactSecrets,
   sanitizeErrorMessage,
+  truncateText,
   validateExternalLink,
   validateServiceUrl
 } from '../src/core/security'
@@ -186,5 +187,13 @@ describe('security helpers', () => {
     assert.equal(isPrivateIpv4Literal('127.0.0.1'), false)
     assert.equal(isPrivateIpv4Literal('169.254.1.1'), false)
     assert.equal(isPrivateIpv4Literal('::1'), false)
+  })
+})
+
+describe('v0.3.10 fix round 1: truncateText', () => {
+  test('a cut never leaves half of an emoji before the ellipsis', () => {
+    const out = truncateText('ab\u{1F600}cd', 4)
+    assert.equal(out, 'ab…')
+    assert.doesNotMatch(out, /[\uD800-\uDBFF]/)
   })
 })

@@ -5751,8 +5751,9 @@ describe('worker integration', () => {
       assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 0)
 
       // One new ticket each -> 2 unread, 2 notif, only AB-9 and ENG-9.
-      jiraIssues.push(mkJira('AB-9', ago(0), ago(0)))
-      linearIssues.push(mkLinear('ENG-9', ago(0), ago(0)))
+      const now = ago(0)
+      jiraIssues.push(mkJira('AB-9', now, now))
+      linearIssues.push(mkLinear('ENG-9', now, now))
       await h.request('delivery.pollProvider', { provider: 'jira' })
       await h.request('delivery.pollProvider', { provider: 'linear' })
       snap = await h.request<AppSnapshot>('delivery.getState')
