@@ -407,6 +407,18 @@ export class PollingCoordinator {
       }
     }
 
+    // Jira/Linear "Ticket updated" that comes with its ticket's "New ticket" in this same poll, and that "New ticket"
+    // was not known before: stored as read and seen, never notified. The ticket's own notification is "New ticket".
+    const rawIds = new Set(dedupMap.keys())
+    const quietIds = new Set<string>()
+    for (const ev of dedupMap.values()) {
+      if (ev.title !== 'Ticket updated' || (ev.provider !== 'jira' && ev.provider !== 'linear')) continue
+      const newTicketId = `${ev.provider}:ticket:${String(ev.ticketKey).replace(/^(JIRA|LINEAR):/, '')}`
+      if (rawIds.has(newTicketId) && !previousUnreadById.has(newTicketId)) {
+        quietIds.add(ev.id)
+        previousUnreadById.set(ev.id, false)
+      }
+    }
     const seenUpToBefore = state.seenUpTo
     const correlated = correlateData({
       rawTickets: allRawTickets,
@@ -444,7 +456,7 @@ export class PollingCoordinator {
             scopeKey !== null
               ? baselineScopesBefore.has(scopeKey)
               : !unscopedRebaseline.has(p) && baselineBefore.has(p)
-          if (baselined && !ev.selfAuthored) {
+          if (baselined && !ev.selfAuthored && !quietIds.has(ev.id)) {
             newlyDiscovered.push(ev)
           }
         }
