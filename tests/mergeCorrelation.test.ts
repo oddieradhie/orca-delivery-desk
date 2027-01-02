@@ -473,3 +473,53 @@ describe('v0.3.9 fix round 1', () => {
     assert.equal(correlationOf(shared, 'b').status, 'ambigu')
   })
 })
+
+describe('v0.3.9 fix round 2', () => {
+  const noteEvent = (id: string, repo: string, iid: number, sha: string, timestamp: number): RawEvent => ({
+    id,
+    provider: 'gitlab',
+    ticketKey: null,
+    kind: 'note',
+    title: 'DEMO-1 review',
+    author: 'Rev',
+    subtitle: repo,
+    body: 'review',
+    repo,
+    branch: 'development',
+    sha,
+    mrIid: iid,
+    timestamp
+  })
+
+  test('1. decoded Jenkins job repos enter the known namespaces: a bare ticket repo is ambiguous across two team namespaces', () => {
+    const teamA = 'ci/dev/new/team-a%2Fdemo-api'
+    const teamB = 'ci/dev/new/team-b%2Fdemo-api'
+    const res = run(
+      [buildEvent('a', teamA, HEAD, TS + 10, 9), buildEvent('b', teamB, OTHER, TS + 20, 8)],
+      [ticketRow('DEMO-1', 'demo-api')]
+    )
+    for (const id of ['a', 'b']) {
+      const c = correlationOf(res, id)
+      assert.equal(c.status, 'ambigu', id)
+      assert.match(c.reason, /team-a\/demo-api|team-b\/demo-api/, 'reason shows the decoded repo path')
+    }
+    assert.match(correlationOf(res, 'a').reason, /"team-a\/demo-api"/)
+    assert.match(correlationOf(res, 'b').reason, /"team-b\/demo-api"/)
+  })
+
+  test('2. two notes on MRs in different repos with the same timestamp give the same result in either order', () => {
+    const noteApi = noteEvent('n-api', API, 1, HEAD, TS + 10)
+    const noteWorker = noteEvent('n-worker', WORKER, 2, OTHER, TS + 10)
+    const snapshot = (events: RawEvent[]) => {
+      const res = run(events)
+      const t = res.tickets.find((x) => x.key === 'DEMO-1')!
+      return { banner: t.correlation.status, reason: t.correlation.reason, mrIid: t.mr?.iid, mrRepo: t.mr?.repo }
+    }
+    const a = snapshot([noteApi, noteWorker])
+    const b = snapshot([noteWorker, noteApi])
+    assert.deepEqual(a, b)
+    // Tie rule: same timestamp, lower iid wins.
+    assert.equal(a.mrIid, 1)
+    assert.equal(a.mrRepo, API)
+  })
+})

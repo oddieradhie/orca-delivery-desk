@@ -149,6 +149,25 @@ function jenkinsEncodedRepoPaths(repo: string): string[] {
   return paths
 }
 
+// The repo as text for a reason: a Jenkins job's encoded segment shows its decoded path (team-a/demo-api).
+function eventRepoText(ev: Pick<ActivityEvent, 'provider' | 'repo'>): string {
+  const decoded = ev.provider === 'jenkins' ? jenkinsEncodedRepoPaths(String(ev.repo ?? ''))[0] : undefined
+  return decoded ?? normalizeRepoPath(ev.repo)
+}
+
+// Same-timestamp MR events: a fixed order (lower iid, then repo, then event id), so the result never depends on event order.
+function mrEventWins(
+  ev: { timestamp: number; mrIid?: number; repo?: string; id: string },
+  prev: { timestamp: number; iid: number; repo: string; eventId?: string }
+): boolean {
+  if (ev.timestamp !== prev.timestamp) return ev.timestamp > prev.timestamp
+  const iid = ev.mrIid ?? 0
+  if (iid !== prev.iid) return iid < prev.iid
+  const repo = ev.repo ?? ''
+  if (repo !== prev.repo) return repo < prev.repo
+  return ev.id < (prev.eventId ?? '')
+}
+
 // Compare an event's repo with an MR or ticket repo. For a Jenkins build, its decoded encoded segment is compared with
 // the normal rules (a bare name matches, and stays ambiguous when several namespaces share it). Otherwise compareRepos.
 export function compareEventRepo(
@@ -268,10 +287,10 @@ function buildProblem(
     if (!ticket?.repo || !ev.repo) return null
     const cmp = compareEventRepo(ev, ticket.repo, known)
     if (cmp === 'mismatch') {
-      return { status: 'tidak_cocok', reason: `Different repo (ticket: ${normalizeRepoPath(ticket.repo)}, source: ${normalizeRepoPath(ev.repo)}).` }
+      return { status: 'tidak_cocok', reason: `Different repo (ticket: ${normalizeRepoPath(ticket.repo)}, source: ${eventRepoText(ev)}).` }
     }
     if (cmp === 'ambiguous') {
-      return { status: 'ambigu', reason: `Repo name "${normalizeRepoName(ev.repo)}" is ambiguous across several namespaces.` }
+      return { status: 'ambigu', reason: `Repo name "${eventRepoText(ev)}" is ambiguous across several namespaces.` }
     }
     return null
   }
@@ -291,10 +310,10 @@ function buildProblem(
   let status: 'tidak_cocok' | 'ambigu' = 'ambigu'
   const cmp = compareEventRepo(ev, closest.repo, known)
   if (cmp === 'mismatch') {
-    problems.push(`Build repo (${normalizeRepoPath(ev.repo)}) does not match ${label} (${normalizeRepoPath(closest.repo)})`)
+    problems.push(`Build repo (${eventRepoText(ev)}) does not match ${label} (${normalizeRepoPath(closest.repo)})`)
     status = 'tidak_cocok'
   } else if (cmp === 'ambiguous') {
-    problems.push(`Build repo (${normalizeRepoPath(ev.repo)}) is ambiguous with ${label} (${normalizeRepoPath(closest.repo)})`)
+    problems.push(`Build repo (${eventRepoText(ev)}) is ambiguous with ${label} (${normalizeRepoPath(closest.repo)})`)
   }
   if (ev.sha && mrShas(closest).length > 0 && !mrShaMatches(closest, ev.sha)) {
     const head = closest.sha ?? mrShas(closest)[0] ?? ''
@@ -365,7 +384,11 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
       }
     })
   }
-  for (const ev of input.rawEvents) collectNs(ev.repo)
+  for (const ev of input.rawEvents) {
+    collectNs(ev.repo)
+    // A Jenkins job's encoded repo (ci/team-a%2Fdemo-api) names a namespace too.
+    if (ev.provider === 'jenkins') for (const p of jenkinsEncodedRepoPaths(String(ev.repo ?? ''))) collectNs(p)
+  }
 
   // The newest MR (from MR, note or review events) per ticket, shown on the ticket and used as the fallback MR.
   const mrByTicket = new Map<
@@ -382,6 +405,7 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
       reviewTone: TicketRecord['tone']
       url?: string
       timestamp: number
+      eventId: string
     }
   >()
   // Every MR of a ticket, one entry per MR (provider, repo, iid), from MR events only, for the build checks.
@@ -462,9 +486,9 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
           } else if (!isBuildEvent(rawEv) && !isMrOrReviewEvent(rawEv)) {
             // Builds and MR/review events are checked in the second pass, against all MRs of the ticket.
             if (cmp === 'ambiguous') {
-              ambiguousReasons.push(`Repo name "${normalizeRepoName(rawEv.repo)}" is ambiguous across several namespaces`)
+              ambiguousReasons.push(`Repo name "${eventRepoText(rawEv)}" is ambiguous across several namespaces`)
             } else if (cmp === 'mismatch') {
-              mismatches.push(`Different repo (ticket: ${normalizeRepoPath(ticket.repo)}, source: ${normalizeRepoPath(rawEv.repo)})`)
+              mismatches.push(`Different repo (ticket: ${normalizeRepoPath(ticket.repo)}, source: ${eventRepoText(rawEv)})`)
             }
           }
         }
@@ -508,7 +532,7 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
         if (cmp === 'mismatch') {
           correlation = {
             status: 'tidak_cocok',
-            reason: `SHA matches ${hit.ticketKey}, but the repo is different (${normalizeRepoPath(rawEv.repo)} vs ${normalizeRepoPath(hit.repos[0])}).`,
+            reason: `SHA matches ${hit.ticketKey}, but the repo is different (${eventRepoText(rawEv)} vs ${normalizeRepoPath(hit.repos[0])}).`,
             matchedBy: ['sha'],
             candidateTicketKeys: [hit.ticketKey]
           }
@@ -516,7 +540,7 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
         } else if (cmp === 'ambiguous') {
           correlation = {
             status: 'ambigu',
-            reason: `SHA matches ${hit.ticketKey}, but repo name "${normalizeRepoName(rawEv.repo)}" is ambiguous across several namespaces.`,
+            reason: `SHA matches ${hit.ticketKey}, but repo name "${eventRepoText(rawEv)}" is ambiguous across several namespaces.`,
             matchedBy: ['sha'],
             candidateTicketKeys: [hit.ticketKey]
           }
@@ -547,7 +571,7 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
 
     if (resolvedKey && isMrOrReviewEvent(rawEv) && rawEv.mrIid) {
       const prev = mrByTicket.get(resolvedKey)
-      if (!prev || rawEv.timestamp >= prev.timestamp) {
+      if (!prev || mrEventWins(rawEv, { timestamp: prev.timestamp, iid: prev.iid, repo: prev.repo, eventId: prev.eventId })) {
         const sameMr = Boolean(prev && prev.provider === rawEv.provider && prev.iid === rawEv.mrIid && prev.repo === (rawEv.repo ?? ''))
         const hasEventBranch = Boolean(rawEv.branch)
         mrByTicket.set(resolvedKey, {
@@ -562,14 +586,15 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
           sha: rawEv.sha ?? (sameMr ? prev?.sha : undefined),
           extraShas: rawEv.extraShas ?? (sameMr ? prev?.extraShas : undefined),
           url: rawEv.url ?? (sameMr ? prev?.url : undefined),
-          timestamp: rawEv.timestamp
+          timestamp: rawEv.timestamp,
+          eventId: rawEv.id
         })
       }
     }
     // Only MR events define an MR's SHA, so a review commit never stands in for the MR head.
     if (resolvedKey && isMrEvent(rawEv) && rawEv.mrIid) {
       const byMr = mrCandidates.get(resolvedKey) ?? new Map<string, MrCandidate>()
-      const identity = `${rawEv.provider}|${normalizeRepoPath(rawEv.repo)}|${rawEv.mrIid}`
+      const identity = `${rawEv.provider}|${eventRepoText(rawEv)}|${rawEv.mrIid}`
       const prevMr = byMr.get(identity)
       if (!prevMr || rawEv.timestamp >= prevMr.timestamp) {
         byMr.set(identity, {
@@ -642,10 +667,10 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
     let reason = ''
     if (cmp === 'mismatch') {
       status = 'tidak_cocok'
-      reason = `Different repo (ticket: ${normalizeRepoPath(ticket.repo)}, source: ${normalizeRepoPath(ev.repo)}).`
+      reason = `Different repo (ticket: ${normalizeRepoPath(ticket.repo)}, source: ${eventRepoText(ev)}).`
     } else if (cmp === 'ambiguous') {
       status = 'ambigu'
-      reason = `Repo name "${normalizeRepoName(ev.repo)}" is ambiguous across several namespaces.`
+      reason = `Repo name "${eventRepoText(ev)}" is ambiguous across several namespaces.`
     }
     if (!status) continue
     ev.correlation = { status, reason, matchedBy: ev.correlation.matchedBy, candidateTicketKeys: [key] }
