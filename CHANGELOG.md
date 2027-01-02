@@ -9,6 +9,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **Clearer notification titles**: one new activity shows the ticket key and event title as the title (for example `DEMO-1 · Status: Waiting for customer`), and the body shows the short repo and author, leaving out a missing or repeated part. Without a ticket the title is the event title alone. Several new activities show `N new activities` as the title, and the newest one as the body. The title no longer says "Delivery Desk". Ticket keys never lose their start: long text is cut at the end. Jira and Linear keys show without the `JIRA:` or `LINEAR:` prefix, and an encoded Jenkins repo shows its decoded last part.
 - Bumped version to **0.3.10** across `orca-plugin.json`, `package.json`, `src/protocol.ts`, `src/core/ticketDetail.ts`, `src/core/ticketWrites.ts`, `src/core/workViews.ts`, `src/panel/index.html`, `src/panel/app.js`, `README.md`.
 
+### Fixed
+- **One notification for a new Jira or Linear ticket**: a "Ticket updated" event that arrives together with its ticket's "New ticket" is kept in the history as read and does not notify. Later updates still do, and so does the first update of a ticket you created yourself.
+- Shortened text no longer ends in half of an emoji.
+
 ## [0.3.9] - 2027-01-02
 
 ### Fixed
