@@ -149,15 +149,18 @@ function jenkinsEncodedRepoPaths(repo: string): string[] {
   return paths
 }
 
-// Compare an event's repo with an MR or ticket repo. Only a Jenkins build whose whole encoded segment is that
-// repo matches here; every other case is compareRepos unchanged.
+// Compare an event's repo with an MR or ticket repo. For a Jenkins build, its decoded encoded segment is compared with
+// the normal rules (a bare name matches, and stays ambiguous when several namespaces share it). Otherwise compareRepos.
 export function compareEventRepo(
   ev: Pick<ActivityEvent, 'provider' | 'repo'>,
   otherRepo: string | undefined | null,
   knownNamespacedPaths: ReadonlySet<string> = new Set()
 ): RepoCompareResult {
-  const other = normalizeRepoPath(otherRepo)
-  if (ev.provider === 'jenkins' && other && jenkinsEncodedRepoPaths(String(ev.repo ?? '')).includes(other)) return 'match'
+  if (ev.provider === 'jenkins' && otherRepo) {
+    const results = jenkinsEncodedRepoPaths(String(ev.repo ?? '')).map((p) => compareRepos(otherRepo, p, knownNamespacedPaths))
+    if (results.includes('match')) return 'match'
+    if (results.includes('ambiguous')) return 'ambiguous'
+  }
   return compareRepos(otherRepo, ev.repo, knownNamespacedPaths)
 }
 
@@ -221,15 +224,37 @@ interface MrCandidate {
   timestamp: number
 }
 
-// A build fits an MR when its repo and SHA both agree. A missing repo or SHA is no evidence against the MR.
-function buildFitsMr(ev: ActivityEvent, mr: MrCandidate, known: ReadonlySet<string>): boolean {
-  const cmp = compareEventRepo(ev, mr.repo, known)
-  if (cmp === 'mismatch' || cmp === 'ambiguous') return false
-  return !ev.sha || mrShas(mr).length === 0 || mrShaMatches(mr, ev.sha)
+// A SHA from an MR: the head (`head`) or a merge or squash commit (extra).
+interface ShaEntry {
+  sha: string
+  repo: string
+  ticketKey: string
+  head: boolean
 }
 
-// One build against every MR of its ticket. One MR that fits both repo and SHA clears it. Otherwise the closest MR
-// is named: one in the same repo first, then the newest. The ticket repo counts only when it has no MR at all.
+interface ShaHit {
+  ticketKey: string
+  repos: string[]
+}
+
+interface IssueRecord {
+  info: CorrelationInfo
+  timestamp: number
+  id: string
+}
+
+// A build fits an MR when its repo and SHA both agree. A missing repo or SHA is no evidence against the MR. An MR with no
+// SHA clears a build only when no other MR of the same repo has a SHA that could disagree.
+function buildFitsMr(ev: ActivityEvent, mr: MrCandidate, candidates: MrCandidate[], known: ReadonlySet<string>): boolean {
+  const cmp = compareEventRepo(ev, mr.repo, known)
+  if (cmp === 'mismatch' || cmp === 'ambiguous') return false
+  if (!ev.sha) return true
+  if (mrShas(mr).length > 0) return mrShaMatches(mr, ev.sha)
+  return !candidates.some((m) => mrShas(m).length > 0 && compareEventRepo(ev, m.repo, known) === 'match')
+}
+
+// One build against every MR of its ticket. One MR that fits both repo and SHA clears it. Otherwise the closest MR is
+// named: one in the same repo first, one with a SHA next, then the newest. The ticket repo counts only with no MR at all.
 function buildProblem(
   ev: ActivityEvent,
   ticket: TicketRecord | undefined,
@@ -250,11 +275,17 @@ function buildProblem(
     }
     return null
   }
-  if (candidates.some((mr) => buildFitsMr(ev, mr, known))) return null
+  if (candidates.some((mr) => buildFitsMr(ev, mr, candidates, known))) return null
 
   const sameRepo = candidates.filter((mr) => compareEventRepo(ev, mr.repo, known) === 'match')
   const pool = sameRepo.length > 0 ? sameRepo : candidates
-  const closest = [...pool].sort((a, b) => b.timestamp - a.timestamp || b.iid - a.iid || a.repo.localeCompare(b.repo))[0]
+  const closest = [...pool].sort(
+    (a, b) =>
+      (ev.sha ? Number(mrShas(b).length > 0) - Number(mrShas(a).length > 0) : 0) ||
+      b.timestamp - a.timestamp ||
+      b.iid - a.iid ||
+      a.repo.localeCompare(b.repo)
+  )[0]
   const label = closest.provider === 'github' ? 'PR' : 'MR'
   const problems: string[] = []
   let status: 'tidak_cocok' | 'ambigu' = 'ambigu'
@@ -270,7 +301,26 @@ function buildProblem(
     problems.push(`Build SHA (${normalizeSha(ev.sha).slice(0, 7)}) does not match ${label} (${normalizeSha(head).slice(0, 7)})`)
     status = 'tidak_cocok'
   }
-  return problems.length > 0 ? { status, reason: problems.join('; ') + '.' } : null
+  if (problems.length === 0) return { status: 'tidak_cocok', reason: 'No MR of this ticket matches the build.' }
+  return { status, reason: problems.join('; ') + '.' }
+}
+
+// The repo compare for a SHA match on one ticket. Several MRs of the ticket can hold the SHA: any one matching wins.
+function combineRepoCompare(ev: Pick<ActivityEvent, 'provider' | 'repo'>, repos: string[], known: ReadonlySet<string>): RepoCompareResult {
+  const results = repos.map((r) => compareEventRepo(ev, r, known))
+  return (['match', 'ambiguous', 'mismatch'] as const).find((s) => results.includes(s)) ?? 'unknown'
+}
+
+// The ticket banner: tidak_cocok before ambigu, then the newest event, then the event id. Never the event order.
+function pickTicketIssue(issues: IssueRecord[]): CorrelationInfo {
+  const rank = (s: string) => (s === 'tidak_cocok' ? 0 : s === 'ambigu' ? 1 : 2)
+  const sorted = [...issues].sort(
+    (a, b) =>
+      rank(a.info.status) - rank(b.info.status) ||
+      b.timestamp - a.timestamp ||
+      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  )
+  return sorted[0].info
 }
 
 export function correlateData(input: CorrelateInput): CorrelateOutput {
@@ -317,7 +367,7 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
   }
   for (const ev of input.rawEvents) collectNs(ev.repo)
 
-  // The newest MR per ticket, shown on the ticket.
+  // The newest MR (from MR, note or review events) per ticket, shown on the ticket and used as the fallback MR.
   const mrByTicket = new Map<
     string,
     {
@@ -334,7 +384,7 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
       timestamp: number
     }
   >()
-  // Every MR of a ticket, one entry per MR (provider, repo, iid), for the build checks.
+  // Every MR of a ticket, one entry per MR (provider, repo, iid), from MR events only, for the build checks.
   const mrCandidates = new Map<string, Map<string, MrCandidate>>()
   const buildByTicket = new Map<
     string,
@@ -351,22 +401,25 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
     }
   >()
 
-  const mrEventsBySha: Array<{ sha: string; repo: string; ticketKey: string }> = []
+  const mrEventsBySha: ShaEntry[] = []
   for (const ev of input.rawEvents) {
     if (isMrEvent(ev)) {
       const keys = collectEventKeys(ev, nativeIndex)
       if (keys.length === 1) {
-        for (const sha of mrShas(ev)) mrEventsBySha.push({ sha, repo: ev.repo ?? '', ticketKey: keys[0] })
+        if (ev.sha) mrEventsBySha.push({ sha: ev.sha, repo: ev.repo ?? '', ticketKey: keys[0], head: true })
+        for (const sha of ev.extraShas ?? []) mrEventsBySha.push({ sha, repo: ev.repo ?? '', ticketKey: keys[0], head: false })
       }
     }
   }
 
   const correlatedEvents: ActivityEvent[] = []
-  const ticketIssues = new Map<string, CorrelationInfo[]>()
+  const ticketIssues = new Map<string, IssueRecord[]>()
+  // MR and review events linked through their ticket key: checked against ticket.repo after every MR is known.
+  const keyLinkedMrIds = new Set<string>()
 
-  const pushIssue = (ticketKey: string, info: CorrelationInfo) => {
+  const pushIssue = (ticketKey: string, info: CorrelationInfo, ev: { timestamp: number; id: string }) => {
     const list = ticketIssues.get(ticketKey) ?? []
-    list.push(info)
+    list.push({ info, timestamp: ev.timestamp, id: ev.id })
     ticketIssues.set(ticketKey, list)
   }
 
@@ -385,7 +438,7 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
       }
     } else {
       const explicitKeys = collectEventKeys(rawEv, nativeIndex)
-      const shaMatchesTickets = findTicketsBySha(rawEv.sha, mrEventsBySha)
+      const shaHits = findTicketsBySha(rawEv.sha, mrEventsBySha)
 
       if (explicitKeys.length > 1) {
         resolvedKey = null
@@ -396,32 +449,27 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
         }
       } else if (explicitKeys.length === 1) {
         resolvedKey = explicitKeys[0]
+        if (isMrOrReviewEvent(rawEv)) keyLinkedMrIds.add(rawEv.id)
         const ticket = ticketMap.get(resolvedKey)
         const matchedBy: Array<'key' | 'repo' | 'sha'> = ['key']
         const mismatches: string[] = []
         const ambiguousReasons: string[] = []
 
-        // A build's repo and SHA are checked against the ticket's MRs in the second pass, once every MR is known.
-        if (ticket) {
-          if (ticket.repo && rawEv.repo) {
-            const cmp = compareEventRepo(rawEv, ticket.repo, knownNamespacedPaths)
-            if (cmp === 'match') {
-              matchedBy.push('repo')
-            } else if (!isBuildEvent(rawEv)) {
-              if (cmp === 'ambiguous') {
-                ambiguousReasons.push(
-                  `Repo name "${normalizeRepoName(rawEv.repo)}" is ambiguous across several namespaces`
-                )
-              } else if (cmp === 'mismatch') {
-                mismatches.push(
-                  `Different repo (ticket: ${normalizeRepoPath(ticket.repo)}, source: ${normalizeRepoPath(rawEv.repo)})`
-                )
-              }
+        if (ticket?.repo && rawEv.repo) {
+          const cmp = compareEventRepo(rawEv, ticket.repo, knownNamespacedPaths)
+          if (cmp === 'match') {
+            matchedBy.push('repo')
+          } else if (!isBuildEvent(rawEv) && !isMrOrReviewEvent(rawEv)) {
+            // Builds and MR/review events are checked in the second pass, against all MRs of the ticket.
+            if (cmp === 'ambiguous') {
+              ambiguousReasons.push(`Repo name "${normalizeRepoName(rawEv.repo)}" is ambiguous across several namespaces`)
+            } else if (cmp === 'mismatch') {
+              mismatches.push(`Different repo (ticket: ${normalizeRepoPath(ticket.repo)}, source: ${normalizeRepoPath(rawEv.repo)})`)
             }
           }
-          if (isBuildEvent(rawEv) && ticket.mr && mrShaMatches(ticket.mr, rawEv.sha)) {
-            matchedBy.push('sha')
-          }
+        }
+        if (ticket && isBuildEvent(rawEv) && ticket.mr && mrShaMatches(ticket.mr, rawEv.sha)) {
+          matchedBy.push('sha')
         }
 
         if (mismatches.length > 0) {
@@ -431,7 +479,7 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
             matchedBy,
             candidateTicketKeys: [resolvedKey]
           }
-          pushIssue(resolvedKey, correlation)
+          pushIssue(resolvedKey, correlation, rawEv)
         } else if (ambiguousReasons.length > 0) {
           correlation = {
             status: 'ambigu',
@@ -439,7 +487,7 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
             matchedBy,
             candidateTicketKeys: [resolvedKey]
           }
-          pushIssue(resolvedKey, correlation)
+          pushIssue(resolvedKey, correlation, rawEv)
         } else if (!ticket) {
           correlation = {
             status: 'cocok',
@@ -453,18 +501,18 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
             matchedBy
           }
         }
-      } else if (shaMatchesTickets.length === 1) {
-        const hit = shaMatchesTickets[0]
+      } else if (shaHits.length === 1) {
+        const hit = shaHits[0]
         resolvedKey = hit.ticketKey
-        const cmp = compareEventRepo(rawEv, hit.repo, knownNamespacedPaths)
+        const cmp = combineRepoCompare(rawEv, hit.repos, knownNamespacedPaths)
         if (cmp === 'mismatch') {
           correlation = {
             status: 'tidak_cocok',
-            reason: `SHA matches ${hit.ticketKey}, but the repo is different (${normalizeRepoPath(rawEv.repo)} vs ${normalizeRepoPath(hit.repo)}).`,
+            reason: `SHA matches ${hit.ticketKey}, but the repo is different (${normalizeRepoPath(rawEv.repo)} vs ${normalizeRepoPath(hit.repos[0])}).`,
             matchedBy: ['sha'],
             candidateTicketKeys: [hit.ticketKey]
           }
-          pushIssue(resolvedKey, correlation)
+          pushIssue(resolvedKey, correlation, rawEv)
         } else if (cmp === 'ambiguous') {
           correlation = {
             status: 'ambigu',
@@ -472,7 +520,7 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
             matchedBy: ['sha'],
             candidateTicketKeys: [hit.ticketKey]
           }
-          pushIssue(resolvedKey, correlation)
+          pushIssue(resolvedKey, correlation, rawEv)
         } else {
           correlation = {
             status: 'cocok',
@@ -480,8 +528,8 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
             matchedBy: cmp === 'match' ? ['sha', 'repo'] : ['sha']
           }
         }
-      } else if (shaMatchesTickets.length > 1) {
-        const cands = shaMatchesTickets.map((m) => m.ticketKey)
+      } else if (shaHits.length > 1) {
+        const cands = shaHits.map((m) => m.ticketKey)
         resolvedKey = null
         correlation = {
           status: 'ambigu',
@@ -579,20 +627,51 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
     })
   }
 
-  // Second pass: every build linked to a ticket is checked against all of that ticket's MRs. Running it after the
-  // whole first pass makes the result independent of event order (an MR before or after the build, or a second MR).
+  // Second pass, once every MR of every ticket is known (so event order cannot change the result).
+  // (a) MR and review events linked by key: not flagged against ticket.repo when another MR of the ticket is in it.
+  for (const ev of correlatedEvents) {
+    if (!ev.ticketKey || !keyLinkedMrIds.has(ev.id) || ev.correlation.status !== 'cocok') continue
+    const key = ev.ticketKey
+    const ticket = ticketMap.get(key)
+    if (!ticket?.repo || !ev.repo) continue
+    const cmp = compareEventRepo(ev, ticket.repo, knownNamespacedPaths)
+    if (cmp === 'match') continue
+    const mrs = Array.from(mrCandidates.get(key)?.values() ?? [])
+    if (mrs.some((m) => compareRepos(ticket.repo, m.repo, knownNamespacedPaths) === 'match')) continue
+    let status: 'tidak_cocok' | 'ambigu' | null = null
+    let reason = ''
+    if (cmp === 'mismatch') {
+      status = 'tidak_cocok'
+      reason = `Different repo (ticket: ${normalizeRepoPath(ticket.repo)}, source: ${normalizeRepoPath(ev.repo)}).`
+    } else if (cmp === 'ambiguous') {
+      status = 'ambigu'
+      reason = `Repo name "${normalizeRepoName(ev.repo)}" is ambiguous across several namespaces.`
+    }
+    if (!status) continue
+    ev.correlation = { status, reason, matchedBy: ev.correlation.matchedBy, candidateTicketKeys: [key] }
+    pushIssue(key, ev.correlation, ev)
+  }
+
+  // (b) Builds: against every MR of the ticket. With no MR event, the MR from a note or review still names the repo
+  // (v0.3.8 behaviour); its SHA is not used, because a review commit is not the MR head.
   for (const ev of correlatedEvents) {
     if (!isBuildEvent(ev) || !ev.ticketKey || ev.correlation.status !== 'cocok') continue
-    const mrs = Array.from(mrCandidates.get(ev.ticketKey)?.values() ?? [])
-    const problem = buildProblem(ev, ticketMap.get(ev.ticketKey), mrs, knownNamespacedPaths)
+    const key = ev.ticketKey
+    const mrs = Array.from(mrCandidates.get(key)?.values() ?? [])
+    const noted = mrByTicket.get(key)
+    const list: MrCandidate[] =
+      mrs.length === 0 && noted
+        ? [{ provider: noted.provider, repo: noted.repo, iid: noted.iid, timestamp: noted.timestamp }]
+        : mrs
+    const problem = buildProblem(ev, ticketMap.get(key), list, knownNamespacedPaths)
     if (!problem) continue
     ev.correlation = {
       status: problem.status,
       reason: problem.reason,
       matchedBy: ev.correlation.matchedBy,
-      candidateTicketKeys: [ev.ticketKey]
+      candidateTicketKeys: [key]
     }
-    pushIssue(ev.ticketKey, ev.correlation)
+    pushIssue(key, ev.correlation, ev)
   }
 
   for (const ev of correlatedEvents) {
@@ -646,7 +725,7 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
     }
     const issues = ticketIssues.get(key)
     if (issues && issues.length > 0) {
-      ticket.correlation = issues[0]
+      ticket.correlation = pickTicketIssue(issues)
     }
   }
 
@@ -676,17 +755,13 @@ function collectEventKeys(
   return Array.from(keys)
 }
 
-function findTicketsBySha(
-  rawSha: string | undefined,
-  mrEventsBySha: Array<{ sha: string; repo: string; ticketKey: string }>
-): Array<{ repo: string; ticketKey: string }> {
+// Tickets whose MR SHA matches the build. A head SHA outranks a merge or squash SHA: extras count only when no head matches.
+function findTicketsBySha(rawSha: string | undefined, entries: ShaEntry[]): ShaHit[] {
   const normalized = normalizeSha(rawSha)
   if (!normalized) return []
-  const byKey = new Map<string, { repo: string; ticketKey: string }>()
-  for (const item of mrEventsBySha) {
-    if (shaMatches(item.sha, normalized) && !byKey.has(item.ticketKey)) {
-      byKey.set(item.ticketKey, { repo: item.repo, ticketKey: item.ticketKey })
-    }
-  }
-  return Array.from(byKey.values())
+  const hits = entries.filter((e) => shaMatches(e.sha, normalized))
+  const pool = hits.some((e) => e.head) ? hits.filter((e) => e.head) : hits
+  const byKey = new Map<string, string[]>()
+  for (const e of pool) byKey.set(e.ticketKey, [...(byKey.get(e.ticketKey) ?? []), e.repo].sort())
+  return Array.from(byKey, ([ticketKey, repos]) => ({ ticketKey, repos })).sort((a, b) => a.ticketKey.localeCompare(b.ticketKey))
 }

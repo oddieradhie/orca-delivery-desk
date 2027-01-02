@@ -5411,8 +5411,10 @@ describe('worker integration', () => {
 
   test('new tickets notify once with stable IDs (including created history row and failed first get_ticket), first detail read baselines old comments, self-created stays silent, Jira/Linear emit stable ticket event', async () => {
     const origFetch = globalThis.fetch
-    const T0 = '2026-12-25T00:00:00Z'
-    const T1 = '2026-12-26T00:00:00Z'
+    // Relative to now: the providers only read the last 7 days.
+    const DAY_MS = 24 * 60 * 60 * 1000
+    const T0 = new Date(Date.now() - 3 * DAY_MS).toISOString()
+    const T1 = new Date(Date.now() - 2 * DAY_MS).toISOString()
     let failKey = ''
     let n = 100
     const db: Record<string, { t: Record<string, unknown>; c: Array<Record<string, unknown>>; h: Array<Record<string, unknown>> }> = {
@@ -5542,7 +5544,7 @@ describe('worker integration', () => {
       h = await mountTestWorker(workerModule, saved)
       await h.request('delivery.pollProvider', { provider: 'kerjan' })
       assert.equal((await h.request<AppSnapshot>('delivery.getState')).unreadCount, 2)
-      db['AB-2'].c.push({ id: 999, author_id: 10, body: 'Later peer comment', created_at: '2026-12-26T05:00:00Z' })
+      db['AB-2'].c.push({ id: 999, author_id: 10, body: 'Later peer comment', created_at: new Date(Date.parse(T1) + 5 * 60 * 60 * 1000).toISOString() })
       await h.request('delivery.pollProvider', { provider: 'kerjan' })
       assert.equal((await h.request<AppSnapshot>('delivery.getState')).unreadCount, 3)
       assert.equal(h.posts.filter((p) => p.event === 'delivery.notify').length, 1)

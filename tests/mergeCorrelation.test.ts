@@ -89,6 +89,10 @@ function correlationOf(res: ReturnType<typeof run>, id: string) {
   return ev.correlation
 }
 
+function bannerOf(res: ReturnType<typeof run>, key = 'DEMO-1') {
+  return res.tickets.find((t) => t.key === key)?.correlation.status
+}
+
 function jsonRes(body: unknown): Response {
   return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
 }
@@ -178,6 +182,7 @@ describe('v0.3.9 tickets with several MRs', () => {
     for (const events of orders) {
       const res = run(events, [ticketRow('DEMO-1', API)])
       assert.equal(correlationOf(res, 'b-api').status, 'cocok')
+      assert.equal(bannerOf(res), 'cocok')
       const worker = correlationOf(res, 'b-worker')
       assert.equal(worker.status, 'cocok')
       assert.ok(!worker.reason.includes('Different repo'), 'ticket repo alone must not warn')
@@ -192,6 +197,7 @@ describe('v0.3.9 tickets with several MRs', () => {
     for (const events of [[mrDev, mrMaster, buildDev, buildMaster], [buildMaster, buildDev, mrMaster, mrDev]]) {
       const res = run(events)
       assert.equal(correlationOf(res, 'b-dev').status, 'cocok')
+      assert.equal(bannerOf(res), 'cocok')
       assert.equal(correlationOf(res, 'b-master').status, 'cocok')
     }
   })
@@ -376,5 +382,94 @@ describe('v0.3.9 extra SHAs in the store and providers', () => {
     assert.equal(merged.sha, HEAD)
     assert.deepEqual(merged.extraShas, [MERGE])
     assert.equal('extraShas' in open, false)
+  })
+})
+
+describe('v0.3.9 fix round 1', () => {
+  const noteEvent = (id: string, repo: string, iid: number, sha: string, timestamp: number): RawEvent => ({
+    id,
+    provider: 'gitlab',
+    ticketKey: null,
+    kind: 'note',
+    title: 'DEMO-1 review',
+    author: 'Rev',
+    subtitle: repo,
+    body: 'review',
+    repo,
+    branch: 'development',
+    sha,
+    mrIid: iid,
+    timestamp
+  })
+
+  test('1. an MR in another repo is not flagged while another MR of the ticket is in ticket.repo, in any order', () => {
+    const mrApi = mrEvent('mr-api', API, 1, HEAD, TS + 10)
+    const mrWorker = mrEvent('mr-worker', WORKER, 2, OTHER, TS + 30)
+    for (const events of [[mrApi, mrWorker], [mrWorker, mrApi]]) {
+      const res = run(events)
+      assert.equal(correlationOf(res, 'mr-worker').status, 'cocok')
+      assert.equal(bannerOf(res), 'cocok')
+    }
+  })
+
+  test('1b. an MR in another repo is still flagged when no MR of the ticket is in ticket.repo', () => {
+    const res = run([mrEvent('mr-worker', WORKER, 2, OTHER, TS + 30)])
+    assert.equal(correlationOf(res, 'mr-worker').status, 'tidak_cocok')
+    assert.equal(bannerOf(res), 'tidak_cocok')
+  })
+
+  test('2. with no MR event, a build is compared with the repo of the MR known from a note; a review commit is no head', () => {
+    const wrongRepo = run([noteEvent('note', WORKER, 3, OTHER, TS + 10), buildEvent('b', API, HEAD, TS + 20, 9)])
+    assert.equal(correlationOf(wrongRepo, 'b').status, 'tidak_cocok')
+    const sameRepo = run([noteEvent('note', API, 3, OTHER, TS + 10), buildEvent('b', API, HEAD, TS + 20, 9)])
+    assert.equal(correlationOf(sameRepo, 'b').status, 'cocok')
+  })
+
+  test('3. the ticket banner is the same in any order: tidak_cocok first, then the newest event, then the id', () => {
+    const older = buildEvent('a-old', 'other-group/team/api', HEAD, TS + 20, 8)
+    const newer = buildEvent('b-new', 'x/y/z', HEAD, TS + 40, 9)
+    const reasons = [run([older, newer]), run([newer, older])].map((res) => res.tickets.find((t) => t.key === 'DEMO-1')!.correlation.reason)
+    assert.equal(reasons[0], reasons[1])
+    assert.ok(reasons[0].includes('x/y/z'), reasons[0])
+  })
+
+  test('4. an MR without a SHA does not clear a build when another MR of the same repo has a SHA that differs', () => {
+    const mrSha = mrEvent('mr-sha', API, 1, HEAD, TS + 10)
+    const mrNoSha = mrEvent('mr-nosha', API, 2, '', TS + 20)
+    for (const events of [[mrSha, mrNoSha, buildEvent('b', API, OTHER, TS + 30, 9)], [buildEvent('b', API, OTHER, TS + 30, 9), mrNoSha, mrSha]]) {
+      assert.equal(correlationOf(run(events), 'b').status, 'tidak_cocok')
+    }
+  })
+
+  test('5. a build without a key prefers the ticket whose MR head matches over one whose merge commit matches', () => {
+    const head = mrEvent('mr-1', API, 1, HEAD, TS + 10)
+    const extra = { ...mrEvent('mr-2', API, 2, OTHER, TS + 20, { extraShas: [HEAD] }), title: 'DEMO-2 change' }
+    const build = { ...buildEvent('b', API, HEAD, TS + 40, 9), title: 'Nightly build' }
+    const tickets = [ticketRow('DEMO-1', API), ticketRow('DEMO-2', API)]
+    for (const events of [[head, extra, build], [build, extra, head]]) {
+      const b = run(events, tickets).events.find((e) => e.id === 'b')!
+      assert.equal(b.ticketKey, 'DEMO-1')
+      assert.equal(b.correlation.status, 'cocok')
+    }
+  })
+
+  test('6. a SHA in two MRs of one ticket clears the build when any of them matches the repo, in any order', () => {
+    const mrWorker = mrEvent('mr-w', WORKER, 1, HEAD, TS + 10)
+    const mrApi = mrEvent('mr-a', API, 2, HEAD, TS + 20)
+    const build = { ...buildEvent('b', API, HEAD, TS + 40, 9), title: 'Nightly build' }
+    for (const events of [[mrWorker, mrApi, build], [mrApi, mrWorker, build]]) {
+      const res = run(events)
+      assert.equal(res.events.find((e) => e.id === 'b')!.correlation.status, 'cocok')
+    }
+  })
+
+  test('7. a bare ticket repo matches an encoded Jenkins job, and stays ambiguous when several namespaces share the name', () => {
+    const bare = run([buildEvent('b', API_ENCODED, HEAD, TS + 20, 9)], [ticketRow('DEMO-1', 'demo-api')])
+    assert.equal(correlationOf(bare, 'b').status, 'cocok')
+    const shared = run(
+      [buildEvent('b', API_ENCODED, HEAD, TS + 20, 9), buildEvent('o', 'other-group/team/demo-api', OTHER, TS + 5, 3)],
+      [ticketRow('DEMO-1', 'demo-api')]
+    )
+    assert.equal(correlationOf(shared, 'b').status, 'ambigu')
   })
 })
