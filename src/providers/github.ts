@@ -9,7 +9,7 @@ import type {
   ProviderFetchResult,
   TicketRecord
 } from '../protocol'
-import { extractTicketKeys } from '../core/correlate'
+import { extractTicketKeys, normalizeSha } from '../core/correlate'
 import { githubTicketKey } from '../core/keys'
 import { redactSecrets, sanitizeErrorMessage, sanitizePersonName, truncateText, validateExternalLink } from '../core/security'
 import { formatStatusLabel, formatStatusSuffix, mapTicketBucket } from '../core/ticketStatus'
@@ -93,6 +93,7 @@ interface GitHubPull {
   html_url?: string
   updated_at?: string
   merged_at?: string | null
+  merge_commit_sha?: string | null
   user?: { login?: string } | null
   head?: { ref?: string; sha?: string }
   base?: { ref?: string }
@@ -822,6 +823,8 @@ async function fetchPullsForRepo(
       branch: targetBranch,
       ...(safeSourceBranch ? { sourceBranch: safeSourceBranch } : {}),
       sha,
+      // Only a merged PR has a real merge commit; before that the API reports a test merge (v0.3.9).
+      ...(pr.merged_at && normalizeSha(pr.merge_commit_sha) ? { extraShas: [normalizeSha(pr.merge_commit_sha)] } : {}),
       mrIid: pr.number,
       stateLabel: stateInfo.label,
       stateTone: stateInfo.tone,

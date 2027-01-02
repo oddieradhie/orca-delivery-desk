@@ -78,6 +78,16 @@ export function shaMatches(a: string | undefined | null, b: string | undefined |
   return na.slice(0, minLen) === nb.slice(0, minLen)
 }
 
+// v0.3.9: after a merge a build runs on the merge or squash commit, so an MR also carries those SHAs as extras.
+// An extra SHA matches exactly like the head SHA, and only for the MR it belongs to.
+export function mrShas(mr: { sha?: string; extraShas?: string[] }): string[] {
+  return [mr.sha, ...(mr.extraShas ?? [])].filter((s): s is string => Boolean(s))
+}
+
+export function mrShaMatches(mr: { sha?: string; extraShas?: string[] }, buildSha: string | undefined | null): boolean {
+  return mrShas(mr).some((s) => shaMatches(s, buildSha))
+}
+
 export type RepoCompareResult = 'match' | 'mismatch' | 'ambiguous' | 'unknown'
 
 // L1: Preserve full namespaced repo paths; never silently treat `team-a/api` and `team-b/api` as equal,
@@ -120,6 +130,35 @@ export function repoMatches(
   knownNamespacedPaths: ReadonlySet<string> = new Set()
 ): boolean {
   return compareRepos(a, b, knownNamespacedPaths) === 'match'
+}
+
+// v0.3.9: a Jenkins multibranch folder can name the repo in one encoded segment, such as
+// ci/dev/new/demo-group%2Fbackend%2Fdemo-api (also double encoded, %252F). Invalid encoding names no repo.
+function jenkinsEncodedRepoPaths(repo: string): string[] {
+  const paths: string[] = []
+  for (const segment of repo.split('/')) {
+    if (!/%(25)?2F/i.test(segment)) continue
+    try {
+      let decoded = decodeURIComponent(segment)
+      if (/%2F/i.test(decoded)) decoded = decodeURIComponent(decoded)
+      paths.push(normalizeRepoPath(decoded))
+    } catch {
+      continue
+    }
+  }
+  return paths
+}
+
+// Compare an event's repo with an MR or ticket repo. Only a Jenkins build whose whole encoded segment is that
+// repo matches here; every other case is compareRepos unchanged.
+export function compareEventRepo(
+  ev: Pick<ActivityEvent, 'provider' | 'repo'>,
+  otherRepo: string | undefined | null,
+  knownNamespacedPaths: ReadonlySet<string> = new Set()
+): RepoCompareResult {
+  const other = normalizeRepoPath(otherRepo)
+  if (ev.provider === 'jenkins' && other && jenkinsEncodedRepoPaths(String(ev.repo ?? '')).includes(other)) return 'match'
+  return compareRepos(otherRepo, ev.repo, knownNamespacedPaths)
 }
 
 export function parseJenkinsFullNameFromEventId(id: string | undefined): string | null {
@@ -172,6 +211,68 @@ export interface CorrelateOutput {
   events: ActivityEvent[]
 }
 
+// One MR of a ticket as a build sees it (v0.3.9). A ticket can have several MRs; each is one candidate.
+interface MrCandidate {
+  provider: ProviderId
+  repo: string
+  iid: number
+  sha?: string
+  extraShas?: string[]
+  timestamp: number
+}
+
+// A build fits an MR when its repo and SHA both agree. A missing repo or SHA is no evidence against the MR.
+function buildFitsMr(ev: ActivityEvent, mr: MrCandidate, known: ReadonlySet<string>): boolean {
+  const cmp = compareEventRepo(ev, mr.repo, known)
+  if (cmp === 'mismatch' || cmp === 'ambiguous') return false
+  return !ev.sha || mrShas(mr).length === 0 || mrShaMatches(mr, ev.sha)
+}
+
+// One build against every MR of its ticket. One MR that fits both repo and SHA clears it. Otherwise the closest MR
+// is named: one in the same repo first, then the newest. The ticket repo counts only when it has no MR at all.
+function buildProblem(
+  ev: ActivityEvent,
+  ticket: TicketRecord | undefined,
+  mrs: MrCandidate[],
+  known: ReadonlySet<string>
+): { status: 'tidak_cocok' | 'ambigu'; reason: string } | null {
+  const candidates: MrCandidate[] = ticket?.mr
+    ? [...mrs, { provider: ticket.mr.provider ?? 'gitlab', repo: ticket.mr.repo, iid: ticket.mr.iid, sha: ticket.mr.sha, extraShas: ticket.mr.extraShas, timestamp: 0 }]
+    : mrs
+  if (candidates.length === 0) {
+    if (!ticket?.repo || !ev.repo) return null
+    const cmp = compareEventRepo(ev, ticket.repo, known)
+    if (cmp === 'mismatch') {
+      return { status: 'tidak_cocok', reason: `Different repo (ticket: ${normalizeRepoPath(ticket.repo)}, source: ${normalizeRepoPath(ev.repo)}).` }
+    }
+    if (cmp === 'ambiguous') {
+      return { status: 'ambigu', reason: `Repo name "${normalizeRepoName(ev.repo)}" is ambiguous across several namespaces.` }
+    }
+    return null
+  }
+  if (candidates.some((mr) => buildFitsMr(ev, mr, known))) return null
+
+  const sameRepo = candidates.filter((mr) => compareEventRepo(ev, mr.repo, known) === 'match')
+  const pool = sameRepo.length > 0 ? sameRepo : candidates
+  const closest = [...pool].sort((a, b) => b.timestamp - a.timestamp || b.iid - a.iid || a.repo.localeCompare(b.repo))[0]
+  const label = closest.provider === 'github' ? 'PR' : 'MR'
+  const problems: string[] = []
+  let status: 'tidak_cocok' | 'ambigu' = 'ambigu'
+  const cmp = compareEventRepo(ev, closest.repo, known)
+  if (cmp === 'mismatch') {
+    problems.push(`Build repo (${normalizeRepoPath(ev.repo)}) does not match ${label} (${normalizeRepoPath(closest.repo)})`)
+    status = 'tidak_cocok'
+  } else if (cmp === 'ambiguous') {
+    problems.push(`Build repo (${normalizeRepoPath(ev.repo)}) is ambiguous with ${label} (${normalizeRepoPath(closest.repo)})`)
+  }
+  if (ev.sha && mrShas(closest).length > 0 && !mrShaMatches(closest, ev.sha)) {
+    const head = closest.sha ?? mrShas(closest)[0] ?? ''
+    problems.push(`Build SHA (${normalizeSha(ev.sha).slice(0, 7)}) does not match ${label} (${normalizeSha(head).slice(0, 7)})`)
+    status = 'tidak_cocok'
+  }
+  return problems.length > 0 ? { status, reason: problems.join('; ') + '.' } : null
+}
+
 export function correlateData(input: CorrelateInput): CorrelateOutput {
   const ticketMap = new Map<string, TicketRecord>()
   const knownNamespacedPaths = new Set<string>()
@@ -216,12 +317,14 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
   }
   for (const ev of input.rawEvents) collectNs(ev.repo)
 
+  // The newest MR per ticket, shown on the ticket.
   const mrByTicket = new Map<
     string,
     {
       provider: ProviderId
       repo: string
       sha?: string
+      extraShas?: string[]
       iid: number
       sourceBranch?: string
       targetBranch: string
@@ -231,6 +334,8 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
       timestamp: number
     }
   >()
+  // Every MR of a ticket, one entry per MR (provider, repo, iid), for the build checks.
+  const mrCandidates = new Map<string, Map<string, MrCandidate>>()
   const buildByTicket = new Map<
     string,
     {
@@ -250,8 +355,8 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
   for (const ev of input.rawEvents) {
     if (isMrEvent(ev)) {
       const keys = collectEventKeys(ev, nativeIndex)
-      if (keys.length === 1 && ev.sha) {
-        mrEventsBySha.push({ sha: ev.sha, repo: ev.repo ?? '', ticketKey: keys[0] })
+      if (keys.length === 1) {
+        for (const sha of mrShas(ev)) mrEventsBySha.push({ sha, repo: ev.repo ?? '', ticketKey: keys[0] })
       }
     }
   }
@@ -296,49 +401,26 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
         const mismatches: string[] = []
         const ambiguousReasons: string[] = []
 
+        // A build's repo and SHA are checked against the ticket's MRs in the second pass, once every MR is known.
         if (ticket) {
           if (ticket.repo && rawEv.repo) {
-            const cmp = compareRepos(ticket.repo, rawEv.repo, knownNamespacedPaths)
+            const cmp = compareEventRepo(rawEv, ticket.repo, knownNamespacedPaths)
             if (cmp === 'match') {
               matchedBy.push('repo')
-            } else if (cmp === 'ambiguous') {
-              ambiguousReasons.push(
-                `Repo name "${normalizeRepoName(rawEv.repo)}" is ambiguous across several namespaces`
-              )
-            } else if (cmp === 'mismatch') {
-              mismatches.push(
-                `Different repo (ticket: ${normalizeRepoPath(ticket.repo)}, source: ${normalizeRepoPath(rawEv.repo)})`
-              )
+            } else if (!isBuildEvent(rawEv)) {
+              if (cmp === 'ambiguous') {
+                ambiguousReasons.push(
+                  `Repo name "${normalizeRepoName(rawEv.repo)}" is ambiguous across several namespaces`
+                )
+              } else if (cmp === 'mismatch') {
+                mismatches.push(
+                  `Different repo (ticket: ${normalizeRepoPath(ticket.repo)}, source: ${normalizeRepoPath(rawEv.repo)})`
+                )
+              }
             }
           }
-          if (isBuildEvent(rawEv) && ticket.mr?.sha && rawEv.sha) {
-            const mrLabel = ticket.mr.provider === 'github' ? 'PR' : 'MR'
-            if (shaMatches(ticket.mr.sha, rawEv.sha)) {
-              matchedBy.push('sha')
-            } else {
-              mismatches.push(
-                `Different SHA (${mrLabel}: ${normalizeSha(ticket.mr.sha).slice(0, 7)}, build: ${normalizeSha(rawEv.sha).slice(0, 7)})`
-              )
-            }
-          }
-        }
-
-        if (isBuildEvent(rawEv)) {
-          const existingMr = mrByTicket.get(resolvedKey)
-          if (existingMr) {
-            const mrLabel = existingMr.provider === 'github' ? 'PR' : 'MR'
-            const cmp = compareRepos(existingMr.repo, rawEv.repo, knownNamespacedPaths)
-            if (cmp === 'mismatch') {
-              const msg = `Build repo (${normalizeRepoPath(rawEv.repo)}) does not match ${mrLabel} (${normalizeRepoPath(existingMr.repo)})`
-              if (!mismatches.includes(msg)) mismatches.push(msg)
-            } else if (cmp === 'ambiguous') {
-              const msg = `Build repo (${normalizeRepoPath(rawEv.repo)}) is ambiguous with ${mrLabel} (${normalizeRepoPath(existingMr.repo)})`
-              if (!ambiguousReasons.includes(msg)) ambiguousReasons.push(msg)
-            }
-            if (existingMr.sha && rawEv.sha && !shaMatches(existingMr.sha, rawEv.sha)) {
-              const msg = `Build SHA (${normalizeSha(rawEv.sha).slice(0, 7)}) does not match ${mrLabel} (${normalizeSha(existingMr.sha).slice(0, 7)})`
-              if (!mismatches.includes(msg)) mismatches.push(msg)
-            }
+          if (isBuildEvent(rawEv) && ticket.mr && mrShaMatches(ticket.mr, rawEv.sha)) {
+            matchedBy.push('sha')
           }
         }
 
@@ -374,7 +456,7 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
       } else if (shaMatchesTickets.length === 1) {
         const hit = shaMatchesTickets[0]
         resolvedKey = hit.ticketKey
-        const cmp = compareRepos(hit.repo, rawEv.repo, knownNamespacedPaths)
+        const cmp = compareEventRepo(rawEv, hit.repo, knownNamespacedPaths)
         if (cmp === 'mismatch') {
           correlation = {
             status: 'tidak_cocok',
@@ -430,10 +512,28 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
           reviewLabel: rawEv.stateLabel ?? (sameMr ? prev!.reviewLabel : 'Waiting for review'),
           reviewTone: rawEv.stateTone ?? (sameMr ? prev!.reviewTone : 'gray'),
           sha: rawEv.sha ?? (sameMr ? prev?.sha : undefined),
+          extraShas: rawEv.extraShas ?? (sameMr ? prev?.extraShas : undefined),
           url: rawEv.url ?? (sameMr ? prev?.url : undefined),
           timestamp: rawEv.timestamp
         })
       }
+    }
+    // Only MR events define an MR's SHA, so a review commit never stands in for the MR head.
+    if (resolvedKey && isMrEvent(rawEv) && rawEv.mrIid) {
+      const byMr = mrCandidates.get(resolvedKey) ?? new Map<string, MrCandidate>()
+      const identity = `${rawEv.provider}|${normalizeRepoPath(rawEv.repo)}|${rawEv.mrIid}`
+      const prevMr = byMr.get(identity)
+      if (!prevMr || rawEv.timestamp >= prevMr.timestamp) {
+        byMr.set(identity, {
+          provider: rawEv.provider,
+          repo: rawEv.repo ?? '',
+          iid: rawEv.mrIid,
+          sha: rawEv.sha,
+          extraShas: rawEv.extraShas,
+          timestamp: rawEv.timestamp
+        })
+      }
+      mrCandidates.set(resolvedKey, byMr)
     }
     if (resolvedKey && isBuildEvent(rawEv) && rawEv.buildNumber) {
       const prev = buildByTicket.get(resolvedKey)
@@ -479,42 +579,20 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
     })
   }
 
-  // Second pass: catch Jenkins/GitHub Actions vs GitLab/GitHub PR mismatches when MR/PR appeared after build
+  // Second pass: every build linked to a ticket is checked against all of that ticket's MRs. Running it after the
+  // whole first pass makes the result independent of event order (an MR before or after the build, or a second MR).
   for (const ev of correlatedEvents) {
-    if (isBuildEvent(ev) && ev.ticketKey && ev.correlation.status === 'cocok') {
-      const mr = mrByTicket.get(ev.ticketKey)
-      const mismatches: string[] = []
-      const ambigs: string[] = []
-      if (mr) {
-        const mrLabel = mr.provider === 'github' ? 'PR' : 'MR'
-        const cmp = compareRepos(mr.repo, ev.repo, knownNamespacedPaths)
-        if (cmp === 'mismatch') {
-          mismatches.push(`Build repo (${normalizeRepoPath(ev.repo)}) differs from ${mrLabel} (${normalizeRepoPath(mr.repo)})`)
-        } else if (cmp === 'ambiguous') {
-          ambigs.push(`Build repo (${normalizeRepoPath(ev.repo)}) is ambiguous against ${mrLabel} (${normalizeRepoPath(mr.repo)})`)
-        }
-        if (mr.sha && ev.sha && !shaMatches(mr.sha, ev.sha)) {
-          mismatches.push(`Build SHA (${normalizeSha(ev.sha).slice(0, 7)}) differs from ${mrLabel} (${normalizeSha(mr.sha).slice(0, 7)})`)
-        }
-      }
-      if (mismatches.length > 0) {
-        ev.correlation = {
-          status: 'tidak_cocok',
-          reason: mismatches.join('; ') + '.',
-          matchedBy: ev.correlation.matchedBy,
-          candidateTicketKeys: [ev.ticketKey]
-        }
-        pushIssue(ev.ticketKey, ev.correlation)
-      } else if (ambigs.length > 0) {
-        ev.correlation = {
-          status: 'ambigu',
-          reason: ambigs.join('; ') + '.',
-          matchedBy: ev.correlation.matchedBy,
-          candidateTicketKeys: [ev.ticketKey]
-        }
-        pushIssue(ev.ticketKey, ev.correlation)
-      }
+    if (!isBuildEvent(ev) || !ev.ticketKey || ev.correlation.status !== 'cocok') continue
+    const mrs = Array.from(mrCandidates.get(ev.ticketKey)?.values() ?? [])
+    const problem = buildProblem(ev, ticketMap.get(ev.ticketKey), mrs, knownNamespacedPaths)
+    if (!problem) continue
+    ev.correlation = {
+      status: problem.status,
+      reason: problem.reason,
+      matchedBy: ev.correlation.matchedBy,
+      candidateTicketKeys: [ev.ticketKey]
     }
+    pushIssue(ev.ticketKey, ev.correlation)
   }
 
   for (const ev of correlatedEvents) {
@@ -546,6 +624,7 @@ export function correlateData(input: CorrelateInput): CorrelateOutput {
         reviewLabel: mr.reviewLabel,
         reviewTone: mr.reviewTone,
         sha: mr.sha,
+        ...(mr.extraShas?.length ? { extraShas: mr.extraShas } : {}),
         url: mr.url
       }
       if (!ticket.repo && mr.repo) ticket.repo = mr.repo

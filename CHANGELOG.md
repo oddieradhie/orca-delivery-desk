@@ -3,6 +3,16 @@
 All notable changes to **Delivery Desk** are recorded in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.3.9] - 2027-01-02
+
+### Fixed
+- **No false "Correlation mismatch" after a merge**: a build that runs on the merge or squash commit now matches its MR. GitLab MRs carry `merge_commit_sha` and `squash_commit_sha`; a GitHub PR carries its merge commit only once merged (a test merge before that is not used). A build matches when its SHA is the MR head or one of these extra SHAs. Extra SHAs belong to one MR, and they are stored and trimmed like the other SHAs.
+- **Encoded repo in a Jenkins multibranch job**: a job folder segment such as `demo-group%2Fbackend%2Fdemo-api` (also double encoded) names that repo, and a Jenkins build with it matches the MR or ticket repo. Plain repo paths compare as before, and invalid encoding names no repo.
+- **Tickets with several MRs**: a build is checked against every MR of its ticket. One MR that matches both repo and SHA clears it; otherwise the closest MR is named (same repo first, then the newest). The ticket still shows its newest MR, and the result does not depend on event order.
+
+### Changed
+- Bumped version to **0.3.9** across `orca-plugin.json`, `package.json`, `src/protocol.ts`, `src/core/ticketDetail.ts`, `src/core/ticketWrites.ts`, `src/core/workViews.ts`, `src/panel/index.html`, `src/panel/app.js`, `README.md`.
+
 ## [0.3.8] - 2027-01-01
 
 ### Added

@@ -1,7 +1,7 @@
 export const APP_ID = 'delivery-desk'
 export const APP_BRAND = 'Delivery Desk'
-export const APP_VERSION = '0.3.8'
-export const APP_VERSION_LABEL = 'v0.3.8'
+export const APP_VERSION = '0.3.9'
+export const APP_VERSION_LABEL = 'v0.3.9'
 
 export type ProviderId = 'kerjan' | 'gitlab' | 'jenkins' | 'jira' | 'linear' | 'github'
 export const PROVIDER_IDS: readonly ProviderId[] = ['kerjan', 'gitlab', 'jenkins', 'jira', 'linear', 'github']
@@ -59,6 +59,8 @@ export interface ActivityEvent {
   url?: string
   repo?: string
   sha?: string
+  // v0.3.9: merge or squash commit SHAs of this MR, matched like the head SHA.
+  extraShas?: string[]
   branch?: string
   sourceBranch?: string
   mrIid?: number
@@ -94,6 +96,7 @@ export interface TicketRecord {
     reviewLabel: string
     reviewTone: BadgeTone
     sha?: string
+    extraShas?: string[]
     url?: string
   }
   build?: {

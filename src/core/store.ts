@@ -449,6 +449,7 @@ function capEvent(event: ActivityEvent, bodyMax: number, logMax: number, small =
     url: event.url ? clip(event.url, 300) : undefined,
     repo: event.repo ? clip(event.repo, 200) : undefined,
     sha: event.sha ? clip(event.sha, 80) : undefined,
+    extraShas: event.extraShas?.length ? event.extraShas.slice(0, 4).map((s) => clip(s, 80)) : undefined,
     branch: event.branch ? clip(event.branch, 160) : undefined,
     sourceBranch: event.sourceBranch ? clip(event.sourceBranch, 160) : undefined,
     stateLabel: event.stateLabel ? clip(event.stateLabel, 80) : undefined,
@@ -483,6 +484,7 @@ function capTicket(ticket: TicketRecord, small = false): TicketRecord {
           targetBranch: clip(ticket.mr.targetBranch, 160),
           reviewLabel: clip(ticket.mr.reviewLabel, 80),
           sha: ticket.mr.sha ? clip(ticket.mr.sha, 80) : undefined,
+          extraShas: ticket.mr.extraShas?.length ? ticket.mr.extraShas.slice(0, 4).map((s) => clip(s, 80)) : undefined,
           url: ticket.mr.url ? clip(ticket.mr.url, 300) : undefined
         }
       : undefined,

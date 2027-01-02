@@ -8,7 +8,7 @@ import type {
   GitLabTestResult,
   ProviderFetchResult
 } from '../protocol'
-import { extractTicketKeys } from '../core/correlate'
+import { extractTicketKeys, normalizeSha } from '../core/correlate'
 import { redactSecrets, sanitizeErrorMessage, truncateText, validateExternalLink, validateServiceUrl } from '../core/security'
 import { ProviderHttpError, safeFetchText } from './http'
 
@@ -60,6 +60,8 @@ interface GitLabMergeRequest {
   source_branch?: string
   target_branch?: string
   sha?: string
+  merge_commit_sha?: string | null
+  squash_commit_sha?: string | null
   diff_refs?: { head_sha?: string }
   web_url?: string
   updated_at?: string
@@ -1237,6 +1239,8 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
     for (const mr of mrs) {
       if (!mr || typeof mr.iid !== 'number') continue
       const sha = mr.sha ?? mr.diff_refs?.head_sha ?? undefined
+      // After a merge a build runs on the merge or squash commit (v0.3.9): keep those as extra SHAs of this MR.
+      const extraShas = Array.from(new Set([mr.merge_commit_sha, mr.squash_commit_sha].map((s) => normalizeSha(s)).filter(Boolean)))
       const repo = projectRef
       const targetBranch = mr.target_branch ?? 'main'
       const sourceBranch = mr.source_branch ?? ''
@@ -1305,6 +1309,7 @@ export async function fetchGitLab(options: GitLabProviderOptions): Promise<Provi
         branch: targetBranch,
         ...(safeSourceBranch ? { sourceBranch: safeSourceBranch } : {}),
         sha,
+        ...(extraShas.length ? { extraShas } : {}),
         mrIid: mr.iid,
         stateLabel: review.label,
         stateTone: review.tone,
