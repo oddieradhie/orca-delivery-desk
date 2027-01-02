@@ -100,6 +100,13 @@ function issueFor(provider: Provider, key: string, created: number, updated: num
   return provider === 'jira' ? jiraIssue(key, created, updated) : linearIssue(key, created, updated, state)
 }
 
+// The ticket was created by the owner ("me"), so its "New ticket" is self-authored and never notifies.
+function createdByMe(p: Provider, issue: Record<string, unknown>): Record<string, unknown> {
+  if (p === 'jira') (issue.fields as Record<string, unknown>).creator = { accountId: 'me', displayName: 'Me' }
+  else issue.creator = { id: 'me', name: 'Me' }
+  return issue
+}
+
 function listFor(world: World, provider: Provider): Array<Record<string, unknown>> {
   return provider === 'jira' ? world.jira : world.linear
 }
@@ -160,6 +167,24 @@ describe('worker-level: a new Jira or Linear ticket updated right after creation
         assert.equal(notifiedIds(second).length, 0, 'no notification after the restart')
       } finally {
         await second.deactivate()
+        restore()
+      }
+    })
+
+    test(`${p}: a ticket I created, later assigned to me: the first poll notifies "Ticket updated" once, the next unchanged poll is silent`, async () => {
+      const world: World = { jira: [], linear: [], mrs: [] }
+      listFor(world, p).push(createdByMe(p, issueFor(p, key, T0, T0 + 5)))
+      const restore = installFetch(world)
+      const h = await mount({ [LIVE_STORAGE_KEY]: baselinedState() })
+      try {
+        await h.request('delivery.pollNow')
+        assert.equal(notifiedIds(h).length, 1)
+        assert.equal(notifiedIds(h)[0]!.length, 1)
+        assert.ok(notifiedIds(h)[0]![0]!.startsWith(`${p}:status:${key}:`), 'the notified event is the update')
+        await h.request('delivery.pollNow')
+        assert.equal(notifiedIds(h).length, 1, 'the next unchanged poll is silent')
+      } finally {
+        await h.deactivate()
         restore()
       }
     })

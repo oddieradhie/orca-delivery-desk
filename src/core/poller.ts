@@ -409,12 +409,13 @@ export class PollingCoordinator {
 
     // Jira/Linear "Ticket updated" that comes with its ticket's "New ticket" in this same poll, and that "New ticket"
     // was not known before: stored as read and seen, never notified. The ticket's own notification is "New ticket".
+    // A self-authored "New ticket" never notifies, so its "Ticket updated" must still notify (e.g. reassigned to me).
     const rawIds = new Set(dedupMap.keys())
     const quietIds = new Set<string>()
     for (const ev of dedupMap.values()) {
       if (ev.title !== 'Ticket updated' || (ev.provider !== 'jira' && ev.provider !== 'linear')) continue
       const newTicketId = `${ev.provider}:ticket:${String(ev.ticketKey).replace(/^(JIRA|LINEAR):/, '')}`
-      if (rawIds.has(newTicketId) && !previousUnreadById.has(newTicketId)) {
+      if (rawIds.has(newTicketId) && !previousUnreadById.has(newTicketId) && !dedupMap.get(newTicketId)?.selfAuthored) {
         quietIds.add(ev.id)
         previousUnreadById.set(ev.id, false)
       }
