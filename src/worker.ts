@@ -109,7 +109,8 @@ import {
   isWritableProvider,
   updateLiveTicketStatus
 } from './core/ticketWrites'
-import { bucketTone, formatEventTitle, mapTicketBucket } from './core/ticketStatus'
+import { bucketTone, mapTicketBucket } from './core/ticketStatus'
+import { notificationText } from './core/notifyText'
 import type {
   TicketCommentInput,
   TicketDetailRequest,
@@ -538,16 +539,9 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
     }
     if (settings.desktopNotifications && !settings.demoMode && orca.host.has('notifications.show')) {
-      const top = newEvents[0]
-      const title =
-        newEvents.length > 1
-          ? `${APP_BRAND}: ${newEvents.length} new activity`
-          : `${APP_BRAND} · ${top.ticketKey ?? top.provider}`
+      const text = notificationText(newEvents, Object.values(secretCache).filter((x): x is string => Boolean(x)))
       try {
-        await orca.host.call('notifications.show', {
-          title,
-          body: `${formatEventTitle(top)} (${top.author})`
-        })
+        await orca.host.call('notifications.show', text)
       } catch {
         // Notification refused/unavailable
       }

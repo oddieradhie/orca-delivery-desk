@@ -3,6 +3,12 @@
 All notable changes to **Delivery Desk** are recorded in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.3.10] - 2027-01-02
+
+### Changed
+- **Clearer notification titles**: one new activity shows the ticket key and event title as the title (for example `DEMO-1 · Status: Waiting for customer`), and the body shows the short repo and author, leaving out a missing or repeated part. Without a ticket the title is the event title alone. Several new activities show `N new activities` as the title, and the newest one as the body. The title no longer says "Delivery Desk". Ticket keys never lose their start: long text is cut at the end. Jira and Linear keys show without the `JIRA:` or `LINEAR:` prefix, and an encoded Jenkins repo shows its decoded last part.
+- Bumped version to **0.3.10** across `orca-plugin.json`, `package.json`, `src/protocol.ts`, `src/core/ticketDetail.ts`, `src/core/ticketWrites.ts`, `src/core/workViews.ts`, `src/panel/index.html`, `src/panel/app.js`, `README.md`.
+
 ## [0.3.9] - 2027-01-02
 
 ### Fixed

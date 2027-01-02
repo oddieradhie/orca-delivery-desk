@@ -70,12 +70,12 @@ describe('worker integration', () => {
     await second.deactivate()
   })
 
-  test('enforces version v0.3.9, live/demo isolation, and statusBar updates', async () => {
+  test('enforces version v0.3.10, live/demo isolation, and statusBar updates', async () => {
     const worker = await mountTestWorker(workerModule, { secretProtection: 'os-keyring' })
 
     const liveSnap = await worker.request<AppSnapshot>('delivery.getState')
-    assert.equal(liveSnap.version, '0.3.9')
-    assert.equal(liveSnap.versionLabel, 'v0.3.9')
+    assert.equal(liveSnap.version, '0.3.10')
+    assert.equal(liveSnap.versionLabel, 'v0.3.10')
     assert.equal(liveSnap.mode, 'live')
     assert.equal(liveSnap.events.length, 0)
 
@@ -149,7 +149,7 @@ describe('worker integration', () => {
     assert.ok(toggleOut.includes('paused'))
 
     const statusOut = await worker.command<string>('delivery-desk.status')
-    assert.ok(statusOut.includes('v0.3.9'))
+    assert.ok(statusOut.includes('v0.3.10'))
 
     assert.deepEqual(worker.refusals, [])
     await worker.deactivate()
@@ -6739,7 +6739,7 @@ describe('worker integration', () => {
         seenAuth = h.get('authorization')
         seenUa = h.get('user-agent')
         if (mode === 'fail') return new Response('rate limit', { status: 429 })
-        const tag = mode === 'newer' ? 'v0.4.0' : mode === 'same' ? 'v0.3.9' : 'v0.3.8'
+        const tag = mode === 'newer' ? 'v0.4.0' : mode === 'same' ? 'v0.3.10' : 'v0.3.8'
         return new Response(
           JSON.stringify({
             tag_name: tag,
@@ -6810,7 +6810,7 @@ describe('worker integration', () => {
       assert.equal(afterFail.providers.github.state, 'disabled')
       assert.ok((h.data().storage['deliveryDesk.updateCheck.v1'] as { lastCheckAt: number }).lastCheckAt > oldTs)
 
-      // 4. Restart after 24 hours returning same version (v0.3.9): mark clears.
+      // 4. Restart after 24 hours returning same version (v0.3.10): mark clears.
       const savedStaleSame = JSON.parse(JSON.stringify(h.data()))
       savedStaleSame.storage['deliveryDesk.updateCheck.v1'].lastCheckAt = oldTs
       mode = 'same'
@@ -7093,8 +7093,8 @@ describe('worker integration', () => {
       await h.request<AppSnapshot>('delivery.pollNow')
       const notifs = h.callsOf('notifications.show')
       assert.equal(notifs.length, beforeNotif + 1)
-      const nPayload = notifs[notifs.length - 1].params as { body?: string } | undefined
-      assert.match(nPayload?.body ?? '', /Status: Waiting for customer/)
+      const nPayload = notifs[notifs.length - 1].params as { title?: string; body?: string } | undefined
+      assert.match(nPayload?.title ?? '', /^SL-1 · Status: Waiting for customer$/)
 
       // Status update sends the raw status id ('todo') and formats feedback message.
       const meta = await h.request<import('../src/protocol').TicketWriteMeta>('delivery.getTicketWriteMeta', { ticketKey: 'SL-1', provider: 'kerjan' })
@@ -7125,7 +7125,7 @@ describe('worker integration', () => {
         () => h.request('delivery.setInterval', { intervalSec: Number.NaN }),
         { message: 'input: Invalid input' }
       )
-      assert.equal((await h.request<AppSnapshot>('delivery.getState')).version, '0.3.9')
+      assert.equal((await h.request<AppSnapshot>('delivery.getState')).version, '0.3.10')
     } finally {
       await h.deactivate()
     }

@@ -236,7 +236,7 @@ function isContainerJob(node: JenkinsJobNode): boolean {
   return Array.isArray(node.jobs) || cls.includes('multibranch') || cls.includes('folder') || cls.includes('organizationfolder')
 }
 
-function safeDecodeSegment(seg: string): string {
+export function safeDecodeSegment(seg: string): string {
   try {
     return decodeURIComponent(seg)
   } catch {
