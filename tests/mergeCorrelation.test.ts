@@ -523,3 +523,14 @@ describe('v0.3.9 fix round 2', () => {
     assert.equal(a.mrRepo, API)
   })
 })
+
+describe('v0.3.9 fix round 3', () => {
+  test('a PR and its Approved review on the same timestamp show Approved, in either order', () => {
+    const pr = mrEvent('pr-1', API, 5, HEAD, TS + 10, { provider: 'github' })
+    const review = { ...mrEvent('rev-1', API, 5, HEAD, TS + 10, { provider: 'github' }), kind: 'note' as const, stateLabel: 'Approved', stateTone: 'green' as const }
+    for (const events of [[pr, review], [review, pr]]) {
+      const t = run(events).tickets.find((x) => x.key === 'DEMO-1')!
+      assert.equal(t.mr?.reviewLabel, 'Approved')
+    }
+  })
+})

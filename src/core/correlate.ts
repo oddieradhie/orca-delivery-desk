@@ -155,7 +155,8 @@ function eventRepoText(ev: Pick<ActivityEvent, 'provider' | 'repo'>): string {
   return decoded ?? normalizeRepoPath(ev.repo)
 }
 
-// Same-timestamp MR events: a fixed order (lower iid, then repo, then event id), so the result never depends on event order.
+// Same-timestamp MR events: a fixed order (lower iid, then repo, then higher event id, so a review beats its PR),
+// so the result never depends on event order.
 function mrEventWins(
   ev: { timestamp: number; mrIid?: number; repo?: string; id: string },
   prev: { timestamp: number; iid: number; repo: string; eventId?: string }
@@ -165,7 +166,7 @@ function mrEventWins(
   if (iid !== prev.iid) return iid < prev.iid
   const repo = ev.repo ?? ''
   if (repo !== prev.repo) return repo < prev.repo
-  return ev.id < (prev.eventId ?? '')
+  return ev.id > (prev.eventId ?? '')
 }
 
 // Compare an event's repo with an MR or ticket repo. For a Jenkins build, its decoded encoded segment is compared with
